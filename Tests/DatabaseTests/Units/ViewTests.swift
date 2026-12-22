@@ -169,5 +169,142 @@ import Testing
         let bodies: String = log.bodies.sorted { $0.key < $1.key }.map { (name: String, count: Int) -> String in "\(name) \(Double(count) / Double(changes))" }.joined(separator: ", ")
         print("SWIFTUI one of 50 rows edited: bodies per change: \(bodies); median \(Int(times.sorted()[changes / 2])) µs until shown")
     }
+
+    /// The values a query of the environment's context holds: what `@Records` would be.
+    @MainActor @propertyWrapper struct Queried<Value: Codable & Equatable & Identifiable & Sendable>: DynamicProperty where Value.ID: Encodable {
+        @MainActor final class Holder { var query: Database.Query<Value>? }
+
+        @Environment(Database.Context.self) private var context
+        @State private var holder: Holder = Holder()
+        private let predicate: Predicate<Value>?
+        private let sort: [SortDescriptor<Value>]
+
+        init(where predicate: Predicate<Value>? = nil, sortedBy sort: [SortDescriptor<Value>] = []) {
+            self.predicate = predicate
+            self.sort = sort
+        }
+
+        var wrappedValue: [Value] { holder.query?.values ?? [] }
+
+        nonisolated mutating func update() {
+            MainActor.assumeIsolated {
+                if holder.query == nil { holder.query = Database.Query(context, where: predicate, sortedBy: sort) }
+            }
+        }
+    }
+
+    /// What a list showed: how often its `body` ran, and whether its last update was animated.
+    @MainActor final class ListLog {
+        var titles: [String] = []
+        var bodies: Int = 0
+        var isAnimated: Bool = false
+    }
+
+    /// The items not done, by the context's own fetch.
+    struct FetchedList: View {
+        @Environment(Database.Context.self) private var context
+        let log: ListLog
+
+        var body: some View {
+            let items: [Item] = (try? context.fetch(Item.self, where: #Predicate { (item: Item) in !item.isDone }, sortedBy: [SortDescriptor(\.id)])) ?? []
+            OpenList(items: items, log: log)
+        }
+    }
+
+    /// The items not done, by a query.
+    struct QueriedList: View {
+        @Queried(where: #Predicate { (item: Item) in !item.isDone }, sortedBy: [SortDescriptor(\.id)]) private var items: [Item]
+        let log: ListLog
+
+        var body: some View { OpenList(items: items, log: log) }
+    }
+
+    /// Not a view, so that its lines run as part of the list's own `body`.
+    @ViewBuilder static func list(_ items: [Item], _ log: ListLog) -> some View {
+        let _: Void = {
+            log.titles = items.map(\.title)
+            log.bodies += 1
+        }()
+        VStack { ForEach(items) { (item: Item) in Text(item.title) } }
+            .transaction(value: items) { (transaction: inout Transaction) in log.isAnimated = transaction.animation != nil }
+    }
+
+    struct OpenList: View {
+        let items: [Item]
+        let log: ListLog
+        // Closures and classes are never equal to SwiftUI, so this runs whenever the list above it does.
+        var body: some View { ViewTests.list(items, log) }
+    }
+
+    func window(_ view: some View, _ context: Database.Context) -> NSWindow {
+        let window: NSWindow = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 300, height: 900), styleMask: [.titled], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.contentView = NSHostingView(rootView: view.environment(context))
+        window.contentView?.layoutSubtreeIfNeeded()
+        return window
+    }
+
+    /// The same changes through a fetch in `body` and through a query. Prints what each did, and holds the query to
+    /// what it promises.
+    @Test func aQueryUpdatesItsViewOnlyWhenItsValuesDiffer() async throws {
+        for isQuery: Bool in [false, true] {
+            let database: Database = try Database()
+            let context: Database.Context = database.mainContext
+            for id: Int in 0..<10 { context.insert(Item(id: id, title: "Item \(id)", isDone: id >= 5)) }
+            try context.save()
+            let log: ListLog = ListLog()
+            let window: NSWindow = isQuery ? window(QueriedList(log: log), context) : window(FetchedList(log: log), context)
+            defer { window.close() }
+            try await update(window) { log.titles.count == 5 }
+            #expect(log.titles.count == 5)
+
+            /// Runs `change`, lets SwiftUI settle, and prints the bodies run and whether they were animated.
+            func after(_ name: String, _ change: () throws -> Void) async throws -> (bodies: Int, isAnimated: Bool) {
+                (log.bodies, log.isAnimated) = (0, false)
+                try change()
+                try await Task.sleep(for: .milliseconds(100))
+                window.contentView?.layoutSubtreeIfNeeded()
+                try await Task.sleep(for: .milliseconds(100))
+                print("SWIFTUI \(isQuery ? "query" : "fetch"), \(name): \(log.bodies) bodies, \(log.isAnimated ? "animated" : "not animated")")
+                return (bodies: log.bodies, isAnimated: log.isAnimated)
+            }
+
+            let done: (bodies: Int, isAnimated: Bool) = try await after("a done item edited") { context.insert(Item(id: 7, title: "Done", isDone: true)) }
+            let saved: (bodies: Int, isAnimated: Bool) = try await after("saved") { try context.save() }
+            let plain: (bodies: Int, isAnimated: Bool) = try await after("an open item edited") { context.insert(Item(id: 1, title: "Edited")) }
+            #expect(log.titles[1] == "Edited")
+            let animated: (bodies: Int, isAnimated: Bool) = try await after("one inserted, withAnimation") {
+                withAnimation { context.insert(Item(id: 20, title: "Added")) }
+            }
+            #expect(log.titles.last == "Added")
+            let both: (bodies: Int, isAnimated: Bool) = try await after("one deleted and one inserted, withAnimation") {
+                withAnimation {
+                    context.delete(Item.self, id: 20)
+                    context.insert(Item(id: 21, title: "Again"))
+                }
+            }
+            #expect(log.titles.last == "Again")
+            let late: (bodies: Int, isAnimated: Bool) = try await after("a done item, then an open one, withAnimation") {
+                withAnimation {
+                    context.insert(Item(id: 8, title: "Done", isDone: true))
+                    context.insert(Item(id: 22, title: "Late"))
+                }
+            }
+            #expect(log.titles.last == "Late")
+            let loop: (bodies: Int, isAnimated: Bool) = try await after("100 inserted in a loop, withAnimation") {
+                withAnimation { for id: Int in 100..<200 { context.insert(Item(id: id, title: "Item \(id)")) } }
+            }
+            #expect(log.titles.count == 108)
+            guard isQuery else { continue }
+            #expect(done.bodies == 0)
+            #expect(saved.bodies == 0)
+            #expect(plain.bodies > 0 && !plain.isAnimated)
+            #expect(animated.isAnimated)
+            #expect(both.isAnimated)
+            #expect(loop.isAnimated)
+            // What the trial is to find out: the first change of the turn told no one.
+            _ = late
+        }
+    }
 }
 #endif

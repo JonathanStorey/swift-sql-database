@@ -1,4 +1,5 @@
 @testable import Database
+import Dispatch
 import Foundation
 import Observation
 import Synchronization
@@ -110,6 +111,74 @@ struct ObservationBenchmarks {
                 try other.save()
                 screen.update()
             } / 1_000)
+        }
+    }
+
+    /// A list of the first 50 of 1,000 notes that are not hidden, read by a context's fetch or held by a query, when
+    /// one of its notes changes, when one it does not show does, and as 1,000 are inserted in a loop.
+    @MainActor @Test func query() async throws {
+        for (order, sort): (String, [SortDescriptor<Note>]) in [("unsorted", []), ("by title", [SortDescriptor(\.title, comparator: .lexical)])] {
+            let url: URL = FileManager.default.temporaryDirectory.appending(path: "\(UUID().uuidString).sqlite")
+            defer { for suffix: String in ["", "-wal", "-shm"] { try? FileManager.default.removeItem(atPath: url.path + suffix) } }
+            let database: Database = try Database(at: url)
+            let context: Database.Context = database.mainContext
+            let notes: [Note] = (0..<1_000).map { (index: Int) -> Note in Note(id: "n\(index)", title: String(format: "Note %04d", index), body: index < 500 ? "Shown" : "Hidden") }
+            for note: Note in notes { context.insert(note) }
+            try context.save()
+            let predicate: Predicate<Note> = #Predicate { (note: Note) in note.body != "Hidden" }
+            let query: Database.Query<Note> = Database.Query(context, where: predicate, sortedBy: sort, limit: 50)
+            let views: [(String, () -> Void)] = [
+                ("fetch", { _ = try? context.fetch(Note.self, where: predicate, sortedBy: sort, limit: 50) }),
+                ("query", { _ = query.values }),
+            ]
+            for (name, read): (String, () -> Void) in views {
+                let told: Atomic<Int> = Atomic(0)
+                func draw() { withObservationTracking(read) { told.add(1, ordering: .sequentiallyConsistent) } }
+                func turn() async { await withCheckedContinuation { (turned: CheckedContinuation<Void, Never>) -> Void in DispatchQueue.main.async { turned.resume() } } }
+                // Three draws: the index a shape reads through is built by the save after its second.
+                for _ in 0..<3 {
+                    draw()
+                    context.insert(notes[0])
+                    try context.save()
+                    await turn()
+                }
+                draw()
+                for (change, note): (String, Note) in [("a note shown", notes[7]), ("a note not shown", notes[900])] {
+                    var step: Int = 0
+                    var redraws: Int = 0
+                    var best: Duration = .seconds(1)
+                    for _ in 0..<200 {
+                        step += 1
+                        var note: Note = note
+                        note.likes = Note.Likes(rawValue: step)
+                        let before: Int = told.load(ordering: .sequentiallyConsistent)
+                        let start: ContinuousClock.Instant = ContinuousClock.now
+                        context.insert(note)
+                        await turn()
+                        if told.load(ordering: .sequentiallyConsistent) != before {
+                            redraws += 1
+                            draw()
+                        }
+                        best = min(best, ContinuousClock.now - start)
+                    }
+                    print("OBSERVATION \(order), \(name), \(change) edited: \(redraws) of 200 redraw the list")
+                    Benchmark.check("Observation \(order), \(name), \(change) edited, then the list", nanoseconds: Benchmark.nanoseconds(best))
+                }
+                let clock: ContinuousClock = ContinuousClock()
+                var best: Duration = .seconds(1)
+                for round: Int in 0..<10 {
+                    draw()
+                    let start: ContinuousClock.Instant = clock.now
+                    for var note: Note in notes {
+                        note.likes = Note.Likes(rawValue: round)
+                        context.insert(note)
+                    }
+                    await turn()
+                    best = min(best, clock.now - start)
+                }
+                Benchmark.check("Observation \(order), \(name), 1,000 inserted in a loop, per note", nanoseconds: Benchmark.nanoseconds(best) / 1_000)
+                context.rollback()
+            }
         }
     }
 }

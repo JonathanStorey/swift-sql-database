@@ -451,6 +451,14 @@ extension Database.Context {
     public func fetch<T: Codable & Identifiable & SendableMetatype>(
         _ type: T.Type, where predicate: Predicate<T>? = nil, sortedBy sort: [SortDescriptor<T>] = [], limit: Int? = nil
     ) throws -> [T] where T.ID: Encodable {
+        signals.read(Database.tableName(for: type))
+        return try list(type, where: predicate, sortedBy: sort, limit: limit)
+    }
+
+    /// ``fetch(_:where:sortedBy:limit:)``, observed by no one: a ``Database/Query`` tells its own observers.
+    func list<T: Codable & Identifiable & SendableMetatype>(
+        _ type: T.Type, where predicate: Predicate<T>?, sortedBy sort: [SortDescriptor<T>], limit: Int?
+    ) throws -> [T] where T.ID: Encodable {
         try requireOpen()
         // SQLite reads a negative limit as none, where `prefix(_:)` traps: neither is what a caller meant.
         if let limit, limit < 0 {
@@ -477,9 +485,8 @@ extension Database.Context {
         }
         container.index(columns, on: Database.tableName(for: type))
         return try drafts.connection.withLock { (drafts: inout Database.Connection) throws -> [T] in
-            signals.read(drafts.draftSchema(for: type).table)
             // One snapshot of the container for server merges and the query, so both read the same commit.
-            return try drafts.snapshot { (drafts: inout Database.Connection) throws -> [T] in
+            try drafts.snapshot { (drafts: inout Database.Connection) throws -> [T] in
                 let table: String = try update(type, drafts: &drafts)
                 return try drafts.fetch(type, in: table, where: condition, orderedBy: order, limit: limit)
             }

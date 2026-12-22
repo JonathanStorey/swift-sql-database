@@ -23,6 +23,8 @@ extension Database {
             /// Whether anything read this since it last changed. Observation calls each observer once per read, so
             /// after a change nobody listens until someone reads again, and further changes cost nothing.
             private let isRead: Atomic<Bool> = Atomic(false)
+            /// Whether an observer may be listening.
+            var isObserved: Bool { isRead.load(ordering: .sequentiallyConsistent) }
             /// What the registrar tracks: only its key path is used.
             private var state: Void { () }
 
@@ -53,6 +55,9 @@ extension Database {
         /// The signals of each table read through the context: first the one for reads of many values, such as a list
         /// fetch, then the ``slots`` for reads by id. Each is nil until first read.
         private let tables: Mutex<[String: [Signal?]]> = Mutex([:])
+        /// Called at every change of a table, for as long as each ``Database/Query`` that listens exists. Observation cannot
+        /// serve them: tracking begun while a view's `body` runs is also the view's own.
+        let queries: Mutex<[String: [ObjectIdentifier: @Sendable () -> Void]]> = Mutex([:])
         /// The signal of ``Database/Context/hasChanges``.
         let hasChanges: Signal = Signal()
 
@@ -73,6 +78,12 @@ extension Database {
 
         /// Tells everything that read many values of `table`, or one of those with `ids`: every one when nil.
         func change(_ table: String, ids: [Database.Row.ID]?) {
+            defer {
+                let changed: [@Sendable () -> Void] = queries.withLock { (queries: inout [String: [ObjectIdentifier: @Sendable () -> Void]]) -> [@Sendable () -> Void] in
+                    queries[table].map { (queries: [ObjectIdentifier: @Sendable () -> Void]) -> [@Sendable () -> Void] in Array(queries.values) } ?? []
+                }
+                for change: @Sendable () -> Void in changed { change() }
+            }
             guard let signals: [Signal?] = tables.withLock({ (tables: inout [String: [Signal?]]) -> [Signal?]? in tables[table] }) else { return }
             guard let ids else { return signals.forEach { (signal: Signal?) -> Void in signal?.change() } }
             signals[0]?.change()
