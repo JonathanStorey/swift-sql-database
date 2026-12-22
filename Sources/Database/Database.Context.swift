@@ -39,8 +39,8 @@ extension Database {
     ///
     /// A context is `Observable`: a SwiftUI view that reads through it in its `body` updates when what it read may have
     /// changed, by an insert, delete, refresh or rollback here, or by a save of any context of this database. A read
-    /// by id is told only of that value, and any other read of every change to its type. A change another process saves
-    /// is not observed.
+    /// by id is told of that value, and rarely of another, while any other read is told of every change to its type. A change
+    /// another process saves is not observed.
     ///
     ///     @Environment(Database.Context.self) private var context
     ///

@@ -2,6 +2,7 @@ import Dispatch
 import Foundation
 import Observation
 import Synchronization
+import Versioning
 
 extension Database {
     /// What tells a context's observers, such as SwiftUI views, that something they read through it changed.
@@ -14,7 +15,7 @@ extension Database {
     /// another answer.
     ///
     /// Observers are called on the thread that changed something, and may read the context at once, so
-    /// ``change(_:)`` is never called with a connection's lock held.
+    /// ``change(_:ids:)`` is never called with a connection's lock held.
     final class Signals: Sendable {
         /// One thing that is read and changes.
         final class Signal: Observable, Sendable {
@@ -45,21 +46,26 @@ extension Database {
             }
         }
 
-        /// The signals of each table read through the context: `list` for reads of many values, such as a list fetch,
-        /// and one in `rows` for each value read by id since it last changed.
-        private let tables: Mutex<[String: (list: Signal, rows: [Database.Row.ID: Signal])]> = Mutex([:])
+        /// How many signals the values of one type share when read by id. One signal for each id would grow with every
+        /// id ever fetched, since Observation does not say when a view stops watching. Two of 50 rows on screen
+        /// share a signal now and then, and the second then reads again for nothing.
+        private static let slots: Int = 256
+        /// The signals of each table read through the context: first the one for reads of many values, such as a list
+        /// fetch, then the ``slots`` for reads by id. Each is nil until first read.
+        private let tables: Mutex<[String: [Signal?]]> = Mutex([:])
         /// The signal of ``Database/Context/hasChanges``.
         let hasChanges: Signal = Signal()
 
+        /// Where the signal of the value with `id` is among those of its table.
+        static func slot(of id: Database.Row.ID) -> Int { 1 + Int(UInt(bitPattern: id.hashValue) % UInt(slots)) }
+
         /// Notes a read of the value with `id` in `table`, or of any number of its values when nil.
         func read(_ table: String, id: Database.Row.ID? = nil) {
-            let signal: Signal = tables.withLock { (tables: inout [String: (list: Signal, rows: [Database.Row.ID: Signal])]) -> Signal in
-                let read: (list: Signal, rows: [Database.Row.ID: Signal]) = tables[table] ?? (list: Signal(), rows: [:])
-                if tables[table] == nil { tables[table] = read }
-                guard let id else { return read.list }
-                if let signal: Signal = read.rows[id] { return signal }
+            let slot: Int = id.map(Self.slot(of:)) ?? 0
+            let signal: Signal = tables.withLock { (tables: inout [String: [Signal?]]) -> Signal in
+                if let signal: Signal = tables[table]?[slot] { return signal }
                 let signal: Signal = Signal()
-                tables[table]?.rows[id] = signal
+                tables[table, default: Array(repeating: nil, count: 1 + Self.slots)][slot] = signal
                 return signal
             }
             signal.read()
@@ -67,17 +73,10 @@ extension Database {
 
         /// Tells everything that read many values of `table`, or one of those with `ids`: every one when nil.
         func change(_ table: String, ids: [Database.Row.ID]?) {
-            let signals: [Signal] = tables.withLock { (tables: inout [String: (list: Signal, rows: [Database.Row.ID: Signal])]) -> [Signal] in
-                guard let read: (list: Signal, rows: [Database.Row.ID: Signal]) = tables[table] else { return [] }
-                guard !read.rows.isEmpty else { return [read.list] }
-                // A signal is made again when its value is read again, so none is kept for a value nobody shows.
-                guard let ids else {
-                    tables[table]?.rows = [:]
-                    return [read.list] + read.rows.values
-                }
-                return [read.list] + ids.compactMap { (id: Database.Row.ID) -> Signal? in tables[table]?.rows.removeValue(forKey: id) }
-            }
-            for signal: Signal in signals { signal.change() }
+            guard let signals: [Signal?] = tables.withLock({ (tables: inout [String: [Signal?]]) -> [Signal?]? in tables[table] }) else { return }
+            guard let ids else { return signals.forEach { (signal: Signal?) -> Void in signal?.change() } }
+            signals[0]?.change()
+            for id: Database.Row.ID in ids { signals[Self.slot(of: id)]?.change() }
         }
     }
 }

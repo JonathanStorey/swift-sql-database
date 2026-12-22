@@ -66,6 +66,13 @@ struct ObservationBenchmarks {
 
             Benchmark.check("Observation fetch by id, not observed", nanoseconds: try Benchmark.nanoseconds(20_000) { _ = try context.fetch(Note.self, id: "n7") })
 
+            // Many ids rather than one: what a context keeps for each id read would show here.
+            var index: Int = 0
+            Benchmark.check("Observation fetch by id, 100,000 different ids, not observed", nanoseconds: try Benchmark.nanoseconds(100_000) {
+                index += 1
+                _ = try context.fetch(Note.self, id: "m\(index)")
+            })
+
             let screen: Screen = Screen(context)
             screen.draw(nil)
             // The page's index is built by the save after its second fetch.
