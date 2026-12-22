@@ -1,11 +1,11 @@
 # swift-sql-database tests
 
-Every test is in the `SQLTests` target, in four folders:
+Every test is in the `DatabaseTests` target, in four folders:
 
-- `SQLTests/Units`: Unit suites, one subject each, on hand-built rows and single databases. They run on every `swift test`.
-- `SQLTests/Scenarios`: Stories of devices syncing through a test server, each named as a sentence. They run on every `swift test`, and are timed with `BENCHMARK=1`.
-- `SQLTests/Benchmarks`: Timed and memory measurements, compared in CI with the base branch on the same machine. They run only when asked: see [Environment](#environment).
-- `SQLTests/Support`: Samples and SQLite helpers for tests.
+- `DatabaseTests/Units`: Unit suites, one subject each, on hand-built rows and single databases. They run on every `swift test`.
+- `DatabaseTests/Scenarios`: Stories of devices syncing through a test server, each named as a sentence. They run on every `swift test`, and are timed with `BENCHMARK=1`.
+- `DatabaseTests/Benchmarks`: Timed and memory measurements, compared in CI with the base branch on the same machine. They run only when asked: see [Environment](#environment).
+- `DatabaseTests/Support`: Samples and SQLite helpers for tests.
 
 ```sh
 swift test                                                             # units and scenarios, debug
@@ -212,8 +212,8 @@ later or in reverse, relaunch, a newer app saving a field this one lacks), then 
 ## Unit suites (`Units`)
 
 - `CachePressureTests`: Kept statements stay bounded when predicates spell their own values, such as a dictionary key, and results stay right.
-- `ContextTests`: Context insert, delete, fetch, rollback and `hasChanges`.
-- `DatabaseTests`: Opening, closing, keys and ids, typed fetch, insert and delete on a connection.
+- `ContextTests`: Context insert, delete, fetch, rollback, `failure(of:id:)`, `failures(of:)` and `hasChanges`.
+- `ConnectionTests`: Opening, closing, keys and ids, typed fetch, insert and delete on a connection.
 - `DraftIsolationTests`: A held draft against changes from other contexts: reads, counts, deletions and the checkout.
 - `IndexLatencyTests`: Results do not change while an automatic index is wanted and after a commit builds it.
 - `IndexRecoveryTests`: Failed index work is retried by the next commit, and another process's writer delays neither a fetch nor a commit.
@@ -232,4 +232,5 @@ later or in reverse, relaunch, a newer app saving a field this one lacks), then 
 - `SchemasTests`: Inferring a type's schema and registering it.
 - `SnapshotRecoveryTests`: A failed snapshot can be retried.
 - `StreamingSaveTests`: A save streamed in pages: rollback and retry, concurrent contexts, tokens.
+- `UsageTests`: The public surface alone, through a plain `import Database`, as an app uses it.
 - `SyncTests`: Downloads, merges waiting on a type, uploads and confirmations through a context.
