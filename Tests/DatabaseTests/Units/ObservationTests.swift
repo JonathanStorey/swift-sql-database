@@ -52,6 +52,34 @@ import Versioning
         #expect(people.isTold)
     }
 
+    @Test func aValueReadByIDIsToldOnlyOfItsOwnChanges() throws {
+        let database: Database = try Database()
+        let context: Database.Context = database.mainContext
+        let other: Database.Context = Database.Context(database)
+        for id: String in ["n1", "n2"] { context.insert(Note(id: id, title: "Title")) }
+        try context.save()
+        func watch(_ id: String) throws -> Watch { try Watch { _ = try context.fetch(Note.self, id: id) } }
+
+        var (first, second): (Watch, Watch) = (try watch("n1"), try watch("n2"))
+        context.insert(Note(id: "n1", title: "Drafted"))
+        #expect(first.isTold && !second.isTold)
+        (first, second) = (try watch("n1"), try watch("n2"))
+        other.insert(Note(id: "n2", title: "Saved elsewhere"))
+        try other.save()
+        #expect(!first.isTold && second.isTold)
+        // A rollback, a refresh and a save that merges each tell of the drafts they touch.
+        (first, second) = (try watch("n1"), try watch("n2"))
+        context.rollback()
+        #expect(first.isTold)
+        (first, second) = (try watch("n1"), try watch("n2"))
+        context.insert(Note(id: "n1", title: "Title", body: "Mine"))
+        other.insert(Note(id: "n1", title: "Theirs"))
+        try other.save()
+        first = try watch("n1")
+        try context.refresh()
+        #expect(first.isTold && !second.isTold)
+    }
+
     @Test func aSaveReachesEveryContextAndADraftOnlyItsOwn() throws {
         let database: Database = try Database()
         let context: Database.Context = database.mainContext

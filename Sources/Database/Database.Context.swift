@@ -38,8 +38,9 @@ extension Database {
     /// ``Database/mainContext`` does not: keep the database itself for as long as its main context is used.
     ///
     /// A context is `Observable`: a SwiftUI view that reads through it in its `body` updates when what it read may have
-    /// changed, by an insert, delete, refresh or rollback here, or by a save of any context of this database. A read of
-    /// one type is not called again for another. A change another process saves is not observed.
+    /// changed, by an insert, delete, refresh or rollback here, or by a save of any context of this database. A read
+    /// by id is told only of that value, and any other read of every change to its type. A change another process saves
+    /// is not observed.
     ///
     ///     @Environment(Database.Context.self) private var context
     ///
@@ -200,7 +201,7 @@ extension Database.Context {
             token.withLock { (token: inout Data??) -> Void in token = nil }
             return dropped
         }
-        for table: String in dropped { signals.change(table) }
+        for table: String in dropped { signals.change(table, ids: nil) }
         signals.hasChanges.change()
     }
 
@@ -227,11 +228,11 @@ extension Database.Context {
     /// - Throws: A database error, or an error decoding a version being merged. No draft is changed then.
     public func refresh() throws {
         try requireOpen()
-        let moved: Set<String> = try drafts.connection.withLock { (drafts: inout Database.Connection) throws -> Set<String> in
+        let moved: [String: [Database.Row.ID]] = try drafts.connection.withLock { (drafts: inout Database.Connection) throws -> [String: [Database.Row.ID]] in
             let changed: Set<String> = drafts.changed
             return try rebase(drafts.schemas.values.filter { (schema: Database.Schema) -> Bool in changed.contains(schema.table) }, drafts: &drafts)
         }
-        for table: String in moved { signals.change(table) }
+        for (table, ids): (String, [Database.Row.ID]) in moved { signals.change(table, ids: ids) }
         if !moved.isEmpty { signals.hasChanges.change() }
     }
 
@@ -247,18 +248,18 @@ extension Database.Context {
     public func refresh<T: Codable & Identifiable & SendableMetatype>(_ type: T.Type, id: T.ID) throws -> T? where T.ID: Encodable {
         try requireOpen()
         let key: Database.Row.ID = Database.Row.ID(key: id, of: type)
-        let moved: Set<String> = try drafts.connection.withLock { (drafts: inout Database.Connection) throws -> Set<String> in
+        let moved: [String: [Database.Row.ID]] = try drafts.connection.withLock { (drafts: inout Database.Connection) throws -> [String: [Database.Row.ID]] in
             let schema: Database.Schema = drafts.draftSchema(for: type)
-            return drafts.changed.contains(schema.table) ? try rebase([schema], id: key, drafts: &drafts) : []
+            return drafts.changed.contains(schema.table) ? try rebase([schema], id: key, drafts: &drafts) : [:]
         }
-        for table: String in moved { signals.change(table) }
+        for (table, ids): (String, [Database.Row.ID]) in moved { signals.change(table, ids: ids) }
         if !moved.isEmpty { signals.hasChanges.change() }
         return try fetch(type, id: id)
     }
 
     /// Rebases the app's drafts of each of `schemas`, whose tables all exist, or only the one with `id`, on the
-    /// container's rows, and returns the tables of those that changed. The server's changes are left as they arrived.
-    private func rebase(_ schemas: [Database.Schema], id: Database.Row.ID? = nil, drafts: inout Database.Connection) throws -> Set<String> {
+    /// container's rows, and returns the ids of those that changed, by table. The server's changes are left as they arrived.
+    private func rebase(_ schemas: [Database.Schema], id: Database.Row.ID? = nil, drafts: inout Database.Connection) throws -> [String: [Database.Row.ID]] {
         // Every merge is made before any draft is written, so an error leaves them all as they were: the drafts keep
         // no journal to roll back to.
         var rebased: [(table: String, draft: Database.Row, result: Database.Row?)] = []
@@ -277,13 +278,13 @@ extension Database.Context {
                 }
             }
         }
-        var moved: Set<String> = []
+        var moved: [String: [Database.Row.ID]] = [:]
         for (table, draft, result): (String, Database.Row, Database.Row?) in rebased where result != draft {
-            moved.insert(table)
+            moved[table, default: []].append(draft.id)
             if let result { try drafts.insert(result, into: table) } else { try drafts.remove(id: draft.id, from: table) }
         }
         // A table left empty holds no draft, so the context has no changes there.
-        for table: String in moved where try !drafts.hasRow(in: table) { drafts.changed.remove(table) }
+        for table: String in moved.keys where try !drafts.hasRow(in: table) { drafts.changed.remove(table) }
         return moved
     }
 
@@ -347,7 +348,7 @@ extension Database.Context {
         let key: Database.Row.ID = Database.Row.ID(key: id, of: type)
         let decoded: T? = try drafts.connection.withLock { (drafts: inout Database.Connection) throws -> T? in
             let schema: Database.Schema = drafts.draftSchema(for: type)
-            signals.read(schema.table)
+            signals.read(schema.table, id: key)
 
             if drafts.changed.contains(schema.table), let draft = try drafts.fetch(id: key, in: schema.table) {
                 return try? draft.decode(type)
@@ -378,7 +379,7 @@ extension Database.Context {
         let key: Database.Row.ID = Database.Row.ID(key: id, of: type)
         return try drafts.connection.withLock { (drafts: inout Database.Connection) throws -> Database.Failure? in
             let schema: Database.Schema = drafts.draftSchema(for: type)
-            signals.read(schema.table)
+            signals.read(schema.table, id: key)
             if drafts.changed.contains(schema.table), let failure: Database.Failure = try drafts.fetch(id: key, in: schema.table)?.failure {
                 return failure
             }
@@ -543,7 +544,7 @@ extension Database.Context {
             }
             return (schema.table, isFirst)
         }
-        signals.change(table)
+        signals.change(table, ids: [id])
         if isFirst { signals.hasChanges.change() }
     }
 
@@ -622,7 +623,7 @@ extension Database.Context {
             try drafts.insert(draft, into: type)
             return isFirst
         }
-        signals.change(type)
+        signals.change(type, ids: [draft.id])
         if isFirst { signals.hasChanges.change() }
     }
 

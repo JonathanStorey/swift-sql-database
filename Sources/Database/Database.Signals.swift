@@ -45,25 +45,39 @@ extension Database {
             }
         }
 
-        /// The signal of each table read through the context.
-        private let tables: Mutex<[String: Signal]> = Mutex([:])
+        /// The signals of each table read through the context: `list` for reads of many values, such as a list fetch,
+        /// and one in `rows` for each value read by id since it last changed.
+        private let tables: Mutex<[String: (list: Signal, rows: [Database.Row.ID: Signal])]> = Mutex([:])
         /// The signal of ``Database/Context/hasChanges``.
         let hasChanges: Signal = Signal()
 
-        /// Notes a read of `table`.
-        func read(_ table: String) {
-            let signal: Signal = tables.withLock { (tables: inout [String: Signal]) -> Signal in
-                if let signal: Signal = tables[table] { return signal }
+        /// Notes a read of the value with `id` in `table`, or of any number of its values when nil.
+        func read(_ table: String, id: Database.Row.ID? = nil) {
+            let signal: Signal = tables.withLock { (tables: inout [String: (list: Signal, rows: [Database.Row.ID: Signal])]) -> Signal in
+                let read: (list: Signal, rows: [Database.Row.ID: Signal]) = tables[table] ?? (list: Signal(), rows: [:])
+                if tables[table] == nil { tables[table] = read }
+                guard let id else { return read.list }
+                if let signal: Signal = read.rows[id] { return signal }
                 let signal: Signal = Signal()
-                tables[table] = signal
+                tables[table]?.rows[id] = signal
                 return signal
             }
             signal.read()
         }
 
-        /// Tells everything that read `table`.
-        func change(_ table: String) {
-            tables.withLock { (tables: inout [String: Signal]) -> Signal? in tables[table] }?.change()
+        /// Tells everything that read many values of `table`, or one of those with `ids`: every one when nil.
+        func change(_ table: String, ids: [Database.Row.ID]?) {
+            let signals: [Signal] = tables.withLock { (tables: inout [String: (list: Signal, rows: [Database.Row.ID: Signal])]) -> [Signal] in
+                guard let read: (list: Signal, rows: [Database.Row.ID: Signal]) = tables[table] else { return [] }
+                guard !read.rows.isEmpty else { return [read.list] }
+                // A signal is made again when its value is read again, so none is kept for a value nobody shows.
+                guard let ids else {
+                    tables[table]?.rows = [:]
+                    return [read.list] + read.rows.values
+                }
+                return [read.list] + ids.compactMap { (id: Database.Row.ID) -> Signal? in tables[table]?.rows.removeValue(forKey: id) }
+            }
+            for signal: Signal in signals { signal.change() }
         }
     }
 }

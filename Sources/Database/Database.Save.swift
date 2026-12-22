@@ -43,8 +43,9 @@ extension Database {
     /// All or nothing: on any error nothing is written, the drafts stay, and the error is thrown.
     func save(_ context: Context) throws {
         // Observers are told once every lock is released, as they may read at once.
-        var stamped: String? = nil
-        defer { if let stamped { context.signals.change(stamped) } }
+        var stamped: (table: String, id: Row.ID)? = nil
+        var ids: [String: [Row.ID]] = [:]
+        defer { if let stamped { context.signals.change(stamped.table, ids: [stamped.id]) } }
         // The context's lock first, then the database's, as every save takes them.
         let saved: (drafted: Set<String>, written: Set<String>)? = try context.drafts.connection.withLock { (drafts: inout Connection) throws -> (drafted: Set<String>, written: Set<String>)? in
             guard drafts.handle != nil else { throw DatabaseError.closed }
@@ -70,6 +71,7 @@ extension Database {
                         let schema: Schema? = local ?? connection.schemas.values.first { (schema: Schema) -> Bool in schema.table == table }
                         if let schema { try connection.register(schema) }
                         try drafts.forEachRow(in: table) { (draft: Row) throws -> Void in
+                            ids[table, default: []].append(draft.id)
                             let stored: Row? = try connection.fetch(id: draft.id, in: table)
                             if draft.tag == nil, draft.ours != nil {
                                 // The app's edit, merged over the stored row from the version it was made from, `base`.
@@ -205,7 +207,7 @@ extension Database {
                 if let failed, var draft: Row = try drafts.fetch(id: failed.id, in: failed.table) {
                     draft.failure = failure
                     try drafts.insert(draft, into: failed.table)
-                    stamped = failed.table
+                    stamped = failed
                 }
                 throw failure
             }
@@ -222,11 +224,11 @@ extension Database {
         guard let saved else { return }
         // This context shows the saved values in place of its drafts, and every other one what was written. A save that
         // wrote nothing, such as a page of downloads already here, tells the others nothing.
-        for table: String in saved.drafted.union(saved.written) { context.signals.change(table) }
+        for table: String in saved.drafted.union(saved.written) { context.signals.change(table, ids: ids[table]) }
         context.signals.hasChanges.change()
         let others: [Signals] = observers.withLock { (observers: inout [Observer]) -> [Signals] in observers.compactMap(\.signals) }
         for signals: Signals in others where signals !== context.signals {
-            for table: String in saved.written { signals.change(table) }
+            for table: String in saved.written { signals.change(table, ids: ids[table]) }
         }
     }
 }
