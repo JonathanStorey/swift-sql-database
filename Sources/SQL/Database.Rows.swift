@@ -377,7 +377,7 @@ extension Database.Connection {
     }
 
     /// The names of the tables that hold rows, one per type, in no particular order: every table with a type's
-    /// columns, so neither SQLite's own (`sqlite_…`), this database's own (`_…`), such as the tokens table, nor one the
+    /// columns, so neither SQLite's own (`sqlite_…`), this database's own (`_…`), such as the token table, nor one the
     /// app keeps in the same file. `database` names whose tables:
     /// `"main"`, this connection's own, or one attached to it, as a context reads its container through `"container"`.
     mutating func tables(of database: String = "main") throws -> [String] {
