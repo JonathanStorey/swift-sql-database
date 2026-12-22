@@ -237,12 +237,14 @@ extension Database.Connection {
         if sqlite3_changes(handle) > 0 { changed.insert(table) }
     }
 
-    /// Whether `table` holds an app's draft, a change with no `tag`: a context's drafts hold the app's edits and the
-    /// server's changes alike, and only an app's edit needs the type its context knows, so a table of downloads alone
-    /// saves under the type the container registered, if any.
-    mutating func hasLocalDraft(in table: String) throws -> Bool {
+    /// The SQL condition that selects an app's drafts, changes with no `tag`: a context's drafts hold the app's edits
+    /// and the server's changes alike, and only an app's edit has the version it was made from.
+    static let localDraft: String = "tag IS NULL AND ours IS NOT NULL"
+
+    /// Whether `table` holds a row, or one `condition` selects. The table must exist.
+    mutating func hasRow(in table: String, where condition: String? = nil) throws -> Bool {
         guard let handle: OpaquePointer = handle else { throw DatabaseError.closed }
-        let query: OpaquePointer = try statement(#"SELECT 1 FROM main."\#(table)" WHERE tag IS NULL AND ours IS NOT NULL LIMIT 1"#)
+        let query: OpaquePointer = try statement(#"SELECT 1 FROM main."\#(table)""# + (condition.map { (condition: String) -> String in " WHERE \(condition)" } ?? "") + " LIMIT 1")
         defer { sqlite3_reset(query) }
         let code: Int32 = sqlite3_step(query)
         guard code == SQLITE_ROW || code == SQLITE_DONE else { throw DatabaseError(code: code, handle: handle) }

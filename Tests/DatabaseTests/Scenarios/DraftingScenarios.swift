@@ -142,6 +142,44 @@ extension Scenarios {
             }
         }
 
+        @Test func aRefreshedDraftShowsBothChangesBeforeSave() throws {
+            try Scenarios.play {
+                let (server, phone, mac): (TestServer, TestDevice, TestDevice) = try Editing.synced()
+                try phone.draftEdit(note: "n1") { $0.title = "Phone's title" }
+                try mac.edit(note: "n1") { $0.body = "Mac's body" }
+                try mac.sync()
+                try phone.pull()
+                let merged: Note = Note(id: "n1", title: "Phone's title", body: "Mac's body")
+                #expect(try phone.database.mainContext.refresh(Note.self, id: "n1") == merged)
+                // Still only a draft.
+                #expect(try phone.waiting().isEmpty)
+                try phone.save()
+                try phone.sync()
+                #expect(try server.note("n1") == merged)
+            }
+        }
+
+        @Test func aRefreshedDraftKeepsAFieldOnlyTheNewerAppKnows() throws {
+            try Scenarios.play {
+                let server: TestServer = TestServer()
+                let phone: TestDevice = try TestDevice(server)
+                server.write(#"{"id":"n1","title":"Title","body":"","likes":0}"#, id: "n1")
+                try phone.sync()
+                try phone.draftEdit(note: "n1") { $0.title = "Edited" }
+                // A newer version of the app adds a color, then changes it after the refresh.
+                server.write(#"{"id":"n1","title":"Title","body":"","likes":0,"color":"red"}"#, id: "n1")
+                try phone.pull()
+                try phone.database.mainContext.refresh()
+                try phone.draftEdit(note: "n1") { $0.body = "Edited too" }
+                server.write(#"{"id":"n1","title":"Title","body":"","likes":0,"color":"blue"}"#, id: "n1")
+                try phone.pull()
+                try phone.save()
+                try phone.sync()
+                #expect(try #require(server.json("n1")).contains(#""color":"blue""#))
+                #expect(try server.note("n1") == Note(id: "n1", title: "Edited", body: "Edited too"))
+            }
+        }
+
         @Test func manyDraftsSaveInOneTransaction() throws {
             try Scenarios.play(iterations: 10) {
                 let server: TestServer = TestServer()

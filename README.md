@@ -105,6 +105,16 @@ try background.save()
 Each context keeps its own drafts, so two contexts can edit the same value. Changes to different fields both survive,
 and where both changed the same field, the later save wins.
 
+A draft holds still while others save, so a value you are editing never changes under you. `refresh()` brings the
+context's drafts up to date without saving them: the fields you changed keep your values, and every other field takes
+the saved one. An editor refreshes one value, and continues from the copy it gets back:
+
+```swift
+note = try context.refresh(Note.self, id: note.id) ?? note
+```
+
+Fetch again any value read before a refresh, as inserting an older copy undoes the merge.
+
 `rollback()` drops every draft a context holds.
 
 ## When a save cannot merge
