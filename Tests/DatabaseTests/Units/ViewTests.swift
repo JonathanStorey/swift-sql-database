@@ -294,7 +294,7 @@ import Testing
             let loop: (bodies: Int, isAnimated: Bool) = try await after("100 inserted in a loop, withAnimation") {
                 withAnimation { for id: Int in 100..<200 { context.insert(Item(id: id, title: "Item \(id)")) } }
             }
-            #expect(log.titles.count == 108)
+            #expect(log.titles.count == 107)
             guard isQuery else { continue }
             #expect(done.bodies == 0)
             #expect(saved.bodies == 0)
@@ -302,8 +302,9 @@ import Testing
             #expect(animated.isAnimated)
             #expect(both.isAnimated)
             #expect(loop.isAnimated)
-            // What the trial is to find out: the first change of the turn told no one.
-            _ = late
+            // The first change of the turn told no one, and the second must still be animated.
+            #expect(late.isAnimated)
+            #expect([plain, animated, both, late, loop].allSatisfy { $0.bodies == 1 })
         }
     }
 }
