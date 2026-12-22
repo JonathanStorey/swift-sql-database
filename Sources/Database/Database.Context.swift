@@ -180,6 +180,82 @@ extension Database.Context {
         }
     }
 
+    // MARK: Refreshing
+
+    /// Brings every draft in the context up to date with the container's last commit, keeping the app's edits.
+    ///
+    ///     try context.refresh()
+    ///     let notes: [Note] = try context.fetch(Note.self)   // edits made here over what others saved since
+    ///
+    /// A draft otherwise holds still from the first insert or delete of its id, so it shows none of what another
+    /// context or a sync saves meanwhile until ``save()`` merges both. Refreshing makes that merge now, in the context
+    /// alone: every field the app changed keeps its value here, every other field takes the saved one, and the draft
+    /// is made from the saved value from then on. Nothing is written to the container, and this never waits on a save
+    /// of another context.
+    ///
+    /// The rules are those of ``save()``. Where both changed the same field, the app's change wins. An edit of a value
+    /// deleted since stays, and saving restores the value. A deletion of a value edited since stays too, stamped with
+    /// the ``Database/Failure`` that ``failures(of:)`` lists, rather than thrown. A draft that no longer changes
+    /// anything is dropped.
+    ///
+    /// Fetch again any value read before refreshing. Inserting an older copy replaces every field, which undoes what
+    /// the refresh merged in.
+    /// - Throws: A database error, or an error decoding a version being merged. No draft is changed then.
+    public func refresh() throws {
+        try requireOpen()
+        try drafts.connection.withLock { (drafts: inout Database.Connection) throws -> Void in
+            let changed: Set<String> = drafts.changed
+            try rebase(drafts.schemas.values.filter { (schema: Database.Schema) -> Bool in changed.contains(schema.table) }, drafts: &drafts)
+        }
+    }
+
+    /// Brings the draft of the value of `type` with `id` up to date, as ``refresh()`` does every draft, and returns the
+    /// value as the app now sees it, or nil when it is deleted.
+    ///
+    ///     note = try context.refresh(Note.self, id: note.id) ?? note
+    ///
+    /// Continue from the returned value, as a copy read earlier undoes the merge when inserted. A value with no draft
+    /// is returned as ``fetch(_:id:)`` returns it. A type with no schema, or an id that cannot encode, is a programmer
+    /// error and traps.
+    /// - Throws: As ``refresh()`` does.
+    public func refresh<T: Codable & Identifiable & SendableMetatype>(_ type: T.Type, id: T.ID) throws -> T? where T.ID: Encodable {
+        try requireOpen()
+        let key: Database.Row.ID = Database.Row.ID(key: id, of: type)
+        try drafts.connection.withLock { (drafts: inout Database.Connection) throws -> Void in
+            let schema: Database.Schema = drafts.draftSchema(for: type)
+            if drafts.changed.contains(schema.table) { try rebase([schema], id: key, drafts: &drafts) }
+        }
+        return try fetch(type, id: id)
+    }
+
+    /// Rebases the app's drafts of each of `schemas`, whose tables all exist, or only the one with `id`, on the
+    /// container's rows. The server's changes are left as they arrived.
+    private func rebase(_ schemas: [Database.Schema], id: Database.Row.ID? = nil, drafts: inout Database.Connection) throws {
+        // Every merge is made before any draft is written, so an error leaves them all as they were: the drafts keep
+        // no journal to roll back to.
+        var rebased: [(table: String, draft: Database.Row, result: Database.Row?)] = []
+        // One snapshot, so every draft is made from the same commit.
+        try drafts.snapshot { (drafts: inout Database.Connection) throws -> Void in
+            for schema: Database.Schema in schemas {
+                var found: [Database.Row] = []
+                if let id {
+                    if let draft: Database.Row = try drafts.fetch(id: id, in: schema.table), draft.tag == nil, draft.ours != nil { found.append(draft) }
+                } else {
+                    try drafts.forEachRow(in: schema.table, where: Database.Connection.localDraft) { (draft: Database.Row) -> Void in found.append(draft) }
+                }
+                for draft: Database.Row in found {
+                    let stored: Database.Row? = try drafts.fetch(id: draft.id, in: schema.table, of: "container")?.resolved(using: schema)
+                    rebased.append((table: schema.table, draft: draft, result: try draft.rebased(onto: stored, using: schema)))
+                }
+            }
+        }
+        for (table, draft, result): (String, Database.Row, Database.Row?) in rebased where result != draft {
+            if let result { try drafts.insert(result, into: table) } else { try drafts.remove(id: draft.id, from: table) }
+        }
+        // A table left empty holds no draft, so the context has no changes there.
+        for table: String in Set(rebased.map(\.table)) where try !drafts.hasRow(in: table) { drafts.changed.remove(table) }
+    }
+
     // MARK: The app's changes
 
     /// Keeps `value` as a draft, to merge into the container on ``save()``, replacing any draft with its id.

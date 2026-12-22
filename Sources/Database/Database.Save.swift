@@ -50,7 +50,9 @@ extension Database {
             var received: [(table: String, local: Schema?)] = []
             for table: String in drafts.changed {
                 var local: Schema? = drafts.schemas.values.first { (schema: Schema) -> Bool in schema.table == table }
-                if local != nil, try !drafts.hasLocalDraft(in: table) { local = nil }
+                // Only an app's edit needs the type its context knows: a table of downloads alone saves under the type
+                // the container registered.
+                if local != nil, try !drafts.hasRow(in: table, where: Connection.localDraft) { local = nil }
                 received.append((table: table, local: local))
             }
             let token: Data?? = context.token.withLock { (token: inout Data??) -> Data?? in token }

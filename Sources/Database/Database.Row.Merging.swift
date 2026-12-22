@@ -226,6 +226,31 @@ extension Database.Row {
         if written.ours == nil { written.base = nil }
         return written
     }
+
+    /// This draft made from `stored`, the container's row now, or nil when it no longer changes anything: what
+    /// refreshing a context leaves in its place.
+    ///
+    ///     let rebased: Database.Row? = try draft.rebased(onto: stored, using: schema)   // nil: drop the draft
+    ///
+    /// The value is the one saving the draft now would write, merged by ``merging(_:using:)``, and `base` becomes the
+    /// value of `stored`, so the draft holds the same edit against the newer version. A merge that fails, such as a
+    /// deletion of a value edited since, leaves the draft as it was made and stamps why.
+    /// - Throws: An error decoding or encoding the JSONB being merged.
+    func rebased(onto stored: Database.Row?, using entry: Database.Schema) throws -> Database.Row? {
+        // A missing row merges as a deletion, as when saving.
+        let current: Database.Row = stored ?? Database.Row(id: id, schema: nil, modified: modified)
+        var draft: Database.Row = self
+        do {
+            guard let written: Database.Row = try current.merging(self, using: entry) else { return nil }
+            draft.ours = written.value ?? Self.tombstone
+            draft.base = current.value
+            draft.schema = current.value == nil ? nil : current.schema
+            draft.failure = nil
+        } catch let failure as Database.Failure {
+            draft.failure = failure
+        }
+        return draft
+    }
 }
 
 extension Database.Row {
