@@ -42,8 +42,11 @@ extension Database {
     ///
     /// All or nothing: on any error nothing is written, the drafts stay, and the error is thrown.
     func save(_ context: Context) throws {
+        // Observers are told once every lock is released, as they may read at once.
+        var stamped: String? = nil
+        defer { if let stamped { context.signals.change(stamped) } }
         // The context's lock first, then the database's, as every save takes them.
-        try context.drafts.connection.withLock { (drafts: inout Connection) throws -> Void in
+        let saved: (drafted: Set<String>, written: Set<String>)? = try context.drafts.connection.withLock { (drafts: inout Connection) throws -> (drafted: Set<String>, written: Set<String>)? in
             guard drafts.handle != nil else { throw DatabaseError.closed }
             // Each table that holds drafts, with the type the app's drafts in it were made from; nil for a table of the
             // server's changes alone, which saves under the type the container registered, if any.
@@ -56,12 +59,13 @@ extension Database {
                 received.append((table: table, local: local))
             }
             let token: Data?? = context.token.withLock { (token: inout Data??) -> Data?? in token }
-            guard !received.isEmpty || token != nil else { return }
+            guard !received.isEmpty || token != nil else { return nil }
 
             // The app's draft that failed to merge, to stamp once the save has rolled back.
             var failed: (table: String, id: Row.ID)? = nil
+            let written: Set<String>
             do {
-                try transaction { (connection: inout Connection) throws -> Void in
+                written = try transaction { (connection: inout Connection) throws -> Set<String> in
                     for (table, local): (String, Schema?) in received {
                         let schema: Schema? = local ?? connection.schemas.values.first { (schema: Schema) -> Bool in schema.table == table }
                         if let schema { try connection.register(schema) }
@@ -194,22 +198,35 @@ extension Database {
                             guard stepped == SQLITE_DONE else { throw DatabaseError(code: stepped, handle: handle) }
                         }
                     }
+                    return connection.changed
                 }
             } catch let failure as Failure {
                 // Rolled back, every draft kept; the app's draft that failed says why.
                 if let failed, var draft: Row = try drafts.fetch(id: failed.id, in: failed.table) {
                     draft.failure = failure
                     try drafts.insert(draft, into: failed.table)
+                    stamped = failed.table
                 }
                 throw failure
             }
 
             // Saved: the drafts are done with. A token received on another thread while this saved waits for the
             // next save, as only the token read above was saved.
+            let drafted: Set<String> = drafts.changed
             drafts.removeAll()
             context.token.withLock { (pending: inout Data??) -> Void in
                 if pending == token { pending = nil }
             }
+            return (drafted: drafted, written: written)
+        }
+        guard let saved else { return }
+        // This context shows the saved values in place of its drafts, and every other one what was written. A save that
+        // wrote nothing, such as a page of downloads already here, tells the others nothing.
+        for table: String in saved.drafted.union(saved.written) { context.signals.change(table) }
+        context.signals.hasChanges.change()
+        let others: [Signals] = observers.withLock { (observers: inout [Observer]) -> [Signals] in observers.compactMap(\.signals) }
+        for signals: Signals in others where signals !== context.signals {
+            for table: String in saved.written { signals.change(table) }
         }
     }
 }

@@ -117,6 +117,29 @@ Fetch again any value read before a refresh, as inserting an older copy undoes t
 
 `rollback()` drops every draft a context holds.
 
+## SwiftUI
+
+A context is `Observable`. Put it in the environment, and any view that reads through it in its `body` updates when what
+it read changes, whether by an edit in that context or by a save of any other:
+
+```swift
+struct NoteList: View {
+    @Environment(Database.Context.self) private var context
+
+    var body: some View {
+        let notes: [Note] = (try? context.fetch(Note.self, sortedBy: [SortDescriptor(\.title)])) ?? []
+        List(notes) { (note: Note) in Text(note.title) }
+        Button("Save") { try? context.save() }.disabled(!context.hasChanges)
+    }
+}
+
+NoteList().environment(database.mainContext)
+```
+
+A property wrapper needs nothing more: one that conforms to `DynamicProperty` and reads the context from the environment
+updates its view the same way. A draft still holds still while others save, until `refresh()`. A save by another
+process, such as an app extension, is not observed.
+
 ## When a save cannot merge
 
 A save merges each draft with the value it was made from and the database's current value. Most changes merge without
