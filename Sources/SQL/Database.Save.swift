@@ -8,7 +8,7 @@ import Synchronization
 import Versioning
 
 extension Database {
-    /// Merges `context`'s drafts and tokens into the database in one transaction, then clears them: the writer
+    /// Merges `context`'s drafts and token into the database in one transaction, then clears them: the writer
     /// behind ``Context/save()``. Saving nothing does nothing.
     ///
     /// An app's draft, `ours` with no `tag`, is the app's edit, made from `base`: its type is registered first, then
@@ -37,8 +37,8 @@ extension Database {
     /// was sent. A refusal is stamped only while the row still holds what was refused; a new server version clears
     /// any failure. A row left with neither `ours` nor `theirs` is removed.
     ///
-    /// Each token is kept in this database's own `_tokens` table, which no type's table can be named, in the same
-    /// transaction as the changes it ends; a nil token forgets its zone's.
+    /// The token is kept in this database's own `_token` table, which no type's table can be named, in the same
+    /// transaction as the changes it ends; a nil token forgets it.
     ///
     /// All or nothing: on any error nothing is written, the drafts stay, and the error is thrown.
     func save(_ context: Context) throws {
@@ -53,8 +53,8 @@ extension Database {
                 if local != nil, try !drafts.hasLocalDraft(in: table) { local = nil }
                 received.append((table: table, local: local))
             }
-            let tokens: [String: Data?] = context.tokens.withLock { (tokens: inout [String: Data?]) -> [String: Data?] in tokens }
-            guard !received.isEmpty || !tokens.isEmpty else { return }
+            let token: Data?? = context.token.withLock { (token: inout Data??) -> Data?? in token }
+            guard !received.isEmpty || token != nil else { return }
 
             // The app's draft that failed to merge, to stamp once the save has rolled back.
             var failed: (table: String, id: Row.ID)? = nil
@@ -168,29 +168,29 @@ extension Database {
                         }
                     }
 
-                    // The tokens, with the changes they end. A nil zone is stored as "", as SQLite would let many NULLs
-                    // share a primary key.
+                    // The token, with the changes it ends, in a table of one row.
                     guard let handle: OpaquePointer = connection.handle else { throw DatabaseError.closed }
-                    for (zone, token): (String, Data?) in tokens {
+                    if let token {
                         let sql: String = token == nil
-                            ? #"DELETE FROM "_tokens" WHERE zone = ?1"#
-                            : #"INSERT INTO "_tokens" (zone, token) VALUES (?1, ?2) ON CONFLICT (zone) DO UPDATE SET token = excluded.token"#
+                            ? #"DELETE FROM "_token""#
+                            : #"INSERT INTO "_token" (id, token) VALUES (1, ?1) ON CONFLICT (id) DO UPDATE SET token = excluded.token"#
                         var compiled: OpaquePointer? = try connection.statement(ifTablesExist: sql)
-                        if compiled == nil {
-                            // Nothing to forget yet.
-                            guard token != nil else { continue }
-                            let create: String = #"CREATE TABLE "_tokens" (zone TEXT PRIMARY KEY NOT NULL, token BLOB NOT NULL) STRICT"#
+                        // With no table yet, there is nothing to forget.
+                        if compiled == nil, token != nil {
+                            let create: String = #"CREATE TABLE "_token" (id INTEGER PRIMARY KEY CHECK (id = 1), token BLOB NOT NULL) STRICT"#
                             let created: Int32 = sqlite3_exec(handle, create, nil, nil, nil)
                             guard created == SQLITE_OK else { throw DatabaseError(code: created, handle: handle) }
                             compiled = try connection.statement(sql)
                         }
-                        guard let statement: OpaquePointer = compiled else { continue }
-                        defer { sqlite3_reset(statement); sqlite3_clear_bindings(statement) }
-                        var code: Int32 = sqlite3_bind_text(statement, 1, zone, Int32(zone.utf8.count), Database.Connection.transient)
-                        if code == SQLITE_OK, let token { code = Database.Connection.bind(token, to: statement, at: 2) }
-                        guard code == SQLITE_OK else { throw DatabaseError(code: code, handle: handle) }
-                        let stepped: Int32 = sqlite3_step(statement)
-                        guard stepped == SQLITE_DONE else { throw DatabaseError(code: stepped, handle: handle) }
+                        if let statement: OpaquePointer = compiled {
+                            defer { sqlite3_reset(statement); sqlite3_clear_bindings(statement) }
+                            if let token {
+                                let code: Int32 = Database.Connection.bind(token, to: statement, at: 1)
+                                guard code == SQLITE_OK else { throw DatabaseError(code: code, handle: handle) }
+                            }
+                            let stepped: Int32 = sqlite3_step(statement)
+                            guard stepped == SQLITE_DONE else { throw DatabaseError(code: stepped, handle: handle) }
+                        }
                     }
                 }
             } catch let failure as Failure {
@@ -203,12 +203,10 @@ extension Database {
             }
 
             // Saved: the drafts are done with. A token received on another thread while this saved waits for the
-            // next save, as only the tokens read above were saved.
+            // next save, as only the token read above was saved.
             drafts.removeAll()
-            context.tokens.withLock { (pending: inout [String: Data?]) -> Void in
-                for (zone, token): (String, Data?) in tokens where pending[zone] == .some(token) {
-                    pending.removeValue(forKey: zone)
-                }
+            context.token.withLock { (pending: inout Data??) -> Void in
+                if pending == token { pending = nil }
             }
         }
     }

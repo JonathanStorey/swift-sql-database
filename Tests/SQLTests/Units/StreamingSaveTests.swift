@@ -30,7 +30,7 @@ import CSQLite
                 guard code == SQLITE_OK else { throw DatabaseError(code: code, handle: connection.handle!) }
             }
         }
-        try execute("CREATE TEMP TRIGGER reject BEFORE UPDATE ON _tokens BEGIN SELECT RAISE(ABORT,'stop'); END")
+        try execute("CREATE TEMP TRIGGER reject BEFORE UPDATE ON _token BEGIN SELECT RAISE(ABORT,'stop'); END")
         #expect(throws: DatabaseError.self) { try inbox.save() }
         #expect(try reader.fetchCount(Note.self) == 0)
         #expect(try db.fetch(id: .string("other"), in: "Other") == nil)
@@ -53,7 +53,7 @@ import CSQLite
             for i in 0..<100 {
                 writer.insert(Note(id: "\(index)-\(i)", title: "Page \(index)"))
             }
-            writer.insert(token: Data([UInt8(index)]), zone: String(index))
+            writer.insert(token: Data([UInt8(index)]))
         }
         DispatchQueue.concurrentPerform(iterations: writers.count) { index in
             do { try writers[index].save() } catch { Issue.record(error) }
@@ -61,9 +61,9 @@ import CSQLite
         let ids = try db.mainContext.fetch(Note.self).map(\.id)
         let expected = writers.indices.flatMap { index in (0..<100).map { "\(index)-\($0)" } }
         #expect(ids.sorted() == expected.sorted())
-        for index in writers.indices {
-            #expect(try db.mainContext.fetchToken(zone: String(index)) == Data([UInt8(index)]))
-        }
+        // One token per database: the last save's.
+        let token: Data? = try db.mainContext.fetchToken()
+        #expect(writers.indices.contains { token == Data([UInt8($0)]) })
     }
 }
 
@@ -78,7 +78,7 @@ extension StreamingSaveTests {
 
     /// A token staged by another thread while a save commits is either in that save or kept for the next.
     ///
-    /// The commit hook pauses the save after it took its snapshot of the tokens, while another thread stages one.
+    /// The commit hook pauses the save after it took its snapshot of the token, while another thread stages one.
     @Test func saveCannotEraseATokenStagedDuringCommit() throws {
         let database: Database = try Database()
         let inbox: Database.Context = Database.Context(database)

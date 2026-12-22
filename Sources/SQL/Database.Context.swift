@@ -56,8 +56,8 @@ extension Database {
         /// Its connection's `schemas` keep each type the app touched here, inferred once and never registered, so
         /// saving knows the type of each table of app drafts.
         let drafts: Database
-        /// The change tokens waiting for ``save()``, keyed by zone, `""` for none; a nil token forgets that zone's.
-        let tokens: Mutex<[String: Data?]> = Mutex([:])
+        /// The change token waiting for ``save()``: nil for none waiting, `.some(nil)` to forget the saved one.
+        let token: Mutex<Data??> = Mutex(nil)
         /// A new, empty context for `container`, separate from its ``Database/mainContext``, as
         /// `ModelContext(container)` is: it keeps `container` alive for as long as the context lives.
         ///
@@ -159,11 +159,12 @@ extension Database.Context {
 
     /// Drops every draft and token waiting in the context, as `ModelContext.rollback()` does: what a sync adapter
     /// calls when a batch fails partway, so the context can take the next one.
+    ///
+    /// The drafts are in memory, so this works on a closed database too.
     public func rollback() {
-        precondition(container.isOpen, "The database is closed.")
         drafts.connection.withLock { (drafts: inout Database.Connection) -> Void in
             drafts.removeAll()
-            tokens.withLock { (tokens: inout [String: Data?]) -> Void in tokens = [:] }
+            token.withLock { (token: inout Data??) -> Void in token = nil }
         }
     }
 
@@ -454,12 +455,11 @@ extension Database.Context {
         try drafts.connection.withLock { (drafts: inout Database.Connection) throws -> Void in try drafts.insert(draft, into: type) }
     }
 
-    /// Receives `token`, the server's bookmark in its feed of changes for `zone`, or its loss when nil, as when
-    /// CloudKit answers `changeTokenExpired`. On save it is kept in the same transaction as the changes it ends; nil
-    /// `zone` is a feed of the whole database, the same as `""`.
-    func insert(token: Data?, zone: String? = nil) {
-        precondition(container.isOpen, "The database is closed.")
-        // `.some`, so a nil token is kept as a forgetting rather than removing the key.
-        tokens.withLock { (tokens: inout [String: Data?]) -> Void in tokens[zone ?? ""] = .some(token) }
+    /// Receives `token`, the server's bookmark in its feed of changes, or its loss when nil, as when CloudKit answers
+    /// `changeTokenExpired`. On save it is kept in the same transaction as the changes it ends. On a closed database
+    /// it waits until the save throws.
+    func insert(token: Data?) {
+        // `.some`, so a nil token is kept as a forgetting rather than as nothing waiting.
+        self.token.withLock { (waiting: inout Data??) -> Void in waiting = .some(token) }
     }
 }
