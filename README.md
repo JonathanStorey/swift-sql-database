@@ -1,9 +1,9 @@
 # swift-sql-database
 
-A SQLite store for plain `Codable` Swift values, shaped like SwiftData: a `Database` holds your values, and a
-`Database.Context` keeps your changes until you save them. Every value is stored as SQLite's binary JSON (JSONB), one
-table per type, so a type needs no schema, no macros and no protocol beyond `Codable` and `Identifiable`. Fields your
-app does not know, such as ones a newer version of the app added, survive every edit.
+A database for plain `Codable` Swift values, shaped like SwiftData: a `Database` holds your values, and a
+`Database.Context` keeps your changes until you save them. A type needs no schema, no macros and no protocol beyond
+`Codable` and `Identifiable`. Fields your app does not know, such as ones a newer version of the app added, survive
+every edit.
 
 The store is built for sync. Each row keeps the server's version beside your own change, so a change that arrives from
 a server merges with an edit made on the device, field by field, by the merge rules of
@@ -12,8 +12,8 @@ a server merges with an edit made on the device, field by field, by the merge ru
 ## Requirements
 
 - Swift 6.2 or later.
-- macOS, iOS, tvOS, watchOS and visionOS 26 or later, whose SQLite 3.51 reads and writes JSONB.
-- Linux with `libsqlite3-dev`, SQLite 3.45 or later.
+- macOS, iOS, tvOS, watchOS and visionOS 26 or later.
+- Linux with the `libsqlite3-dev` package, version 3.45 or later.
 
 ## Adding the package
 
@@ -22,7 +22,7 @@ dependencies: [
     .package(url: "https://github.com/JonathanStorey/swift-sql-database", branch: "main"),
 ],
 targets: [
-    .target(name: "MyApp", dependencies: [.product(name: "SQL", package: "swift-sql-database")]),
+    .target(name: "MyApp", dependencies: [.product(name: "Database", package: "swift-sql-database")]),
 ]
 ```
 
@@ -31,7 +31,7 @@ targets: [
 Any `Codable` and `Identifiable` type can be stored, as it is.
 
 ```swift
-import SQL
+import Database
 
 struct Note: Codable, Identifiable {
     var id: UUID = UUID()
@@ -40,7 +40,7 @@ struct Note: Codable, Identifiable {
     var isDone: Bool = false
 }
 
-let database: Database = try Database(at: URL.documentsDirectory.appending(path: "Notes.sqlite"))
+let database: Database = try Database(at: URL.documentsDirectory.appending(path: "Notes.db"))
 let context: Database.Context = database.mainContext
 
 var note: Note = Note(title: "Groceries")
@@ -52,6 +52,8 @@ context.insert(note)          // Inserting a value with the same id replaces it.
 context.delete(Note.self, id: note.id)
 try context.save()
 ```
+
+`context.hasChanges` says whether anything waits to be saved, as SwiftData's does.
 
 `Database()` with no URL opens a database in memory, which lasts as long as the database and its contexts.
 
@@ -76,7 +78,7 @@ let open: [Note] = try context.fetch(
 let count: Int = try context.fetchCount(Note.self, where: #Predicate { !$0.isDone })
 ```
 
-Predicates and sorts run in SQLite, translated from Foundation's `Predicate` and `SortDescriptor`. Each one gives the
+Predicates and sorts are Foundation's `Predicate` and `SortDescriptor`, and run inside the database. Each one gives the
 same answer Swift's own `evaluate` and `sorted(using:)` would, or the fetch throws before reading anything. Text
 compares as `String` compares it, and a `Decimal` compares exactly.
 
@@ -117,6 +119,12 @@ if let failure: Database.Failure = try context.failure(of: Note.self, id: note.i
 }
 ```
 
+`failures(of:)` finds every stuck value of a type, keyed by id, such as after a save throws a `Database.Failure`:
+
+```swift
+let stuck: [Note.ID: Database.Failure] = try context.failures(of: Note.self)
+```
+
 ## Registering types
 
 Nothing needs to be registered. A type is registered on its first save. An app may register its types at launch, so
@@ -136,16 +144,6 @@ The sync interface is internal while it is designed. A sync adapter receives a s
 answers through a context of its own, with each record's tag, such as an ETag or CloudKit's system fields. It collects
 what to upload with `fetchPending(type:limit:)`. Each upload carries an idempotency key the server keeps, so an upload
 whose answer was lost is sent again and answered as the first one was, and no change is ever saved twice.
-
-## JSONB coders
-
-`JSONBEncoder` and `JSONBDecoder` are public, and read and write SQLite's JSONB directly. They encode dates, data and
-numbers as `JSONEncoder` and `JSONDecoder` do with their default strategies, and run about twice as fast.
-
-```swift
-let blob: Data = try JSONBEncoder().encode(note)
-let copy: Note = try JSONBDecoder().decode(Note.self, from: blob)
-```
 
 ## Tests
 

@@ -17,14 +17,14 @@ let package = Package(
     // The 26 releases ship SQLite 3.51, which includes JSONB (3.45+); they also cover Synchronization.Mutex.
     platforms: [.macOS(.v26), .iOS(.v26), .tvOS(.v26), .watchOS(.v26), .visionOS(.v26)],
     products: [
-        .library(name: "SQL", targets: ["SQL"]),
+        .library(name: "Database", targets: ["Database"]),
     ],
     dependencies: [
         .package(url: "https://github.com/JonathanStorey/swift-versioning", revision: "09105d31d3649a9a1ba6ab36fa3a2c88d6ccc223"),
     ],
     targets: [
         .target(
-            name: "SQL",
+            name: "Database",
             dependencies: [
                 .product(name: "Versioning", package: "swift-versioning"),
                 .target(name: "CSQLite", condition: .when(platforms: [.linux])),
@@ -39,9 +39,9 @@ let package = Package(
             providers: [.apt(["libsqlite3-dev"])]
         ),
         .testTarget(
-            name: "SQLTests",
+            name: "DatabaseTests",
             dependencies: [
-                "SQL",
+                "Database",
                 .product(name: "Versioning", package: "swift-versioning"),
                 .target(name: "CSQLite", condition: .when(platforms: [.linux])),
             ],
