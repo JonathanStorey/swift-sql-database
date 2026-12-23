@@ -74,7 +74,7 @@ extension Benchmarks {
         }
 
         /// A pair read and changed from either side, on a store of `count` links.
-        @Test(arguments: [100, 10_000]) func pairing(count: Int) throws {
+        @Test(arguments: [100, 10_000, 100_000]) func pairing(count: Int) throws {
             let database: Database = try Database()
             let context: Database.Context = Database.Context(database)
             let firsts: [First] = (0..<count).map { First(title: "First \($0)", pages: $0) }
@@ -95,7 +95,10 @@ extension Benchmarks {
             Benchmark.check("\(name): fetch(first.second)", nanoseconds: near / 100)
             let far: Double = try Benchmark.nanoseconds(20) { for index: Int in sample where try context.fetch(seconds[index].first) != nil { found += 1 } }
             Benchmark.check("\(name): fetch(second.first)", nanoseconds: far / 100)
-            #expect(found == 2 * 5 * 20 * sample.count)
+            // The part of each that is reading the value itself, from as large a table.
+            let byID: Double = try Benchmark.nanoseconds(20) { for index: Int in sample where try context.fetch(Second.self, id: seconds[index].id) != nil { found += 1 } }
+            Benchmark.check("\(name): fetch(Second.self, id:)", nanoseconds: byID / 100)
+            #expect(found == 3 * 5 * 20 * sample.count)
 
             var turn: Int = 0
             let swap: Double = try Benchmark.nanoseconds(1) {
