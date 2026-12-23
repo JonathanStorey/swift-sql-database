@@ -22,6 +22,18 @@ import Versioning
     /// Lets the main thread do what waits for it, such as merging a save.
     func turn() async { await withCheckedContinuation { (turned: CheckedContinuation<Void, Never>) -> Void in DispatchQueue.main.async { turned.resume() } } }
 
+    /// Saves `note` through a context of its own on another thread, holding this one until it has.
+    func save(_ note: Note, onAnotherThreadOf database: Database) {
+        let saved: DispatchSemaphore = DispatchSemaphore(value: 0)
+        Thread.detachNewThread {
+            let background: Database.Context = Database.Context(database)
+            background.insert(note)
+            try? background.save()
+            saved.signal()
+        }
+        saved.wait()
+    }
+
     /// A note is being edited here when the server sends another device's edit of it: the draft takes that edit under its
     /// own, before anything is saved, and saving then writes both.
     @Test func aServersChangeAppearsUnderADraft() async throws {
@@ -117,14 +129,7 @@ import Versioning
         other.insert(Note(id: "n1", title: "A", body: "Other"))
 
         var note: Note = try #require(try context.fetch(Note.self, id: "n1"))
-        let saved: DispatchSemaphore = DispatchSemaphore(value: 0)
-        Thread.detachNewThread {
-            let background: Database.Context = Database.Context(database)
-            background.insert(Note(id: "n1", title: "B", body: "Body"))
-            try? background.save()
-            saved.signal()
-        }
-        saved.wait()
+        save(Note(id: "n1", title: "B", body: "Body"), onAnotherThreadOf: database)
         note.body = "Mine, edited"
         context.insert(note)
         await turn()
@@ -141,14 +146,7 @@ import Versioning
         let context: Database.Context = database.mainContext
         let watch: Watch = try Watch {
             _ = try context.fetch(Note.self)
-            let saved: DispatchSemaphore = DispatchSemaphore(value: 0)
-            Thread.detachNewThread {
-                let background: Database.Context = Database.Context(database)
-                background.insert(Note(id: "n1", title: "Title"))
-                try? background.save()
-                saved.signal()
-            }
-            saved.wait()
+            save(Note(id: "n1", title: "Title"), onAnotherThreadOf: database)
         }
         await turn()
         #expect(watch.isTold)
