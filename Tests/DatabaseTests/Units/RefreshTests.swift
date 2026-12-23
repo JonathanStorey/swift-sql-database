@@ -3,14 +3,23 @@ import Foundation
 import Testing
 import Versioning
 
-/// Refreshing a context: its drafts merged with what others saved since, without saving them.
+private extension Database.Context {
+    /// The value with `id` once every draft is refreshed.
+    func refresh<T: Codable & Identifiable & SendableMetatype>(_ type: T.Type, id: T.ID) throws -> T? where T.ID: Encodable {
+        try refresh()
+        return try fetch(type, id: id)
+    }
+}
+
+/// Refreshing a context: its drafts merged with what others saved since, without saving them. The main context does so
+/// after every save, on the main thread, so these use one that is not, and holds still in between.
 @Suite struct RefreshTests {
-    /// A database holding `note`, its main context, and another context that saves beside it.
+    /// A database holding `note`, a context, and another context that saves beside it.
     func saved(_ note: Note = Note(id: "n1", title: "Groceries", body: "Milk", likes: 3)) throws -> (database: Database, context: Database.Context, other: Database.Context) {
         let database: Database = try Database()
         database.mainContext.insert(note)
         try database.mainContext.save()
-        return (database: database, context: database.mainContext, other: Database.Context(database))
+        return (database: database, context: Database.Context(database), other: Database.Context(database))
     }
 
     @Test func editedFieldsStayAndTheRestAreTheSavedOnes() throws {
@@ -149,26 +158,6 @@ import Versioning
         _ = (database, other)
     }
 
-    @Test func refreshingOneValueLeavesOtherDraftsStill() throws {
-        let (database, context, other): (Database, Database.Context, Database.Context) = try saved()
-        other.insert(Note(id: "n2", title: "Second"))
-        try other.save()
-        for id: String in ["n1", "n2"] {
-            var mine: Note = try #require(try context.fetch(Note.self, id: id))
-            mine.body = "Mine"
-            context.insert(mine)
-            var theirs: Note = try #require(try other.fetch(Note.self, id: id))
-            theirs.title = "Theirs"
-            other.insert(theirs)
-        }
-        try other.save()
-        #expect(try context.refresh(Note.self, id: "n1")?.title == "Theirs")
-        #expect(try context.fetch(Note.self, id: "n2")?.title == "Second")
-        try context.refresh()
-        #expect(try context.fetch(Note.self, id: "n2") == Note(id: "n2", title: "Theirs", body: "Mine"))
-        _ = database
-    }
-
     @Test func refreshingEveryTypeAndLeavingTheServersChanges() throws {
         let (database, context, other): (Database, Database.Context, Database.Context) = try saved()
         let person: Person = DatabaseTests.person
@@ -192,6 +181,30 @@ import Versioning
         #expect(try context.fetch(Note.self, id: "n1") == Note(id: "n1", title: "Shopping", body: "Mine", likes: 3))
         #expect(try context.drafts.fetch(id: .string("n9"), in: "Note") == received)
         _ = database
+    }
+
+    /// A field only a newer app knows stays in a draft merged with it, and the saved row is not taken for one this app's
+    /// type reads whole, whatever the draft is made from by then.
+    @Test func aFieldTheTypeDoesNotReadSurvivesARefreshedDraft() throws {
+        for isDeleted: Bool in [false, true] {
+            let database: Database = try Database()
+            let (context, other): (Database.Context, Database.Context) = (Database.Context(database), Database.Context(database))
+            try other.insert(json: #"{"id":"n1","title":"Title","body":"","likes":0}"#, id: .string("n1"), tag: Data([0]), type: "Note")
+            try other.save()
+            context.insert(Note(id: "n1", title: "Edited"))
+            try other.insert(json: #"{"id":"n1","title":"Title","body":"","likes":0,"color":"red"}"#, id: .string("n1"), tag: Data([1]), type: "Note")
+            try other.save()
+            try context.refresh()
+            if isDeleted {
+                try other.delete(id: .string("n1"), tag: Data([2]), type: "Note")
+                try other.save()
+                try context.refresh()
+            }
+            try context.save()
+            let row: Database.Row = try #require(try database.fetch(id: .string("n1"), in: "Note"))
+            #expect(row.schema == nil)
+            #expect(try row.json?.contains(#""color":"red""#) == true)
+        }
     }
 
     @Test func aClosedDatabaseCannotRefresh() throws {

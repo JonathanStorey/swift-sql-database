@@ -77,7 +77,6 @@ BENCHMARK=1 BENCHMARK_BASELINE=/tmp/base.json swift test -c release -Xswiftc -en
 ### Other benchmark files
 
 - `MergeBenchmarks.swift`: A three-way merge per document: an edit, a reinsert, unknown fields, arrays of 10, 100 and 1,000 identified elements, nested containers, and resolving a mixed-schema server merge.
-- `ObservationBenchmarks.swift`: A list and 50 rows that read again when told of a change: one keystroke, one note saved elsewhere, 1,000 saved. `ViewTests.bodiesRunPerChange` counts SwiftUI's own updates.
 - `SaveMemoryBenchmarks.swift`: `streamingSaveMemory`: 2,500 downloaded notes of 100 KiB (about 250 MB) staged in a context and saved to a file. The peak resident memory may grow by less than a tenth of the payload during the save, and its growth is printed. A save that buffers the page again fails.
 - `Benchmarking.swift`: `Benchmark`: the reference, recording, and the comparison.
 
@@ -230,9 +229,9 @@ later or in reverse, relaunch, a newer app saving a field this one lacks), then 
 - `PreservationOptimizationTests`: Reordered keys and identities do not count as edits.
 - `ReadingTests`: A context's read-only view of the last commit.
 - `RegistrationTests`: Registering a type, and its recovery after a failed commit.
-- `ObservationTests`: What a context tells an observer of the values read through it, by insert, save, refresh and rollback.
-- `ViewTests`: On macOS, SwiftUI views and a property wrapper that read a context from the environment.
-- `RefreshTests`: `Context.refresh()` and `refresh(_:id:)`: each rule of the merge, held copies, and random refreshes.
+- `MainContextTests`: What a save from any context does to the main one: its drafts merge, and its observers are told.
+- `ViewTests`: On macOS, SwiftUI views and a property wrapper that read the main context from the environment.
+- `RefreshTests`: `Context.refresh()`, the merge behind it: each of its rules, held copies, and random refreshes.
 - `RowTests`: `Row` built from a value, its id, and its sync states.
 - `SaveTests`: `Context.save()`: merging drafts in one transaction, tombstones and change counts.
 - `SchemasTests`: Inferring a type's schema and registering it.

@@ -192,12 +192,13 @@ extension Database.Row {
         }
 
         // A value written as the app encoded it is valid by construction, and its key was made from its own id. A merged
-        // or completed one must still decode as the app's type with this row's id, or the app would write data it
+        // or completed one, now or as the draft last followed a save, must still decode as the app's type with this row's id, or the app would write data it
         // cannot read back. Whether the type describes the value whole decides the stamp.
         var describes: Bool = true
-        if merged || carried, let value {
+        let isMerged: Bool = merged || (draft.schema == Self.merged && !carried)
+        if isMerged || carried, let value {
             do {
-                if merged {
+                if isMerged {
                     // The other side may have added or removed fields the type does not model.
                     let checked: (value: any Codable, readsEveryKey: Bool) = try decoder.decode(entry.type, checking: value)
                     guard Self.matches(checked.value, id: id) else { throw Database.Failure.schemaMismatch }
@@ -228,7 +229,7 @@ extension Database.Row {
     }
 
     /// This draft made from `stored`, the container's row now, or nil when it no longer changes anything: what
-    /// refreshing a context leaves in its place.
+    /// ``Context/refresh()`` leaves in its place.
     ///
     ///     let rebased: Database.Row? = try draft.rebased(onto: stored, using: schema)   // nil: drop the draft
     ///
@@ -244,7 +245,7 @@ extension Database.Row {
             guard let written: Database.Row = try current.merging(self, using: entry) else { return nil }
             draft.ours = written.value ?? Self.tombstone
             draft.base = current.value
-            draft.schema = current.value == nil ? nil : current.schema
+            draft.schema = written.value != nil && written.schema == nil ? Self.merged : (current.value == nil ? nil : current.schema)
             draft.failure = nil
         } catch let failure as Database.Failure {
             draft.failure = failure

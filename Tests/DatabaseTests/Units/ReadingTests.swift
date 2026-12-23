@@ -141,7 +141,7 @@ import Versioning
         phone.draftDeletion(of: "e")
         phone.draft(Note(id: "g", title: "B"))
         phone.draft(Note(id: "d", title: "C"))
-        let context = phone.database.mainContext
+        let context = phone.app
         let order = [SortDescriptor(\Note.title)]
         #expect(try context.fetchCount(Note.self) == 6)
         for limit in [0, 1, 2, 3, 6, 10, 2] {

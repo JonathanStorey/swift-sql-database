@@ -29,7 +29,7 @@ extension Scenarios {
                 // The app cannot save over it until the server corrects it.
                 phone.draft(Note(id: "n1", title: "Replacement"))
                 #expect(throws: Database.Failure.schemaMismatch) { try phone.save() }
-                phone.database.mainContext.rollback()
+                phone.app.rollback()
                 #expect(try phone.notes().map(\.id) == ["n2"])
                 server.write(#"{"id":"n1","title":"A","body":"","likes":0}"#, id: "n1")
                 try phone.pull()
@@ -85,7 +85,7 @@ extension Scenarios {
                 #expect(try phone.notes().map(\.id) == ["n2"])
                 #expect(try phone.notes(limit: 1).map(\.id) == ["n2"])
                 // A count is SQL's and includes the unreadable row.
-                #expect(try phone.database.mainContext.fetchCount(Note.self) == 2)
+                #expect(try phone.app.fetchCount(Note.self) == 2)
             }
         }
     }

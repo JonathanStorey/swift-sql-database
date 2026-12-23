@@ -67,10 +67,6 @@ public final class Database: Sendable {
     let changeCounts: Mutex<[String: Int]> = Mutex([:])
     /// The indexes list fetches asked for in this launch, and the ones the next commit builds: see ``index(_:on:)``.
     let indexes: Mutex<IndexRequests> = Mutex((asked: [:], wanted: [:]))
-    /// The signals of every open context, so a save through one reaches what is read through the others. Held weakly,
-    /// as each context owns its own.
-    let observers: Mutex<[Observer]> = Mutex([])
-    struct Observer { weak var signals: Signals? }
     /// The main context, created the first time it is asked for.
     let main: Mutex<Context?> = Mutex(nil)
     /// The URI a context attaches this database by, read-only: its file's, or its shared database in memory's.

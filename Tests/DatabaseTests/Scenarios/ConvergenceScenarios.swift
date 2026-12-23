@@ -60,6 +60,8 @@ extension Scenarios {
             case deliverAnswers
             /// Ends the app's process and launches it again, registering ``Note``: drafts and answers in flight are lost.
             case relaunch
+            /// Merges what was saved into the app's drafts, as the main context does after a save.
+            case refresh
             /// A newer app on another device saves a `color` field, which ``Note`` lacks, over the server's version.
             case newerField
         }
@@ -133,14 +135,14 @@ extension Scenarios {
                     } catch Database.Failure.localMergeConflict {
                         // A draft held here checked the note out before a newer version arrived, and deleting it
                         // would lose that version's edit: the app gives up its drafts.
-                        device.database.mainContext.rollback()
+                        device.app.rollback()
                         trace.append("\(step): device \(index) cannot delete \(id) over a newer edit and drops its drafts")
                     }
                 case .resolve:
                     try device.resolve()
                     trace.append("\(step): device \(index) resolves")
                 case .draft:
-                    // Held in the main context until a later save, while syncs land under it.
+                    // Held in the app's context until a later save, while syncs land under it.
                     guard try device.note(id) != nil else { continue }
                     try device.draftEdit(note: id) { $0.title = "Drafted at \(step)" }
                     trace.append("\(step): device \(index) drafts \(id)")
@@ -172,6 +174,9 @@ extension Scenarios {
                     try device.register()
                     inFlight[index] = []
                     trace.append("\(step): device \(index) relaunches and registers, losing its drafts and held answers")
+                case .refresh:
+                    try device.app.refresh()
+                    trace.append("\(step): device \(index) merges what was saved into its drafts")
                 case .newerField:
                     guard let latest: String = server.json(id), case .object(var fields) = try JSONRepresentation(parsing: latest) else { continue }
                     fields.removeAll { (field: (key: String, value: JSONRepresentation)) -> Bool in field.key == "color" }
@@ -239,7 +244,7 @@ extension Scenarios {
             let served: [Note] = try server.noteIDs.compactMap { (id: String) throws -> Note? in try server.note(id) }.sorted(using: sort)
             for (index, device) in devices.enumerated() {
                 if try device.notes() != served { problems.append("device \(index) lists \(try device.notes().map(\.id)), the server \(served.map(\.id))") }
-                if try device.database.mainContext.fetchCount(Note.self) != served.count { problems.append("device \(index) counts other than \(served.count)") }
+                if try device.app.fetchCount(Note.self) != served.count { problems.append("device \(index) counts other than \(served.count)") }
                 if try !device.drafts().isEmpty { problems.append("device \(index) kept drafts") }
                 if try !device.waiting().isEmpty { problems.append("device \(index) still has changes to send") }
                 for row: Database.Row in try device.rows() where row.failure != nil || row.base != nil {

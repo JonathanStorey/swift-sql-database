@@ -33,6 +33,10 @@ extension Database {
         /// never mistaken for no change.
         static let tombstone: Data = Data([0x00])
 
+        /// The `schema` of an app draft whose value, merged with a save by ``rebased(onto:using:)``, holds fields its type
+        /// does not read. No type has it, so nothing takes the draft for one written whole by the app.
+        static let merged: UUID = UUID(uuid: (0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0))
+
         var id: ID
         /// A schema that fully describes ``value``: the app would write it back unchanged. Nil when unknown, as for a
         /// row downloaded from a server, until registering its type or a save validates it.

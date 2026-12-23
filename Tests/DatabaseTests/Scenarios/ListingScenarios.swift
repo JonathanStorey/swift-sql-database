@@ -50,7 +50,7 @@ extension Scenarios {
                 try phone.pull()
                 #expect(try phone.notes().map(\.title) == ["Avocados", "Bananas", "Dates"])
                 #expect(try phone.notes(limit: 2).map(\.title) == ["Avocados", "Bananas"])
-                #expect(try phone.database.mainContext.fetchCount(Note.self) == 3)
+                #expect(try phone.app.fetchCount(Note.self) == 3)
                 // Saved and synced, the mac lists the same.
                 try phone.save()
                 #expect(try phone.drafts().isEmpty)
@@ -85,24 +85,24 @@ extension Scenarios {
             try Scenarios.play {
                 let (server, phone, mac): (TestServer, TestDevice, TestDevice) = try Editing.synced()
                 let chores: String = Database.tableName(for: Chore.self)
-                phone.database.mainContext.insert(Chore(id: "c1", task: "Sweep"))
-                phone.database.mainContext.insert(Chore(id: "c2", task: "Dust"))
+                phone.app.insert(Chore(id: "c1", task: "Sweep"))
+                phone.app.insert(Chore(id: "c2", task: "Dust"))
                 // The edit's save saves the chores with it, in one transaction.
                 try phone.edit(note: "n1") { $0.title = "With chores" }
                 #expect(Set(try phone.waiting().map(\.type)) == [TestServer.table, chores])
                 try phone.sync()
                 try mac.sync()
                 #expect(server.json("c1", type: chores) != nil)
-                #expect(try mac.database.mainContext.fetch(Chore.self, id: "c1") == Chore(id: "c1", task: "Sweep"))
+                #expect(try mac.app.fetch(Chore.self, id: "c1") == Chore(id: "c1", task: "Sweep"))
                 #expect(try mac.note("n1")?.title == "With chores")
                 // The mac checks one off, and the phone lists what is left.
-                mac.database.mainContext.insert(Chore(id: "c1", task: "Sweep", done: true))
+                mac.app.insert(Chore(id: "c1", task: "Sweep", done: true))
                 try mac.save()
                 try mac.sync()
                 try phone.sync()
-                let left: [Chore] = try phone.database.mainContext.fetch(Chore.self, where: #Predicate<Chore> { $0.done == false })
+                let left: [Chore] = try phone.app.fetch(Chore.self, where: #Predicate<Chore> { $0.done == false })
                 #expect(left == [Chore(id: "c2", task: "Dust")])
-                #expect(try phone.database.mainContext.fetchCount(Chore.self) == 2)
+                #expect(try phone.app.fetchCount(Chore.self) == 2)
                 #expect(try phone.waiting().isEmpty)
                 #expect(try mac.waiting().isEmpty)
             }

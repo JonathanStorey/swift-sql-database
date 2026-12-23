@@ -118,7 +118,7 @@ extension Scenarios {
                 let server: TestServer = TestServer()
                 let phone: TestDevice = try TestDevice(server)
                 for index: Int in 0..<5 { try phone.insert(Note(id: "n\(index)", title: "Note \(index)")) }
-                phone.database.mainContext.insert(Chore(id: "c1", task: "Sweep"))
+                phone.app.insert(Chore(id: "c1", task: "Sweep"))
                 try phone.save()
                 // Two rows at most per batch, across both types, each batch confirmed before the next is read.
                 var sent: [Database.Row.ID] = []

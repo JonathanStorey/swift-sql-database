@@ -150,7 +150,8 @@ extension Scenarios {
                 try mac.sync()
                 try phone.pull()
                 let merged: Note = Note(id: "n1", title: "Phone's title", body: "Mac's body")
-                #expect(try phone.database.mainContext.refresh(Note.self, id: "n1") == merged)
+                try phone.app.refresh()
+                #expect(try phone.app.fetch(Note.self, id: "n1") == merged)
                 // Still only a draft.
                 #expect(try phone.waiting().isEmpty)
                 try phone.save()
@@ -169,7 +170,7 @@ extension Scenarios {
                 // A newer version of the app adds a color, then changes it after the refresh.
                 server.write(#"{"id":"n1","title":"Title","body":"","likes":0,"color":"red"}"#, id: "n1")
                 try phone.pull()
-                try phone.database.mainContext.refresh()
+                try phone.app.refresh()
                 try phone.draftEdit(note: "n1") { $0.body = "Edited too" }
                 server.write(#"{"id":"n1","title":"Title","body":"","likes":0,"color":"blue"}"#, id: "n1")
                 try phone.pull()

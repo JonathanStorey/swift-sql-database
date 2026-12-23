@@ -105,22 +105,19 @@ try background.save()
 Each context keeps its own drafts, so two contexts can edit the same value. Changes to different fields both survive,
 and where both changed the same field, the later save wins.
 
-A draft holds still while others save, so a value you are editing never changes under you. `refresh()` brings the
-context's drafts up to date without saving them: the fields you changed keep your values, and every other field takes
-the saved one. An editor refreshes one value, and continues from the copy it gets back:
+Every save, from any context, also reaches the main context: its drafts merge with what was saved, on the main thread. A
+note being edited when another device's change arrives shows that change with your edits on top, and is still a draft
+until you save it. Any other context's drafts hold still until it saves, so background work never changes midway.
 
-```swift
-note = try context.refresh(Note.self, id: note.id) ?? note
-```
-
-Fetch again any value read before a refresh, as inserting an older copy undoes the merge.
+A value you fetched is a copy, and no save changes it. Fetch it again after a save, as inserting an older copy undoes
+what was merged.
 
 `rollback()` drops every draft a context holds.
 
 ## SwiftUI
 
-A context is `Observable`. Put it in the environment, and any view that reads through it in its `body` updates when what
-it read changes, whether by an edit in that context or by a save of any other:
+A context is `Observable`. Put the main context in the environment, and any view that reads through it in its `body`
+updates after every save:
 
 ```swift
 struct NoteList: View {
@@ -129,16 +126,15 @@ struct NoteList: View {
     var body: some View {
         let notes: [Note] = (try? context.fetch(Note.self, sortedBy: [SortDescriptor(\.title)])) ?? []
         List(notes) { (note: Note) in Text(note.title) }
-        Button("Save") { try? context.save() }.disabled(!context.hasChanges)
     }
 }
 
 NoteList().environment(database.mainContext)
 ```
 
-A property wrapper needs nothing more: one that conforms to `DynamicProperty` and reads the context from the environment
-updates its view the same way. A draft still holds still while others save, until `refresh()`. A save by another
-process, such as an app extension, is not observed.
+A property wrapper that conforms to `DynamicProperty` and reads the context from the environment updates its view the
+same way. An insert or delete updates no view until it is saved. A save by another process, such as an app extension, is
+not observed.
 
 ## When a save cannot merge
 
