@@ -19,21 +19,26 @@ final class TestDevice: Sendable {
     let server: TestServer
     /// The database's file, or nil for a database in memory.
     let url: URL?
-    /// The app's database and the sync adapter's own context, kept for the device's life and saved once per page, as
-    /// an adapter keeps one. Both are replaced by ``relaunch()``.
-    private let launch: Mutex<(database: Database, inbox: Database.Context)>
+    /// The app's database, the context the app edits in, and the sync adapter's own, kept for the device's life and saved
+    /// once per page, as an adapter keeps one. All are replaced by ``relaunch()``.
+    ///
+    /// An app edits in the main context, which merges every save whenever the main thread is free. So that a scenario
+    /// plays the same each time, this one is not the main one, and a scenario says when it does so with `app.refresh()`.
+    private let launch: Mutex<(database: Database, app: Database.Context, inbox: Database.Context)>
 
     /// The app's database, as of the current launch.
-    var database: Database { launch.withLock { (launch: inout (database: Database, inbox: Database.Context)) -> Database in launch.database } }
+    var database: Database { launch.withLock { (launch: inout (database: Database, app: Database.Context, inbox: Database.Context)) -> Database in launch.database } }
+    /// The context the app edits in, as of the current launch.
+    var app: Database.Context { launch.withLock { (launch: inout (database: Database, app: Database.Context, inbox: Database.Context)) -> Database.Context in launch.app } }
     /// The sync adapter's context, as of the current launch.
-    var inbox: Database.Context { launch.withLock { (launch: inout (database: Database, inbox: Database.Context)) -> Database.Context in launch.inbox } }
+    var inbox: Database.Context { launch.withLock { (launch: inout (database: Database, app: Database.Context, inbox: Database.Context)) -> Database.Context in launch.inbox } }
 
     /// A new device, with an empty database in memory, that syncs with `server`.
     init(_ server: TestServer) throws {
         self.server = server
         url = nil
         let database: Database = try Database()
-        launch = Mutex((database: database, inbox: Database.Context(database)))
+        launch = Mutex((database: database, app: Database.Context(database), inbox: Database.Context(database)))
     }
 
     /// A new device whose database is the file at `url`, as an app's is, that syncs with `server`: only a file has a
@@ -42,23 +47,23 @@ final class TestDevice: Sendable {
         self.server = server
         self.url = url
         let database: Database = try Database(at: url)
-        launch = Mutex((database: database, inbox: Database.Context(database)))
+        launch = Mutex((database: database, app: Database.Context(database), inbox: Database.Context(database)))
     }
 
-    /// A new launch of the app, as after the process ends: unsaved drafts in the main context are lost, the adapter's
+    /// A new launch of the app, as after the process ends: unsaved drafts in the app's context are lost, the adapter's
     /// context starts empty, and no type is registered.
     ///
     /// A file is closed and opened again, so every connection, statement and cache starts fresh. A database in memory
-    /// cannot outlive its connection, so it stays open: its registrations are forgotten, its main context's drafts
-    /// are rolled back, and the adapter gets a new context.
+    /// cannot outlive its connection, so it stays open: its registrations are forgotten, and the app and the
+    /// adapter get new contexts.
     func relaunch() throws {
-        try launch.withLock { (launch: inout (database: Database, inbox: Database.Context)) throws -> Void in
+        try launch.withLock { (launch: inout (database: Database, app: Database.Context, inbox: Database.Context)) throws -> Void in
             if let url {
                 try launch.database.close()
                 let database: Database = try Database(at: url)
-                launch = (database: database, inbox: Database.Context(database))
+                launch = (database: database, app: Database.Context(database), inbox: Database.Context(database))
             } else {
-                launch.database.mainContext.rollback()
+                launch.app = Database.Context(launch.database)
                 launch.database.connection.withLock { (connection: inout Database.Connection) -> Void in
                     connection.schemas = [:]
                     connection.reconciledVersions = [:]
@@ -170,27 +175,27 @@ final class TestDevice: Sendable {
 
     // MARK: The app
 
-    /// Saves `note`, as the app does: kept in the main context and saved at once.
+    /// Saves `note`, as the app does: kept in the app's context and saved at once.
     func insert(_ note: Note) throws {
-        database.mainContext.insert(note)
-        try database.mainContext.save()
+        app.insert(note)
+        try app.save()
     }
 
     /// Deletes the note with `id`, as the app does.
     func delete(note id: String) throws {
-        database.mainContext.delete(Note.self, id: id)
-        try database.mainContext.save()
+        app.delete(Note.self, id: id)
+        try app.save()
     }
 
-    /// The note with `id`, as the app reads it, through the main context: its draft when it has one, otherwise the
+    /// The note with `id`, as the app reads it, through the app's context: its draft when it has one, otherwise the
     /// database's last commit, settled in memory and never written.
     func note(_ id: String) throws -> Note? {
-        try database.mainContext.fetch(Note.self, id: id)
+        try app.fetch(Note.self, id: id)
     }
 
-    /// The notes as the app lists them, through the main context: by title, then id, up to `limit`, drafts included.
+    /// The notes as the app lists them, through the app's context: by title, then id, up to `limit`, drafts included.
     func notes(limit: Int? = nil) throws -> [Note] {
-        try database.mainContext.fetch(Note.self, sortedBy: [SortDescriptor(\Note.title), SortDescriptor(\Note.id)], limit: limit)
+        try app.fetch(Note.self, sortedBy: [SortDescriptor(\Note.title), SortDescriptor(\Note.id)], limit: limit)
     }
 
     /// Reads the note with `id`, changes it, and saves it, as an edit in the app does.
@@ -203,19 +208,19 @@ final class TestDevice: Sendable {
         try insert(note)
     }
 
-    // MARK: The app, drafting in its main context before it saves
+    // MARK: The app, drafting in its context before it saves
 
-    /// Keeps `note` as a draft in the main context, as an app's edit before it saves.
+    /// Keeps `note` as a draft in the app's context, as an app's edit before it saves.
     func draft(_ note: Note) {
-        database.mainContext.insert(note)
+        app.insert(note)
     }
 
-    /// Keeps the deletion of the note with `id` as a draft in the main context.
+    /// Keeps the deletion of the note with `id` as a draft in the app's context.
     func draftDeletion(of id: String) {
-        database.mainContext.delete(Note.self, id: id)
+        app.delete(Note.self, id: id)
     }
 
-    /// Reads the note with `id` through the main context, changes it, and keeps it as a draft.
+    /// Reads the note with `id` through the app's context, changes it, and keeps it as a draft.
     func draftEdit(note id: String, _ change: (inout Note) -> Void) throws {
         guard var note: Note = try self.note(id) else {
             Issue.record("There is no note \(id) to edit.")
@@ -225,14 +230,14 @@ final class TestDevice: Sendable {
         draft(note)
     }
 
-    /// Saves the main context's drafts into the database.
+    /// Saves the app's drafts into the database.
     func save() throws {
-        try database.mainContext.save()
+        try app.save()
     }
 
-    /// Every draft row of notes in the main context.
+    /// Every draft row of notes in the app's context.
     func drafts() throws -> [Database.Row] {
-        try database.mainContext.drafts.connection.withLock { (connection: inout Database.Connection) throws -> [Database.Row] in
+        try app.drafts.connection.withLock { (connection: inout Database.Connection) throws -> [Database.Row] in
             try connection.fetch(in: TestServer.table)
         }
     }

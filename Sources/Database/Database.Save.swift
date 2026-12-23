@@ -41,9 +41,10 @@ extension Database {
     /// transaction as the changes it ends; a nil token forgets it.
     ///
     /// All or nothing: on any error nothing is written, the drafts stay, and the error is thrown.
-    func save(_ context: Context) throws {
+    /// - Returns: Whether any table was written.
+    func save(_ context: Context) throws -> Bool {
         // The context's lock first, then the database's, as every save takes them.
-        try context.drafts.connection.withLock { (drafts: inout Connection) throws -> Void in
+        try context.drafts.connection.withLock { (drafts: inout Connection) throws -> Bool in
             guard drafts.handle != nil else { throw DatabaseError.closed }
             // Each table that holds drafts, with the type the app's drafts in it were made from; nil for a table of the
             // server's changes alone, which saves under the type the container registered, if any.
@@ -56,12 +57,13 @@ extension Database {
                 received.append((table: table, local: local))
             }
             let token: Data?? = context.token.withLock { (token: inout Data??) -> Data?? in token }
-            guard !received.isEmpty || token != nil else { return }
+            guard !received.isEmpty || token != nil else { return false }
 
+            var isWritten: Bool = false
             // The app's draft that failed to merge, to stamp once the save has rolled back.
             var failed: (table: String, id: Row.ID)? = nil
             do {
-                try transaction { (connection: inout Connection) throws -> Void in
+                isWritten = try transaction { (connection: inout Connection) throws -> Bool in
                     for (table, local): (String, Schema?) in received {
                         let schema: Schema? = local ?? connection.schemas.values.first { (schema: Schema) -> Bool in schema.table == table }
                         if let schema { try connection.register(schema) }
@@ -194,6 +196,7 @@ extension Database {
                             guard stepped == SQLITE_DONE else { throw DatabaseError(code: stepped, handle: handle) }
                         }
                     }
+                    return !connection.changed.isEmpty
                 }
             } catch let failure as Failure {
                 // Rolled back, every draft kept; the app's draft that failed says why.
@@ -210,6 +213,7 @@ extension Database {
             context.token.withLock { (pending: inout Data??) -> Void in
                 if pending == token { pending = nil }
             }
+            return isWritten
         }
     }
 }

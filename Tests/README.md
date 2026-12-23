@@ -229,7 +229,9 @@ later or in reverse, relaunch, a newer app saving a field this one lacks), then 
 - `PreservationOptimizationTests`: Reordered keys and identities do not count as edits.
 - `ReadingTests`: A context's read-only view of the last commit.
 - `RegistrationTests`: Registering a type, and its recovery after a failed commit.
-- `RefreshTests`: `Context.refresh()` and `refresh(_:id:)`: each rule of the merge, held copies, and random refreshes.
+- `MainContextTests`: What a save from any context does to the main one: its drafts merge, and its observers are told.
+- `ViewTests`: On macOS, SwiftUI views and a property wrapper that read the main context from the environment.
+- `RefreshTests`: `Context.refresh()`, the merge behind it: each of its rules, held copies, and random refreshes.
 - `RowTests`: `Row` built from a value, its id, and its sync states.
 - `SaveTests`: `Context.save()`: merging drafts in one transaction, tombstones and change counts.
 - `SchemasTests`: Inferring a type's schema and registering it.

@@ -82,7 +82,7 @@ extension Scenarios {
                 try await group.waitForAll()
             }
             // Both landed, and neither undid the other.
-            #expect(try phone.database.mainContext.fetchCount(Note.self) == 1_021)
+            #expect(try phone.app.fetchCount(Note.self) == 1_021)
             #expect(try phone.note("n1")?.likes.rawValue == 20)
             #expect(try phone.note("d999")?.title == "Downloaded 999")
             #expect(try phone.note("a19")?.title == "App 19")

@@ -1,0 +1,129 @@
+#if canImport(AppKit) && canImport(SwiftUI)
+import AppKit
+import Database
+import Foundation
+import SwiftUI
+import Testing
+
+/// Views and a property wrapper written as an app writes them, with a plain `import Database`: a context passed through
+/// the environment, read in a `body`, that updates when any context saves.
+@MainActor @Suite(.serialized) struct ViewTests {
+    struct Item: Codable, Equatable, Identifiable, Sendable {
+        var id: Int
+        var title: String
+        var isDone: Bool = false
+    }
+
+    /// The value with `id`, read and written through the environment's context.
+    @MainActor @propertyWrapper struct Stored<Value: Codable & Identifiable & SendableMetatype>: DynamicProperty where Value.ID: Encodable {
+        @Environment(Database.Context.self) private var context
+        let id: Value.ID
+
+        init(id: Value.ID) { self.id = id }
+
+        var wrappedValue: Value? {
+            get { try? context.fetch(Value.self, id: id) }
+            nonmutating set {
+                if let newValue { context.insert(newValue) } else { context.delete(Value.self, id: id) }
+            }
+        }
+    }
+
+    /// What the views showed, and their controls.
+    @MainActor final class Log {
+        var list: [String] = []
+        var isAnimated: Bool = false
+        var editor: String = ""
+        var hasChanges: Bool = false
+        /// Types into the editor's title, and flips its checkbox, through its wrapper's binding.
+        var type: (String) -> Void = { _ in }
+        var toggle: () -> Void = {}
+    }
+
+    struct ItemList: View {
+        @Environment(Database.Context.self) private var context
+        let log: Log
+
+        var body: some View {
+            let items: [Item] = (try? context.fetch(Item.self, sortedBy: [SortDescriptor(\.id)])) ?? []
+            let _: Void = { log.list = items.map(\.title) }()
+            VStack { ForEach(items) { (item: Item) in Text(item.title) } }
+                .transaction(value: items) { (transaction: inout Transaction) in log.isAnimated = transaction.animation != nil }
+        }
+    }
+
+    /// Edits one item through the context, keeping no copy of its own.
+    struct Editor: View {
+        @Environment(Database.Context.self) private var context
+        @Stored private var item: Item?
+        let log: Log
+
+        init(id: Int, log: Log) {
+            _item = Stored(id: id)
+            self.log = log
+        }
+
+        var body: some View {
+            let _: Void = {
+                log.editor = item.map { (item: Item) -> String in item.isDone ? "\(item.title) (done)" : item.title } ?? ""
+                log.hasChanges = context.hasChanges
+                log.type = { (title: String) -> Void in item?.title = title }
+                log.toggle = { item?.isDone.toggle() }
+            }()
+            Text(log.editor)
+        }
+    }
+
+    /// Lets SwiftUI update until `isDone`, for at most two seconds.
+    func update(_ window: NSWindow, until isDone: () -> Bool) async throws {
+        for _ in 0..<200 where !isDone() {
+            window.contentView?.layoutSubtreeIfNeeded()
+            try await Task.sleep(for: .milliseconds(10))
+        }
+    }
+
+    @Test func viewsFollowEverySave() async throws {
+        let database: Database = try Database()
+        let context: Database.Context = database.mainContext
+        for id: Int in 0..<3 { context.insert(Item(id: id, title: "Item \(id)")) }
+        try context.save()
+        let log: Log = Log()
+        let window: NSWindow = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 300, height: 900), styleMask: [.titled], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.contentView = NSHostingView(rootView: VStack { ItemList(log: log); Editor(id: 1, log: log) }.environment(context))
+        defer { window.close() }
+        try await update(window) { log.list.count == 3 && log.editor == "Item 1" }
+        #expect(log.list == ["Item 0", "Item 1", "Item 2"])
+        #expect(log.editor == "Item 1")
+        #expect(!log.hasChanges)
+
+        // An edit waits, and shows nowhere, until a save.
+        log.type("Typed")
+        try await Task.sleep(for: .milliseconds(100))
+        window.contentView?.layoutSubtreeIfNeeded()
+        #expect(log.editor == "Item 1")
+        // Another context's save, on another thread, shows with the edit on top of it, still a draft.
+        try await Task.detached {
+            let background: Database.Context = Database.Context(database)
+            background.insert(Item(id: 1, title: "Item 1", isDone: true))
+            background.insert(Item(id: 3, title: "Added"))
+            try background.save()
+        }.value
+        try await update(window) { log.editor == "Typed (done)" && log.list.count == 4 }
+        #expect(log.editor == "Typed (done)")
+        #expect(log.list == ["Item 0", "Typed", "Item 2", "Added"])
+        #expect(log.hasChanges)
+        #expect(!log.isAnimated)
+
+        // The context's own save, animated.
+        log.toggle()
+        log.type("Typed on")
+        try withAnimation { try context.save() }
+        try await update(window) { log.editor == "Typed on" && !log.hasChanges }
+        #expect(log.editor == "Typed on")
+        #expect(!log.hasChanges)
+        #expect(log.isAnimated)
+        #expect(try Database.Context(database).fetch(Item.self, id: 1) == Item(id: 1, title: "Typed on"))
+    }
+}
+#endif
