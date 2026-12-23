@@ -32,6 +32,21 @@ extension Benchmarks {
             @Reference var translator: Author?
         }
 
+        /// The two sides of a pair.
+        struct First: Codable, Identifiable, Sendable {
+            var id: UUID = UUID()
+            var title: String
+            var pages: Int
+            @Reference var second: Second?
+        }
+
+        struct Second: Codable, Identifiable, Sendable {
+            var id: UUID = UUID()
+            var title: String
+            var pages: Int
+            @Reference(from: \First.second) var first: First? = nil
+        }
+
         /// Inserting, saving and fetching a value with `name`, against the same value with fewer relationships, none linked.
         static func values<T: Codable & Identifiable & Sendable>(_ name: String, _ make: (Int) -> T) throws where T.ID == UUID {
             let values: [T] = (0..<1_000).map(make)
@@ -54,7 +69,43 @@ extension Benchmarks {
         @Test func holdingReferences() throws {
             try Self.values("No @Reference") { Plain(title: "Book \($0)", pages: $0) }
             try Self.values("One @Reference") { One(title: "Book \($0)", pages: $0) }
+            try Self.values("One @Reference(from:)") { Second(title: "Book \($0)", pages: $0) }
             try Self.values("Three @References") { Three(title: "Book \($0)", pages: $0) }
+        }
+
+        /// A pair read and changed from either side, on a store of `count` links.
+        @Test(arguments: [100, 10_000]) func pairing(count: Int) throws {
+            let database: Database = try Database()
+            let context: Database.Context = Database.Context(database)
+            let firsts: [First] = (0..<count).map { First(title: "First \($0)", pages: $0) }
+            let seconds: [Second] = (0..<count).map { Second(title: "Second \($0)", pages: $0) }
+            for first: First in firsts { context.insert(first) }
+            for second: Second in seconds { context.insert(second) }
+            try context.save()
+
+            let name: String = "\(count) pairs"
+            let clock: ContinuousClock = ContinuousClock()
+            let link: Duration = try clock.measure { for (first, second): (First, Second) in zip(firsts, seconds) { try context.insert(second, into: first.second) } }
+            Benchmark.check("\(name): link, per pair", nanoseconds: Benchmark.nanoseconds(link) / Double(count))
+            try context.save()
+
+            let sample: [Int] = Array(stride(from: 0, to: count, by: count / 100))
+            var found: Int = 0
+            let near: Double = try Benchmark.nanoseconds(20) { for index: Int in sample where try context.fetch(firsts[index].second) != nil { found += 1 } }
+            Benchmark.check("\(name): fetch(first.second)", nanoseconds: near / 100)
+            let far: Double = try Benchmark.nanoseconds(20) { for index: Int in sample where try context.fetch(seconds[index].first) != nil { found += 1 } }
+            Benchmark.check("\(name): fetch(second.first)", nanoseconds: far / 100)
+            #expect(found == 2 * 5 * 20 * sample.count)
+
+            var turn: Int = 0
+            let swap: Double = try Benchmark.nanoseconds(1) {
+                turn += 1
+                for index: Int in sample {
+                    try context.insert(firsts[(index + turn) % count], into: seconds[index].first)
+                    try context.save()
+                }
+            }
+            Benchmark.check("\(name): replace from the other side and save, one per save", nanoseconds: swap / 100)
         }
 
         /// Each operation on a store of `count` links, to a hundred authors, so each has a hundredth of them.

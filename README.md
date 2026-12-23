@@ -121,6 +121,27 @@ synced as an object of its own, so linking never changes the book or the author,
 either. When two devices give a book different authors, both end with the one linked last. Deleting an author, here or on
 another device, leaves their books with none.
 
+When both types refer to each other, one side names the other with `from:`, and the two are one relationship:
+
+```swift
+struct Person: Codable, Identifiable {
+    var id: UUID = UUID()
+    @Reference var passport: Passport?
+}
+
+struct Passport: Codable, Identifiable {
+    var id: UUID = UUID()
+    @Reference(from: \Person.passport) var owner: Person? = nil
+}
+
+try context.insert(passport, into: person.passport)           // Or: insert(person, into: passport.owner)
+let owner: Person? = try context.fetch(passport.owner)        // The person, before any save.
+```
+
+Each side holds one value, so giving a passport to another person takes it from the first. Only one side has a `from:`, and
+a side whose `from:` does not match traps on the type's first use. Without one, two references are two relationships. Adding
+`from:` to a type in a later version keeps the links already saved.
+
 A relationship works on a value a context has inserted or fetched, and throws on any other. After giving a copy a new
 id, insert the copy and fetch it again before using its relationships. `@Reference` belongs on the stored type itself, not
 on a type nested in it, and a predicate cannot read one yet.

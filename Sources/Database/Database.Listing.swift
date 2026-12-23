@@ -226,9 +226,10 @@ extension Database.Connection {
                 let address: Int = Int(bitPattern: sqlite3_column_blob(statement, 0))
                 if read > skipped, let bytes: UnsafeRawPointer = UnsafeRawPointer(bitPattern: address) {
                     let count: Int = Int(sqlite3_column_bytes(statement, 0))
-                    linking?.source = (type: table, id: try Self.rowID(statement, 1))
+                    let id: Database.Row.ID? = try linking.map { (_: Linking) throws -> Database.Row.ID in try Self.rowID(statement, 1) }
+                    if let id { linking?.value?.id = id.text }
                     if let value: T = try? decoder.decode(type, from: UnsafeRawBufferPointer(start: bytes, count: count)),
-                       Database.Row.matches(value, id: try linking?.source?.id ?? Self.rowID(statement, 1)) {
+                       Database.Row.matches(value, id: try id ?? Self.rowID(statement, 1)) {
                         values.append(value)
                         if values.count == limit { return values }
                     }

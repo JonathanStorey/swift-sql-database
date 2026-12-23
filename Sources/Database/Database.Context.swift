@@ -285,7 +285,7 @@ extension Database.Context {
         let key: Database.Row.ID = Database.Row.ID(key: value.id, of: T.self)
         let schema: Database.Schema = drafts.connection.withLock { (drafts: inout Database.Connection) -> Database.Schema in drafts.draftSchema(for: T.self) }
         // Encoding tells each relationship which value it belongs to.
-        let linking: Linking? = schema.hasReferences ? Linking(source: (type: schema.table, id: key)) : nil
+        let linking: Linking? = schema.references.isEmpty ? nil : Linking(value: (type: schema.table, id: key.text, references: schema.references))
         do {
             let ours: Data = try linking.map { (linking: Linking) throws -> Data in
                 try Linking.$current.withValue(linking) { () throws -> Data in try JSONBEncoder().encode(value) }
@@ -345,9 +345,9 @@ extension Database.Context {
         // the writer lock or checking the result out as an edit.
         let draft: Database.Row? = drafts.changed.contains(schema.table) ? try drafts.fetch(id: key, in: schema.table) : nil
         guard let row: Database.Row = try draft ?? drafts.fetch(id: key, in: schema.table, of: "container") else { return nil }
-        guard schema.hasReferences else { return draft == nil ? row.read(type, using: schema) : try? row.decode(type) }
+        guard !schema.references.isEmpty else { return draft == nil ? row.read(type, using: schema) : try? row.decode(type) }
         // Decoded here from the row's bytes alone, so nothing else holds it, which the compiler cannot see through a closure.
-        nonisolated(unsafe) let value: T? = Linking.$current.withValue(Linking(source: (type: schema.table, id: key))) { () -> T? in
+        nonisolated(unsafe) let value: T? = Linking.$current.withValue(Linking(value: (type: schema.table, id: key.text, references: schema.references), isDecoding: true)) { () -> T? in
             draft == nil ? row.read(type, using: schema) : try? row.decode(type)
         }
         return value
@@ -472,9 +472,9 @@ extension Database.Context {
             // One snapshot of the container for server merges and the query, so both read the same commit.
             try drafts.snapshot { (drafts: inout Database.Connection) throws -> [T] in
                 let schema: Database.Schema = try update(type, drafts: &drafts)
-                guard schema.hasReferences else { return try drafts.fetch(type, in: schema.table, where: condition, orderedBy: order, limit: limit) }
+                guard !schema.references.isEmpty else { return try drafts.fetch(type, in: schema.table, where: condition, orderedBy: order, limit: limit) }
                 // Nothing else holds the values, as in `value(of:key:drafts:)`.
-                nonisolated(unsafe) let values: [T] = try Linking.$current.withValue(Linking()) { () throws -> [T] in
+                nonisolated(unsafe) let values: [T] = try Linking.$current.withValue(Linking(value: (type: schema.table, id: "", references: schema.references), isDecoding: true)) { () throws -> [T] in
                     try drafts.fetch(type, in: schema.table, where: condition, orderedBy: order, limit: limit)
                 }
                 return values

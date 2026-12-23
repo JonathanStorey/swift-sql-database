@@ -1,3 +1,8 @@
+#if canImport(SQLite3)
+import SQLite3
+#else
+import CSQLite
+#endif
 import Versioning
 
 /// A relationship to one other value, read and changed through a context.
@@ -23,29 +28,74 @@ import Versioning
 ///
 ///     context.insert(Book(title: "Emma", author: jane))
 ///
+/// When the other type refers back, one of the two properties names the other with `from:`, and both are then the same
+/// relationship, read and changed from either side:
+///
+///     struct Person: Codable, Identifiable {
+///         var id: UUID = UUID()
+///         @Reference var passport: Passport?
+///     }
+///
+///     struct Passport: Codable, Identifiable {
+///         var id: UUID = UUID()
+///         @Reference(from: \Person.passport) var owner: Person? = nil
+///     }
+///
+///     try context.insert(passport, into: person.passport)
+///     let owner: Person? = try context.fetch(passport.owner)
+///
+/// Each side holds one value, so giving a passport to another person takes it from the first.
+///
 /// It belongs on the stored value itself, not on a struct nested in one.
 @propertyWrapper
 public struct Reference<Target: Codable & Identifiable & SendableMetatype> where Target.ID: Codable {
-    /// Which property of which value this is, once a context has inserted or fetched that value.
+    /// The value this belongs to, once a context has inserted or fetched it. A fetched value's relationships share one.
     let origin: Origin
-    /// The value to link when the value holding this is first inserted, at most one: an array, as a type may refer to
-    /// itself.
-    private let initial: [Target]
+    /// The property's name in the value's JSON, or nil in a value made in code, whose `origin` learns it.
+    let property: String?
 
     /// A relationship to `wrappedValue`, made when the value holding it is first inserted.
     public init(wrappedValue: Target?) {
-        origin = Origin()
-        initial = wrappedValue.map { (target: Target) -> [Target] in [target] } ?? []
+        self.init(wrappedValue: wrappedValue, inverse: nil)
     }
 
-    private init(origin: Origin) {
+    /// The other side of `inverse`, the property of `Target` that refers to the type this is in.
+    ///
+    ///     @Reference(from: \Person.passport) var owner: Person? = nil
+    ///
+    /// Only one of the two sides names the other. The first use of the type traps when `inverse` is not a `@Reference`, refers
+    /// to another type, names another side itself, or is named twice.
+    public init<Source: Codable & Identifiable & SendableMetatype>(wrappedValue: Target?, from inverse: KeyPath<Target, Source?>) where Source.ID: Codable {
+        self.init(wrappedValue: wrappedValue, inverse: { () throws -> Database.Inverse in
+            let (value, declared): (Target, [String: Database.Declaration]) = try Database.declarations(of: Target.self)
+            let linking: Linking = Linking()
+            _ = Linking.$current.withValue(linking) { () -> Source? in value[keyPath: inverse] }
+            guard linking.read.count == 1, let property: String = linking.read[0].property, let declaration: Database.Declaration = declared[property] else {
+                throw DatabaseError(code: SQLITE_MISUSE, message: "\(inverse) is not a @Reference property of \(Target.self).")
+            }
+            return (property: property, target: declaration.target, isAnswer: declaration.inverse != nil)
+        })
+    }
+
+    private init(wrappedValue: Target?, inverse: (() throws -> Database.Inverse)?) {
+        property = nil
+        if let linking: Linking = Linking.current, let unused: Origin = linking.unused {
+            // Swift gives a property its default before a decoded one replaces it, which is where a type tells its `from:`.
+            linking.declared?.append((target: Database.tableName(for: Target.self), inverse: inverse))
+            origin = unused
+        } else {
+            origin = wrappedValue.map { (target: Target) -> Origin in Origin(linking: target) } ?? Origin()
+        }
+    }
+
+    private init(origin: Origin, property: String?) {
         self.origin = origin
-        initial = []
+        self.property = property
     }
 
     /// Always nil: ``Database/Context/fetch(_:)`` reads the value this refers to.
     public var wrappedValue: Target? {
-        Linking.current?.read.append(origin)
+        Linking.current?.read.append((origin: origin, property: property))
         return nil
     }
 }
@@ -61,7 +111,7 @@ extension Reference: Hashable {
 /// Synthesized `Codable` leaves a reference out of a value's JSON through the keyed containers below. Anywhere else, such
 /// as in an array, it is null.
 extension Reference: Codable {
-    public init(from decoder: any Decoder) throws { self.init(origin: Origin()) }
+    public init(from decoder: any Decoder) throws { self.init(origin: Origin(), property: nil) }
 
     public func encode(to encoder: any Encoder) throws {
         var container: any SingleValueEncodingContainer = encoder.singleValueContainer()
@@ -70,22 +120,20 @@ extension Reference: Codable {
 
     /// The reference `key` names, of the value a context is reading.
     fileprivate init(decodedAt path: [any CodingKey], forKey key: any CodingKey) {
-        let origin: Origin = Origin()
-        if let linking: Linking = Linking.current, path.isEmpty {
-            linking.hasReferences = true
-            if let source: (type: String, id: Database.Row.ID) = linking.source {
-                origin.adopt(Database.Link.End(type: source.type, id: source.id, property: key.stringValue))
-            }
+        guard path.isEmpty, let linking: Linking = Linking.current, let origin: Origin = linking.origin else {
+            self.init(origin: Origin(), property: nil)
+            return
         }
-        self.init(origin: origin)
+        self.init(origin: origin, property: key.stringValue)
     }
 
     /// Learns that it is the property `key` names of the value a context is inserting, and hands over the link to make.
     fileprivate func encoded(at path: [any CodingKey], forKey key: any CodingKey) {
-        guard let linking: Linking = Linking.current, path.isEmpty, let source: (type: String, id: Database.Row.ID) = linking.source else { return }
-        let end: Database.Link.End = Database.Link.End(type: source.type, id: source.id, property: key.stringValue)
-        guard origin.adopt(end), let target: Target = initial.first else { return }
-        linking.links.append { (context: Database.Context) throws -> Void in try context.link(end, to: target) }
+        guard path.isEmpty, let linking: Linking = Linking.current, let value: Origin.Value = linking.value else { return }
+        if let link: Origin.Link = origin.adopt(value, property: property == nil ? key.stringValue : nil) {
+            let end: Database.Link.End = Database.Link.End(type: value.type, id: value.id, property: key.stringValue)
+            linking.links.append { (context: Database.Context) throws -> Void in try link(context, end, value.references) }
+        }
     }
 }
 

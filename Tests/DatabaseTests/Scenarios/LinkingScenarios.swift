@@ -17,7 +17,30 @@ struct LinkedBook: Codable, Equatable, Identifiable, Sendable {
     @Reference var author: LinkedAuthor?
 }
 
+/// A pair, each of which refers to one of the other: `LinkedPassport.owner` names the first side with `from:`.
+struct LinkedPerson: Codable, Equatable, Identifiable, Sendable {
+    var id: String
+    @Reference var passport: LinkedPassport?
+}
+
+struct LinkedPassport: Codable, Equatable, Identifiable, Sendable {
+    var id: String
+    @Reference(from: \LinkedPerson.passport) var owner: LinkedPerson? = nil
+}
+
 extension TestDevice {
+    /// Each person who shows a passport, with its id, having checked that every passport shows the same from its side.
+    func passports() throws -> [String: String] {
+        var held: [String: String] = [:]
+        for person: LinkedPerson in try app.fetch(LinkedPerson.self) { held[person.id] = try app.fetch(person.passport)?.id }
+        var owned: [String: String] = [:]
+        for passport: LinkedPassport in try app.fetch(LinkedPassport.self) {
+            if let owner: LinkedPerson = try app.fetch(passport.owner) { owned[owner.id] = passport.id }
+        }
+        #expect(held == owned)
+        return held
+    }
+
     /// The id of the author the app sees on the book with `id`, or nil when it has none or there is no such book.
     func author(ofBook id: String) throws -> String? {
         guard let book: LinkedBook = try app.fetch(LinkedBook.self, id: id) else { return nil }
@@ -240,6 +263,76 @@ extension Scenarios {
                     #expect(try phone.links().isEmpty)
                     try Self.settle(server, phone)
                 }
+            }
+        }
+
+        /// Two devices that both hold the people "ann" and "bob" and the passports "p1" and "p2", none linked.
+        static func owners() throws -> (server: TestServer, phone: TestDevice, mac: TestDevice) {
+            let server: TestServer = TestServer()
+            let phone: TestDevice = try TestDevice(server)
+            let mac: TestDevice = try TestDevice(server)
+            for id: String in ["ann", "bob"] { phone.app.insert(LinkedPerson(id: id)) }
+            for id: String in ["p1", "p2"] { phone.app.insert(LinkedPassport(id: id)) }
+            try phone.save()
+            try phone.sync()
+            try mac.sync()
+            return (server: server, phone: phone, mac: mac)
+        }
+
+        /// Each device gives one passport to another person, one of them from the passport's side. The later has it.
+        @Test func onePassportGivenToTwoPeopleGoesToTheLast() throws {
+            try Scenarios.play {
+                let (_, phone, mac): (TestServer, TestDevice, TestDevice) = try Self.owners()
+                let ann: LinkedPerson = try #require(try phone.app.fetch(LinkedPerson.self, id: "ann"))
+                try phone.app.insert(LinkedPassport(id: "p1"), into: ann.passport)
+                try phone.save()
+                let passport: LinkedPassport = try #require(try mac.app.fetch(LinkedPassport.self, id: "p1"))
+                try mac.app.insert(LinkedPerson(id: "bob"), into: passport.owner)
+                try mac.save()
+                try mac.sync()
+                for _ in 0..<3 { for device: TestDevice in [phone, mac] { try device.sync() } }
+                for device: TestDevice in [phone, mac] { #expect(try device.passports() == ["bob": "p1"]) }
+                // Deleting the person who won leaves the passport with none, not with the one who lost.
+                phone.app.delete(LinkedPerson.self, id: "bob")
+                try phone.save()
+                for _ in 0..<3 { for device: TestDevice in [phone, mac] { try device.sync() } }
+                for device: TestDevice in [phone, mac] { #expect(try device.passports().isEmpty) }
+                #expect(try mac.links().isEmpty)
+            }
+        }
+
+        /// Three devices pair, part, delete and sync at random from either side, then agree.
+        @Test(arguments: 1...12 as ClosedRange<UInt64>) func devicesPairingAtRandomConverge(seed: UInt64) throws {
+            try Scenarios.play(variant: "seed \(seed)", iterations: 5) {
+                var random: SeededGenerator = SeededGenerator(state: seed)
+                let (server, phone, mac): (TestServer, TestDevice, TestDevice) = try Self.owners()
+                let devices: [TestDevice] = [phone, mac, try TestDevice(server)]
+                for _ in 0..<150 {
+                    let device: TestDevice = devices.randomElement(using: &random)!
+                    let person: LinkedPerson = LinkedPerson(id: ["ann", "bob", "carol"].randomElement(using: &random)!)
+                    let passport: LinkedPassport = LinkedPassport(id: ["p1", "p2", "p3"].randomElement(using: &random)!)
+                    switch Int.random(in: 0..<12, using: &random) {
+                    case 0..<3:
+                        guard let person: LinkedPerson = try device.app.fetch(LinkedPerson.self, id: person.id) else { device.app.insert(person); continue }
+                        try device.app.insert(passport, into: person.passport)
+                    case 3..<6:
+                        guard let passport: LinkedPassport = try device.app.fetch(LinkedPassport.self, id: passport.id) else { device.app.insert(passport); continue }
+                        try device.app.insert(person, into: passport.owner)
+                    case 6:
+                        guard let passport: LinkedPassport = try device.app.fetch(LinkedPassport.self, id: passport.id) else { continue }
+                        try device.app.remove(person, from: passport.owner)
+                    case 7: device.app.delete(LinkedPerson.self, id: person.id)
+                    case 8: device.app.delete(LinkedPassport.self, id: passport.id)
+                    default: try device.sync()
+                    }
+                    try device.save()
+                    _ = try device.passports()
+                }
+                for _ in 0..<4 { for device: TestDevice in devices { try device.sync() } }
+                let seen: Set<[String: String]> = Set(try devices.map { (device: TestDevice) throws -> [String: String] in try device.passports() })
+                #expect(seen.count == 1, "devices show \(seen)")
+                let held: [Set<String>] = try devices.map { (device: TestDevice) throws -> Set<String> in Set(try device.links().map(\.id)) }
+                #expect(held.allSatisfy { (ids: Set<String>) -> Bool in ids == held[0] })
             }
         }
 
