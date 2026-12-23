@@ -78,6 +78,7 @@ BENCHMARK=1 BENCHMARK_BASELINE=/tmp/base.json swift test -c release -Xswiftc -en
 
 - `MergeBenchmarks.swift`: A three-way merge per document: an edit, a reinsert, unknown fields, arrays of 10, 100 and 1,000 identified elements, nested containers, and resolving a mixed-schema server merge.
 - `SaveMemoryBenchmarks.swift`: `streamingSaveMemory`: 2,500 downloaded notes of 100 KiB (about 250 MB) staged in a context and saved to a file. The peak resident memory may grow by less than a tenth of the payload during the save, and its growth is printed. A save that buffers the page again fails.
+- `ReferenceBenchmarks.swift`: What a `@Reference` costs. `holdingReferences`: insert, fetch by id and list, per value, of a type with none, one and three. `linking(count:)`: link, save, fetch, replace, and delete with and without links, in memory with 100, 10,000 and 100,000 links, which should cost the same.
 - `Benchmarking.swift`: `Benchmark`: the reference, recording, and the comparison.
 
 ## Scenarios
@@ -184,6 +185,20 @@ base branch as `Scenario <name>`. A test with arguments keeps one entry per argu
 - `aListShownTwiceReadsThroughAnIndexAfterTheNextSave`
 - `aSecondTypeSyncsBesideNotes`: `Chore`, a second synced type.
 
+### Linking (`LinkedBook` refers to a `LinkedAuthor` through `@Reference`)
+- `aLinkReachesTheOtherDevice`: and neither value is sent.
+- `aRemovedLinkIsRemovedOnTheOtherDevice`
+- `aLinkAndAnEditOfTheSameBookBothSurvive`
+- `twoDevicesLinkingOneBookAgreeOnTheLast`: and clearing it does not bring the other back.
+- `deletingTheAuthorThatWonLeavesNone`
+- `aLinkAddedWhileAnotherDeviceRemovedTheOldOneStays`
+- `deletingAnAuthorClearsItOnEveryDevice`
+- `anAuthorDeletedWhileTheBookMovedToAnotherKeepsTheMove`
+- `aBookByAnAuthorDeletedElsewhereHasNone(deletionFirst:)`
+- `aLinkThatArrivesBeforeItsValuesWaitsForThem`
+- `linksSurviveARelaunch`: on a file.
+- `devicesLinkingAtRandomConverge(seed:)`: three devices link, clear, delete and sync at random, then agree.
+
 ### Quarantining (a record whose JSON names another id, or cannot be read)
 - `aRecordNamingAnotherIDIsQuarantinedUntilCorrected(registeredFirst:)`
 - `aRecordNamingAnotherIDNeverMergesIntoAnEditHere`
@@ -231,6 +246,7 @@ later or in reverse, relaunch, a newer app saving a field this one lacks), then 
 - `RegistrationTests`: Registering a type, and its recovery after a failed commit.
 - `MainContextTests`: What a save from any context does to the main one: its drafts merge, and its observers are told.
 - `ViewTests`: On macOS, SwiftUI views and a property wrapper that read the main context from the environment.
+- `ReferenceTests`: `@Reference`: which value a relationship belongs to, linking, replacing, removing, deletions, ids of every kind, misuse, and random changes against a model.
 - `RefreshTests`: `Context.refresh()`, the merge behind it: each of its rules, held copies, and random refreshes.
 - `RowTests`: `Row` built from a value, its id, and its sync states.
 - `SaveTests`: `Context.save()`: merging drafts in one transaction, tombstones and change counts.

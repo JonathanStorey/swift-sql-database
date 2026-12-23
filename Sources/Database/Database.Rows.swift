@@ -150,6 +150,12 @@ extension Database.Connection {
                     CREATE INDEX main."\#(table).sending" ON "\#(table)" (modified) WHERE upload IS NOT NULL;
                     """#
             }
+            if table == Database.Link.table {
+                // Links are looked up from either end, in the drafts too, where linking many values looks up each one.
+                create += ["source", "target"].map { (side: String) -> String in
+                    #"CREATE INDEX main."\#(table).\#(side)" ON "\#(table)" ((\#(Self.document) ->> '$.\#(side).id'));"#
+                }.joined()
+            }
             let created: Int32 = sqlite3_exec(handle, create, nil, nil, nil)
             guard created == SQLITE_OK else { throw DatabaseError(code: created, handle: handle) }
             compiled = try self.statement(sql)

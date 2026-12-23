@@ -282,13 +282,24 @@ extension Database.Context {
     /// encode, a type with no schema, or a closed or failing container is a programmer error and traps.
     public func insert<T: Codable & Identifiable & SendableMetatype>(_ value: T) where T.ID: Encodable {
         precondition(container.isOpen, "The database is closed.")
-        let ours: Data
+        let key: Database.Row.ID = Database.Row.ID(key: value.id, of: T.self)
+        let schema: Database.Schema = drafts.connection.withLock { (drafts: inout Database.Connection) -> Database.Schema in drafts.draftSchema(for: T.self) }
+        // Encoding tells each relationship which value it belongs to.
+        let linking: Linking? = schema.hasReferences ? Linking(source: (type: schema.table, id: key)) : nil
         do {
-            ours = try JSONBEncoder().encode(value)
+            let ours: Data = try linking.map { (linking: Linking) throws -> Data in
+                try Linking.$current.withValue(linking) { () throws -> Data in try JSONBEncoder().encode(value) }
+            } ?? JSONBEncoder().encode(value)
+            insert(ours: ours, id: key, as: T.self)
         } catch {
             preconditionFailure("A \(T.self) cannot be stored: \(error)")
         }
-        insert(ours: ours, id: Database.Row.ID(key: value.id, of: T.self), as: T.self)
+        guard let links: [(Database.Context) throws -> Void] = linking?.links else { return }
+        do {
+            for link: (Database.Context) throws -> Void in links { try link(self) }
+        } catch {
+            preconditionFailure("A context could not keep a link: \(error)")
+        }
     }
 
     /// Keeps the deletion of the value of `type` with `id` as a draft, a ``Database/Row/tombstone``, to merge into the
@@ -321,19 +332,25 @@ extension Database.Context {
         saved
         try requireOpen()
         let key: Database.Row.ID = Database.Row.ID(key: id, of: type)
-        let decoded: T? = try drafts.connection.withLock { (drafts: inout Database.Connection) throws -> T? in
-            let schema: Database.Schema = drafts.draftSchema(for: type)
-
-            if drafts.changed.contains(schema.table), let draft = try drafts.fetch(id: key, in: schema.table) {
-                return try? draft.decode(type)
-            }
-            // Only committed rows can have a pending server merge. Settle a copy without taking
-            // the writer lock or checking the result out as an edit.
-            guard let stored: Database.Row = try drafts.fetch(id: key, in: schema.table, of: "container") else { return nil }
-            return stored.read(type, using: schema)
-        }
+        let decoded: T? = try drafts.connection.withLock { (drafts: inout Database.Connection) throws -> T? in try value(of: type, key: key, drafts: &drafts) }
         // A mismatched server envelope must never return another ID.
         return decoded?.id == id ? decoded : nil
+    }
+
+    /// The value of `type` with `key`, its relationships told which value they belong to: the one read behind
+    /// ``fetch(_:id:)`` and ``fetch(_:)``, whose callers check its id.
+    func value<T: Codable & SendableMetatype>(of type: T.Type, key: Database.Row.ID, drafts: inout Database.Connection) throws -> sending T? {
+        let schema: Database.Schema = drafts.draftSchema(for: type)
+        // Only committed rows can have a pending server merge. Settle a copy without taking
+        // the writer lock or checking the result out as an edit.
+        let draft: Database.Row? = drafts.changed.contains(schema.table) ? try drafts.fetch(id: key, in: schema.table) : nil
+        guard let row: Database.Row = try draft ?? drafts.fetch(id: key, in: schema.table, of: "container") else { return nil }
+        guard schema.hasReferences else { return draft == nil ? row.read(type, using: schema) : try? row.decode(type) }
+        // Decoded here from the row's bytes alone, so nothing else holds it, which the compiler cannot see through a closure.
+        nonisolated(unsafe) let value: T? = Linking.$current.withValue(Linking(source: (type: schema.table, id: key))) { () -> T? in
+            draft == nil ? row.read(type, using: schema) : try? row.decode(type)
+        }
+        return value
     }
 
     /// Why the value of `type` with `id` is stuck, as the app sees it through this context, or nil when it is not: the
@@ -454,8 +471,13 @@ extension Database.Context {
         return try drafts.connection.withLock { (drafts: inout Database.Connection) throws -> [T] in
             // One snapshot of the container for server merges and the query, so both read the same commit.
             try drafts.snapshot { (drafts: inout Database.Connection) throws -> [T] in
-                let table: String = try update(type, drafts: &drafts)
-                return try drafts.fetch(type, in: table, where: condition, orderedBy: order, limit: limit)
+                let schema: Database.Schema = try update(type, drafts: &drafts)
+                guard schema.hasReferences else { return try drafts.fetch(type, in: schema.table, where: condition, orderedBy: order, limit: limit) }
+                // Nothing else holds the values, as in `value(of:key:drafts:)`.
+                nonisolated(unsafe) let values: [T] = try Linking.$current.withValue(Linking()) { () throws -> [T] in
+                    try drafts.fetch(type, in: schema.table, where: condition, orderedBy: order, limit: limit)
+                }
+                return values
             }
         }
     }
@@ -477,15 +499,14 @@ extension Database.Context {
         container.index((condition?.equalities ?? []) + (condition?.orderings.prefix(1) ?? []), on: Database.tableName(for: type))
         return try drafts.connection.withLock { (drafts: inout Database.Connection) throws -> Int in
             try drafts.snapshot { (drafts: inout Database.Connection) throws -> Int in
-                let table: String = try update(type, drafts: &drafts)
-                return try drafts.count(in: table, where: condition)
+                return try drafts.count(in: update(type, drafts: &drafts).table, where: condition)
             }
         }
     }
 
-    /// The table of `type`, with the container's rows waiting to merge settled for a list fetch, again only when the
+    /// The schema of `type`, with the container's rows waiting to merge settled for a list fetch, again only when the
     /// container committed since: the drafts are read by the query itself, so they never call for settling.
-    private func update<T: Codable & SendableMetatype>(_ type: T.Type, drafts: inout Database.Connection) throws -> String {
+    private func update<T: Codable & SendableMetatype>(_ type: T.Type, drafts: inout Database.Connection) throws -> Database.Schema {
         let schema: Database.Schema = drafts.draftSchema(for: type)
         let table: String = schema.table
         let version: Int64 = try drafts.dataVersion(of: "container")
@@ -493,7 +514,7 @@ extension Database.Context {
             try drafts.settle(schema)
             drafts.checked[table] = version
         }
-        return table
+        return schema
     }
 
     /// Keeps `ours`, a value of `type` or a ``Database/Row/tombstone``, as the draft for `id`: the one write behind

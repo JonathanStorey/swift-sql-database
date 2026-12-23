@@ -213,6 +213,8 @@ extension Database.Connection {
         var skipped: Int = 0
         var values: [T] = []
         let decoder: JSONBDecoder = JSONBDecoder()
+        // Told each row it reads, when the type has relationships.
+        let linking: Linking? = Linking.current
         while let statement: OpaquePointer = try list(table, where: predicate, orderedBy: order, limit: bound, selecting: Database.Connection.document + ", id") {
             defer { sqlite3_reset(statement); sqlite3_clear_bindings(statement) }
             var read: Int = 0
@@ -224,8 +226,9 @@ extension Database.Connection {
                 let address: Int = Int(bitPattern: sqlite3_column_blob(statement, 0))
                 if read > skipped, let bytes: UnsafeRawPointer = UnsafeRawPointer(bitPattern: address) {
                     let count: Int = Int(sqlite3_column_bytes(statement, 0))
+                    linking?.source = (type: table, id: try Self.rowID(statement, 1))
                     if let value: T = try? decoder.decode(type, from: UnsafeRawBufferPointer(start: bytes, count: count)),
-                       Database.Row.matches(value, id: try Self.rowID(statement, 1)) {
+                       Database.Row.matches(value, id: try linking?.source?.id ?? Self.rowID(statement, 1)) {
                         values.append(value)
                         if values.count == limit { return values }
                     }
