@@ -850,16 +850,18 @@ import Versioning
         // Both in the drafts and, after the save, in the database.
         for database: Database in [context.drafts, context.container] {
             // The type of the source is the type of the near end from that side, so its index holds it once.
-            for (side, queries, terms): (String, Database.Relationship.Queries, Int) in [
-                ("source", Database.Relationship.queries[0], 3), ("target", Database.Relationship.queries[1], 4), ("source", Database.Relationship.pairs[0], 4), ("target", Database.Relationship.pairs[1], 5)
+            for (queries, search): (Database.Relationship.Queries, String) in [
+                (Database.Relationship.queries[0], "source (source.id=? AND source.type=? AND property=?)"),
+                (Database.Relationship.queries[1], "target (target.id=? AND target.type=? AND property=? AND source.type=?)"),
+                (Database.Relationship.pairs[0], "source (source.id=? AND source.type=? AND property=? AND target.id=?)"),
+                (Database.Relationship.pairs[1], "target (target.id=? AND target.type=? AND property=? AND source.type=? AND source.id=?)")
             ] {
                 try database.connection.withLock { (connection: inout Database.Connection) throws -> Void in
                     let plan: OpaquePointer = try connection.statement("EXPLAIN QUERY PLAN \(queries.own)")
                     try #require(sqlite3_step(plan) == SQLITE_ROW)
-                    let search: String = String(cString: sqlite3_column_text(plan, 3))
+                    let found: String = String(cString: sqlite3_column_text(plan, 3))
                     sqlite3_reset(plan)
-                    let test: String = Array(repeating: "<expr>=?", count: terms).joined(separator: " AND ")
-                    #expect(search.hasSuffix("INDEX \(Database.Relationship.table).\(side) (\(test))"), "\(search)")
+                    #expect(found.hasSuffix("INDEX \(Database.Relationship.table).\(search)"), "\(found)")
 
                     // The steps SQLite takes: cursor 0 is the table, and no step reads a column through it.
                     let steps: OpaquePointer = try connection.statement("EXPLAIN \(queries.own)")

@@ -138,7 +138,7 @@ extension Database.Connection {
             var create: String = #"""
                 CREATE TABLE main."\#(table)" (
                     id ANY PRIMARY KEY NOT NULL, schema BLOB, modified INTEGER NOT NULL,
-                    failure TEXT, ours BLOB, theirs BLOB, base BLOB, tag BLOB, upload BLOB
+                    failure TEXT, ours BLOB, theirs BLOB, base BLOB, tag BLOB, upload BLOB\#(table == Database.Relationship.table ? Database.Relationship.columns : "")
                 ) STRICT;
                 """#
             if !isDrafts {

@@ -129,6 +129,12 @@ extension Database {
             ["\(near).id", "\(near).type", "property", "source.type", "\(far).id", "added"]
         }
 
+        /// The SQL of the columns that hold the fields a query reads, which SQLite fills from the JSON as it writes a row, so each
+        /// is found there once and not again for every index and query. `ANY` keeps what a server wrote wrong, which is none.
+        static let columns: String = ["source.type", "source.id", "property", "target.type", "target.id", "added"].map { (field: String) -> String in
+            ", \(field.sql()) ANY GENERATED ALWAYS AS (\(Connection.document) ->> '$.\(field)') STORED"
+        }.joined()
+
         /// The SQL that makes an index for each end, made with the table. Each holds all a lookup from that end reads, so none
         /// opens a relationship's row.
         static let indexes: String = [("source", "target"), ("target", "source")].map { (near: String, far: String) -> String in
@@ -167,9 +173,18 @@ extension Database {
             }
         }
 
+        /// A relationship without its date, as a save reads it to settle it.
+        typealias Undated = (id: UUID, source: End, property: String, target: End)
+
+        /// What a query for ``Undated`` ones selects. Reading the five fields costs a fraction of decoding the relationship.
+        private static let undated: String = "SELECT id, " + ["source.type", "source.id", "property", "target.type", "target.id"].map { (field: String) -> String in field.sql() }.joined(separator: ", ") + #" FROM main."\#(table)" WHERE "#
+
+        /// The query for the relationship with an id.
+        static let identified: String = undated + "id = ?1"
+
         /// The query for every relationship that touches a value, from either end.
         static let touching: String = ["source", "target"].map { (end: String) -> String in
-            #"SELECT \#(Connection.document) FROM main."\#(table)" WHERE \#("\(end).id".sql()) = ?1 AND \#("\(end).type".sql()) = ?2"#
+            undated + #"\#("\(end).id".sql()) = ?1 AND \#("\(end).type".sql()) = ?2"#
         }.joined(separator: " UNION ALL ")
     }
 }
@@ -189,11 +204,9 @@ extension Database.Relationship: Mergeable {
 }
 
 private extension String {
-    /// The SQL that reads the field this names from a relationship, such as `source.id`, in the table or in `alias`, spelled
-    /// the same in an index and a query so that one serves the other.
+    /// The column that holds the field this names of a relationship, such as `source.id`, in the table or in `alias`.
     func sql(of alias: String? = nil) -> String {
-        let document: String = alias.map { (alias: String) -> String in "coalesce(\(alias).ours, \(alias).theirs)" } ?? Database.Connection.document
-        return "(\(document) ->> '$.\(self)')"
+        (alias.map { (alias: String) -> String in "\(alias)." } ?? "") + #""\#(self)""#
     }
 }
 
@@ -425,7 +438,7 @@ extension Database.Connection {
         guard try statement(ifTablesExist: Database.Relationship.touching) != nil else { return }
         let types: [String: Database.RelationshipProperties] = Dictionary((schemas + self.schemas.values).map { ($0.table, $0.relationships) }) { (first: Database.RelationshipProperties, _: Database.RelationshipProperties) -> Database.RelationshipProperties in first }
         /// Every one at an end of `relationship` that refers to one value, newest first, after leaving out `gone`'s own end.
-        func competing(with relationship: Database.Relationship, leaving gone: Database.Relationship.End? = nil) throws -> [[Database.Relationship.Found]] {
+        func competing(with relationship: Database.Relationship.Undated, leaving gone: Database.Relationship.End? = nil) throws -> [[Database.Relationship.Found]] {
             guard let properties: Database.RelationshipProperties = types[relationship.source.type], let declared: (target: String, isToOne: Bool, inverse: String?) = properties[relationship.property] else { return [] }
             let source: Database.Side = (type: relationship.source.type, property: relationship.property, isToOne: declared.isToOne)
             let target: Database.Side? = Database.inverse(of: source, in: properties, answeredBy: types[relationship.target.type] ?? [:])
@@ -438,8 +451,14 @@ extension Database.Connection {
         var ended: Set<UUID> = []
         for (type, id): (String, Database.Row.ID) in deleted where type != table {
             // An edit made here since keeps a value the server deleted.
-            guard try fetch(id: id, in: type)?.value == nil else { continue }
-            for relationship: Database.Relationship in try relationships(touching: id.text, of: type) {
+            guard try !hasValue(id: id, in: type) else { continue }
+            let touching: [Database.Relationship.Undated] = try relationships(Database.Relationship.touching) { (statement: OpaquePointer) -> Int32 in
+                // As text, which a relationship holds, whatever the id's own column does.
+                let text: String = id.text
+                let code: Int32 = sqlite3_bind_text(statement, 1, text, Int32(text.utf8.count), Self.transient)
+                return code == SQLITE_OK ? sqlite3_bind_text(statement, 2, type, Int32(type.utf8.count), Self.transient) : code
+            }
+            for relationship: Database.Relationship.Undated in touching {
                 ended.insert(relationship.id)
                 // An older one another device made of the same property would show in its place.
                 for found: [Database.Relationship.Found] in try competing(with: relationship, leaving: Database.Relationship.End(type: type, id: id.text)) {
@@ -449,10 +468,10 @@ extension Database.Connection {
         }
         for (id, isLocal): (Database.Row.ID, Bool) in added {
             // One deleted here, or that a server wrote and does not read as a relationship, is none.
-            guard let stored: Database.Row = try fetch(id: id, in: table), stored.value != nil, let relationship: Database.Relationship = try? stored.decode() else { continue }
+            guard let relationship: Database.Relationship.Undated = try relationships(Database.Relationship.identified, bind: { (statement: OpaquePointer) throws -> Int32 in try Self.bind(id, to: statement, at: 1) }).first else { continue }
             // One from the server may arrive before its values do.
             let isWhole: Bool = try !isLocal || [relationship.source, relationship.target].allSatisfy { (end: Database.Relationship.End) throws -> Bool in
-                try Database.Row.ID.reading(end.id).contains { (key: Database.Row.ID) throws -> Bool in try fetch(id: key, in: end.type)?.value != nil }
+                try Database.Row.ID.reading(end.id).contains { (key: Database.Row.ID) throws -> Bool in try hasValue(id: key, in: end.type) }
             }
             guard isWhole else {
                 ended.insert(relationship.id)
@@ -470,22 +489,35 @@ extension Database.Connection {
         }
     }
 
-    /// Every relationship of this database that touches the value of `type` with `id`, whichever property holds it.
-    private mutating func relationships(touching id: String, of type: String) throws -> [Database.Relationship] {
+    /// Whether `table` holds a value with `id`, without reading it.
+    private mutating func hasValue(id: Database.Row.ID, in table: String) throws -> Bool {
+        try withRow(id: id, in: table) { (row: OpaquePointer) -> Bool in
+            // `ours`, then `theirs`. A tombstone is one byte, and no value's JSONB in `ours` is that byte.
+            guard sqlite3_column_type(row, 3) != SQLITE_NULL else { return sqlite3_column_type(row, 4) != SQLITE_NULL }
+            return sqlite3_column_bytes(row, 3) != 1 || sqlite3_column_blob(row, 3)?.load(as: UInt8.self) != Database.Row.tombstone[0]
+        } ?? false
+    }
+
+    /// The relationships of this database that `sql`, one of the queries for ``Database/Relationship/Undated`` ones, selects
+    /// once `bind` has given it what to look for.
+    private mutating func relationships(_ sql: String, bind: (OpaquePointer) throws -> Int32) throws -> [Database.Relationship.Undated] {
         guard let handle: OpaquePointer = handle else { throw DatabaseError.closed }
-        let statement: OpaquePointer = try self.statement(Database.Relationship.touching)
+        let statement: OpaquePointer = try self.statement(sql)
         defer { sqlite3_reset(statement); sqlite3_clear_bindings(statement) }
-        for (index, text): (Int, String) in [id, type].enumerated() {
-            let code: Int32 = sqlite3_bind_text(statement, Int32(index + 1), text, Int32(text.utf8.count), Self.transient)
-            guard code == SQLITE_OK else { throw DatabaseError(code: code, handle: handle) }
-        }
-        var relationships: [Database.Relationship] = []
+        let bound: Int32 = try bind(statement)
+        guard bound == SQLITE_OK else { throw DatabaseError(code: bound, handle: handle) }
+        var relationships: [Database.Relationship.Undated] = []
         var stepped: Int32 = sqlite3_step(statement)
         while stepped == SQLITE_ROW {
-            if let bytes: UnsafeRawPointer = sqlite3_column_blob(statement, 0) {
-                let document: UnsafeRawBufferPointer = UnsafeRawBufferPointer(start: bytes, count: Int(sqlite3_column_bytes(statement, 0)))
-                // One a server wrote that does not read as a relationship is none.
-                if let relationship: Database.Relationship = try? JSONBDecoder().decode(Database.Relationship.self, from: document) { relationships.append(relationship) }
+            // One deleted here, or that a server wrote without a field or under any id but a `UUID`, is none.
+            if sqlite3_column_type(statement, 0) == SQLITE_BLOB, sqlite3_column_bytes(statement, 0) == 16,
+               let sourceType: UnsafePointer<UInt8> = sqlite3_column_text(statement, 1), let sourceID: UnsafePointer<UInt8> = sqlite3_column_text(statement, 2),
+               let property: UnsafePointer<UInt8> = sqlite3_column_text(statement, 3),
+               let targetType: UnsafePointer<UInt8> = sqlite3_column_text(statement, 4), let targetID: UnsafePointer<UInt8> = sqlite3_column_text(statement, 5) {
+                let id: UUID = UUID(uuid: UnsafeRawPointer(sqlite3_column_blob(statement, 0)!).loadUnaligned(as: uuid_t.self))
+                let source: Database.Relationship.End = Database.Relationship.End(type: String(cString: sourceType), id: String(cString: sourceID))
+                let target: Database.Relationship.End = Database.Relationship.End(type: String(cString: targetType), id: String(cString: targetID))
+                relationships.append((id: id, source: source, property: String(cString: property), target: target))
             }
             stepped = sqlite3_step(statement)
         }
