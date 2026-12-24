@@ -377,6 +377,83 @@ import Versioning
         #expect((2...3).contains(ListFetchTests.built(on: database).count))
     }
 
+    /// A page of an `||` asks for indexes on its sides once it has gone far along its sort's, and reads through them only when they
+    /// find few. Drafted or not, it is the same page.
+    @Test func aPageOfAnOrTakesTheQuickerWay() throws {
+        let database: Database = try Database()
+        let items: [Item] = (1...600).map { (id: Int) -> Item in
+            var item: Item = PredicateTests.items[0]
+            (item.id, item.title, item.rank, item.score) = (id, "\(id)", id * 37 % 600, Double(id))
+            return item
+        }
+        database.mainContext.insert(items)
+        try database.mainContext.save()
+        let context: Database.Context = Database.Context(database)
+        let twin: Database.Context = Database.Context(database)
+        let byScore: [SortDescriptor<Item>] = [SortDescriptor(\Item.score)]
+        let title: String = "500"
+        /// `isRare`, four values, the last ones, or most of them.
+        func predicate(isRare: Bool) -> Predicate<Item> {
+            let rank: Int = isRare ? 597 : 5
+            return #Predicate<Item> { $0.title == title || $0.rank >= rank }
+        }
+        func page(isRare: Bool, limit: Int = 3) throws -> [Int] {
+            let selected: Predicate<Item> = predicate(isRare: isRare)
+            let shown: [Item] = try twin.fetch(Item.self).filter { (item: Item) throws -> Bool in try selected.evaluate(item) }.sorted(using: byScore)
+            let page: [Int] = try context.fetch(Item.self, where: selected, sortedBy: byScore, limit: limit).map(\.id)
+            #expect(page == shown.prefix(limit).map(\.id))
+            return page
+        }
+        /// Whether a page has been read through the indexes of the sides since asked last, each of which tests that a row holds a value.
+        func isSearching() -> Bool {
+            context.drafts.connection.withLock { (drafts: inout Database.Connection) -> Bool in
+                // How often each such statement ran since asked last.
+                drafts.statements.filter { $0.key.contains("ORDER BY") && $0.key.contains("OR (\(PredicateSQL.isValue(Database.Connection.document))") }
+                    .reduce(0) { $0 + sqlite3_stmt_status($1.value, SQLITE_STMTSTATUS_RUN, 1) } > 0
+            }
+        }
+        // The sort's index first. The page that then fills at once asks for no more.
+        for _ in 0..<2 { _ = try page(isRare: false) }
+        try database.commit()
+        _ = isSearching()
+        for _ in 0..<3 { _ = try page(isRare: false) }
+        try database.commit()
+        #expect(ListFetchTests.built(on: database).count == 1)
+        #expect(!isSearching())
+        // One that goes far asks for the sides' too, and then goes through them.
+        for _ in 0..<2 { _ = try page(isRare: true) }
+        #expect(!isSearching())
+        try database.commit()
+        #expect(ListFetchTests.built(on: database).count == 3)
+        _ = try page(isRare: true)
+        #expect(isSearching())
+        // Where they find many, it still walks.
+        _ = try page(isRare: false)
+        #expect(!isSearching())
+
+        ListFetchTests.both(context, twin) { (context: Database.Context) -> Void in
+            context.delete(Item.self, id: 500)
+            context.insert(items[..<2].map { (item: Item) -> Item in
+                var edited: Item = item
+                edited.title = title
+                return edited
+            })
+        }
+        for limit: Int in [0, 1, 4, 5, 600, 1_000] { for isRare: Bool in [true, false] { _ = try page(isRare: isRare, limit: limit) } }
+        // Beside an equality, or by ids, there is nothing to weigh.
+        for selected: Predicate<Item> in [
+            #Predicate<Item> { $0.isDone == false && ($0.title == title || $0.rank >= 597) },
+            #Predicate<Item> { ($0.title == title || $0.rank >= 597) && ($0.score > 5 || $0.rank < 9) },
+            #Predicate<Item> { $0.id == 3 || $0.id == 500 },
+            #Predicate<Item> { !($0.title == title || $0.rank >= 5) || $0.title != title },
+        ] {
+            for _ in 0..<3 {
+                try ListFetchTests.check(context, against: twin, ids: 1...600, where: selected, sortedBy: byScore, limit: 4)
+                try database.commit()
+            }
+        }
+    }
+
     /// The count of everything, and of what a predicate selects, as drafts add, edit, delete and take back, a step at a time.
     @Test(arguments: [false, true]) func aCountFollowsEachDraft(isIndexed: Bool) throws {
         let database: Database = try PredicateTests.database()

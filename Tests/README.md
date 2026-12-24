@@ -72,7 +72,7 @@ BENCHMARK=1 BENCHMARK_BASELINE=/tmp/base.json swift test -c release -Xswiftc -en
 - `savePerson`: Context insert (first touch with and without a stored row, again with the draft kept), fetch through a draft and from the container, save new, save edits, insert and save one at a time, a save that changes nothing. Each in memory and on a file.
 - `listPerson`: On a 10,000-row file: translating a predicate, filtering and sorting per row (with and without 50 drafts), the first page of 50 (also after a commit and with drafts), a page by name scanning and through its index, its second fetch and the commit that builds its index, a lookup by name, an indexed count, and a single-row save with and without the page's index.
 - `insertPeople`: 1,000 rows inserted in one call against one call each: new, over stored rows, and again over their drafts.
-- `countPeople`: Among 20,000 rows in a file, indexed: counts of everyone and by an equality, a range, a rare and a common `||` and a text search, and a fetch and a sorted page by the rare `||`, each with 0, 1, 100 and 5,000 drafts.
+- `countPeople`: Among 20,000 rows in a file, indexed: counts of everyone and by an equality, a range, a rare and a common `||` and a text search, a fetch by the rare `||`, and a sorted page by each, each with 0, 1, 100 and 5,000 drafts.
 - `overheads`: An empty transaction, and making a key from a String, Int or UUID id.
 - `uuidKeys`: SQLite alone, UUID keys as text against 16 bytes. Printed for reference, not guarded.
 
