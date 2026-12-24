@@ -183,8 +183,8 @@ extension Benchmarks {
             @References(from: \Article.topics) var articles: [Article] = []
         }
 
-        /// One magazine of `size` articles, each with a topic of its own and one that all share: each costs the same however many
-        /// there are.
+        /// One magazine of `size` articles, each with a topic of its own and one that all share. Each costs about half as much
+        /// again among ten thousand as among a hundred, and never in step with how many there are.
         @Test(arguments: [100, 1_000, 10_000]) func ruling(size: Int) throws {
             let database: Database = try Database()
             let context: Database.Context = Database.Context(database)
