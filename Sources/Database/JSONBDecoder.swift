@@ -426,6 +426,10 @@ final class JSONBDecoding: Decoder, SingleValueDecodingContainer {
             }
             return decimal as! T
         case ObjectIdentifier(JSONRepresentation.self): return try representation(element, at: codingPath()) as! T
+        case ObjectIdentifier(UUID.self):
+            if element.type == ElementType.text, let uuid: UUID = UUID(utf8: UnsafeBufferPointer(rebasing: bytes[element.payload])) { return uuid as! T }
+            // Escaped text, or none, which its own `init(from:)` reads or refuses.
+            fallthrough
         default:
             let savedElement: JSONBElement = self.element
             let savedPath: [any CodingKey] = self.codingPath

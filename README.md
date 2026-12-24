@@ -89,6 +89,63 @@ The second fetch of a shape in a launch asks for an index on what it filters and
 From then on, in this launch and later ones, the fetch reads through that index. A table keeps at most six such
 indexes, and one no fetch has asked for in a launch gives way to a new one.
 
+## Relationships
+
+`@Reference` relates a value to one other. The relationship is a property like any other, and the context reads and
+changes it:
+
+```swift
+struct Author: Codable, Identifiable {
+    var id: UUID = UUID()
+    var name: String
+}
+
+struct Book: Codable, Identifiable {
+    var id: UUID = UUID()
+    var title: String
+    @Reference var author: Author?
+}
+
+let jane: Author = Author(name: "Jane")
+let book: Book = Book(title: "Emma", author: jane)
+context.insert(book)                                          // Relates the two, and inserts Jane if she is new.
+
+let author: Author? = try context.fetch(book.author)
+try context.insert(ann, into: book.author)                    // Ann takes Jane's place.
+try context.remove(ann, from: book.author)                    // The book has no author. Ann is not deleted.
+try context.save()
+```
+
+The property itself always reads nil: `book.author` names the relationship, and `fetch` reads it. A relationship is
+saved and synced as an object of its own, so changing it never changes the book or the author, and never conflicts with
+an edit to either. When two devices give a book different authors, both end with the one given last. Deleting an author, here or on
+another device, leaves their books with none.
+
+When both types refer to each other, one side names the other with `from:`, and the two are one relationship:
+
+```swift
+struct Person: Codable, Identifiable {
+    var id: UUID = UUID()
+    @Reference var passport: Passport?
+}
+
+struct Passport: Codable, Identifiable {
+    var id: UUID = UUID()
+    @Reference(from: \Person.passport) var owner: Person? = nil
+}
+
+try context.insert(passport, into: person.passport)           // Or: insert(person, into: passport.owner)
+let owner: Person? = try context.fetch(passport.owner)        // The person, before any save.
+```
+
+Each side holds one value, so giving a passport to another person takes it from the first. Only one side has a `from:`, and
+a side whose `from:` does not match traps on the type's first use. Without one, two references are two relationships. Adding
+`from:` to a type in a later version keeps the relationships already saved.
+
+A relationship works on a value a context has inserted or fetched, and throws on any other. After giving a copy a new
+id, insert the copy and fetch it again before using its relationships. `@Reference` belongs on the stored type itself, not
+on a type nested in it, and a predicate cannot read one yet.
+
 ## Contexts
 
 `database.mainContext` is the context an app uses on its main thread, as `ModelContainer.mainContext` is. It does not

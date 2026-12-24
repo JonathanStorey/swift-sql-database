@@ -1,0 +1,165 @@
+import Foundation
+@testable import Database
+import Testing
+
+/// What a `@Reference` costs: on a type that has one, and on the one lookup behind each read, as links grow.
+extension Benchmarks {
+    @Suite struct Relationships {
+        struct Author: Codable, Identifiable, Sendable {
+            var id: UUID = UUID()
+            var name: String
+        }
+
+        struct Plain: Codable, Identifiable, Sendable {
+            var id: UUID = UUID()
+            var title: String
+            var pages: Int
+        }
+
+        struct One: Codable, Identifiable, Sendable {
+            var id: UUID = UUID()
+            var title: String
+            var pages: Int
+            @Reference var author: Author?
+        }
+
+        struct Three: Codable, Identifiable, Sendable {
+            var id: UUID = UUID()
+            var title: String
+            var pages: Int
+            @Reference var author: Author?
+            @Reference var editor: Author?
+            @Reference var translator: Author?
+        }
+
+        /// The two sides of a pair.
+        struct First: Codable, Identifiable, Sendable {
+            var id: UUID = UUID()
+            var title: String
+            var pages: Int
+            @Reference var second: Second?
+        }
+
+        struct Second: Codable, Identifiable, Sendable {
+            var id: UUID = UUID()
+            var title: String
+            var pages: Int
+            @Reference(from: \First.second) var first: First? = nil
+        }
+
+        /// Inserting, saving and fetching a value with `name`, against the same value with fewer relationships, none linked.
+        static func values<T: Codable & Identifiable & Sendable>(_ name: String, _ make: (Int) -> T) throws where T.ID == UUID {
+            let values: [T] = (0..<1_000).map(make)
+            let count: Double = Double(values.count)
+            let database: Database = try Database()
+            let context: Database.Context = Database.Context(database)
+            for value: T in values { context.insert(value) }
+            try context.save()
+            var found: Int = 0
+            let insert: Double = Benchmark.nanoseconds(10) { for value: T in values { context.insert(value) } }
+            context.rollback()
+            let single: Double = try Benchmark.nanoseconds(10) { for value: T in values where try context.fetch(T.self, id: value.id) != nil { found += 1 } }
+            let list: Double = try Benchmark.nanoseconds(20) { found += try context.fetch(T.self).count }
+            #expect(found == 5 * 30 * values.count)
+            Benchmark.check("\(name): insert again", nanoseconds: insert / count)
+            Benchmark.check("\(name): fetch by id", nanoseconds: single / count)
+            Benchmark.check("\(name): list, per value", nanoseconds: list / count)
+        }
+
+        @Test func holdingReferences() throws {
+            try Self.values("No @Reference") { Plain(title: "Book \($0)", pages: $0) }
+            try Self.values("One @Reference") { One(title: "Book \($0)", pages: $0) }
+            try Self.values("One @Reference(from:)") { Second(title: "Book \($0)", pages: $0) }
+            try Self.values("Three @References") { Three(title: "Book \($0)", pages: $0) }
+        }
+
+        /// A pair read and changed from either side, on a store of `count` links.
+        @Test(arguments: [100, 10_000, 100_000]) func pairing(count: Int) throws {
+            let database: Database = try Database()
+            let context: Database.Context = Database.Context(database)
+            let firsts: [First] = (0..<count).map { First(title: "First \($0)", pages: $0) }
+            let seconds: [Second] = (0..<count).map { Second(title: "Second \($0)", pages: $0) }
+            for first: First in firsts { context.insert(first) }
+            for second: Second in seconds { context.insert(second) }
+            try context.save()
+
+            let name: String = "\(count) pairs"
+            let clock: ContinuousClock = ContinuousClock()
+            let link: Duration = try clock.measure { for (first, second): (First, Second) in zip(firsts, seconds) { try context.insert(second, into: first.second) } }
+            Benchmark.check("\(name): link, per pair", nanoseconds: Benchmark.nanoseconds(link) / Double(count))
+            try context.save()
+
+            let sample: [Int] = Array(stride(from: 0, to: count, by: count / 100))
+            var found: Int = 0
+            let near: Double = try Benchmark.nanoseconds(20) { for index: Int in sample where try context.fetch(firsts[index].second) != nil { found += 1 } }
+            Benchmark.check("\(name): fetch(first.second)", nanoseconds: near / 100)
+            let far: Double = try Benchmark.nanoseconds(20) { for index: Int in sample where try context.fetch(seconds[index].first) != nil { found += 1 } }
+            Benchmark.check("\(name): fetch(second.first)", nanoseconds: far / 100)
+            // The part of each that is reading the value itself, from as large a table.
+            let byID: Double = try Benchmark.nanoseconds(20) { for index: Int in sample where try context.fetch(Second.self, id: seconds[index].id) != nil { found += 1 } }
+            Benchmark.check("\(name): fetch(Second.self, id:)", nanoseconds: byID / 100)
+            #expect(found == 3 * 5 * 20 * sample.count)
+
+            var turn: Int = 0
+            let swap: Double = try Benchmark.nanoseconds(1) {
+                turn += 1
+                for index: Int in sample {
+                    try context.insert(firsts[(index + turn) % count], into: seconds[index].first)
+                    try context.save()
+                }
+            }
+            Benchmark.check("\(name): replace from the other side and save, one per save", nanoseconds: swap / 100)
+        }
+
+        /// Each operation on a store of `count` links, to a hundred authors, so each has a hundredth of them.
+        @Test(arguments: [100, 10_000, 100_000]) func linking(count: Int) throws {
+            let clock: ContinuousClock = ContinuousClock()
+            let database: Database = try Database()
+            let context: Database.Context = Database.Context(database)
+            let authors: [Author] = (0..<100).map { Author(name: "Author \($0)") }
+            for author: Author in authors { context.insert(author) }
+            let books: [One] = (0..<count).map { One(title: "Book \($0)", pages: $0) }
+            for book: One in books { context.insert(book) }
+            // Makes the table of links, so no step pays for its first use.
+            try context.insert(authors[0], into: books[0].author)
+            try context.save()
+
+            let name: String = "\(count) links"
+            let each: Double = Double(count)
+            let link: Duration = try clock.measure { for (index, book) in books.enumerated() { try context.insert(authors[index % 100], into: book.author) } }
+            Benchmark.check("\(name): link, per link", nanoseconds: Benchmark.nanoseconds(link) / each)
+            let save: Duration = try clock.measure { try context.save() }
+            Benchmark.check("\(name): save, per link", nanoseconds: Benchmark.nanoseconds(save) / each)
+
+            // A hundred books across the store, so no lookup is of what the last one read.
+            let sample: [One] = stride(from: 0, to: count, by: count / 100).map { (index: Int) -> One in books[index] }
+            var found: Int = 0
+            let fetch: Double = try Benchmark.nanoseconds(20) { for book: One in sample where try context.fetch(book.author) != nil { found += 1 } }
+            #expect(found == 5 * 20 * sample.count)
+            Benchmark.check("\(name): fetch(book.author)", nanoseconds: fetch / 100)
+            let byID: Double = try Benchmark.nanoseconds(20) { for author: Author in authors where try context.fetch(Author.self, id: author.id) != nil { found += 1 } }
+            Benchmark.check("\(name): fetch(Author.self, id:)", nanoseconds: byID / 100)
+
+            var turn: Int = 0
+            let replace: Double = try Benchmark.nanoseconds(1) {
+                turn += 1
+                for (index, book) in sample.enumerated() {
+                    try context.insert(authors[(index + turn) % 100], into: book.author)
+                    try context.save()
+                }
+            }
+            Benchmark.check("\(name): replace and save, one per save", nanoseconds: replace / 100)
+            #expect(try context.fetchCount(Database.Relationship.self) == count)
+
+            // An author no book refers to, then those every hundredth book does.
+            let strangers: [Author] = (0..<100).map { Author(name: "Stranger \($0)") }
+            for author: Author in strangers { context.insert(author) }
+            try context.save()
+            let unlinked: Duration = try clock.measure { for author: Author in strangers { context.delete(Author.self, id: author.id); try context.save() } }
+            Benchmark.check("\(name): delete a value with no links", nanoseconds: Benchmark.nanoseconds(unlinked) / 100)
+            let linked: Duration = try clock.measure { for author: Author in authors { context.delete(Author.self, id: author.id) }; try context.save() }
+            Benchmark.check("\(name): delete the authors, per link", nanoseconds: Benchmark.nanoseconds(linked) / each)
+            #expect(try context.fetchCount(Database.Relationship.self) == 0)
+        }
+    }
+}

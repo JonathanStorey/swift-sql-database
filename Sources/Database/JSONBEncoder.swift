@@ -205,6 +205,7 @@ final class JSONBEncoding: Encoder, SingleValueEncodingContainer {
         // JSONEncoder's defaults: seconds since 2001, base64, the absolute string.
         case ObjectIdentifier(Date.self): try writeFloat((value as! Date).timeIntervalSinceReferenceDate, at: codingPath())
         case ObjectIdentifier(Data.self): writeText((value as! Data).base64EncodedString())
+        case ObjectIdentifier(UUID.self): writeText((value as! UUID).text)
         case ObjectIdentifier(URL.self): writeText((value as! URL).absoluteString)
         case ObjectIdentifier(JSONRepresentation.self): try writeRepresentation(value as! JSONRepresentation)
         case ObjectIdentifier(Decimal.self):

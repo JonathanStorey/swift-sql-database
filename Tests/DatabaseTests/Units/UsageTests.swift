@@ -37,6 +37,38 @@ import Testing
         #expect(!database.isOpen)
     }
 
+    struct Person: Codable, Equatable, Identifiable {
+        var id: UUID = UUID()
+        var name: String
+    }
+
+    struct Errand: Codable, Identifiable {
+        var id: UUID = UUID()
+        var title: String
+        @Reference var assignee: Person?
+    }
+
+    @Test func anAppLinksOneValueToAnother() throws {
+        let database: Database = try Database()
+        let context: Database.Context = database.mainContext
+        let ann: Person = Person(name: "Ann")
+        let bob: Person = Person(name: "Bob")
+        let errand: Errand = Errand(title: "Post office", assignee: ann)
+        context.insert(errand)
+        try context.save()
+        #expect(try context.fetch(errand.assignee) == ann)
+
+        try context.insert(bob, into: errand.assignee)
+        try context.save()
+        let saved: Errand = try #require(try context.fetch(Errand.self, id: errand.id))
+        #expect(try context.fetch(saved.assignee) == bob)
+
+        try context.remove(bob, from: saved.assignee)
+        try context.save()
+        #expect(try context.fetch(saved.assignee) == nil)
+        #expect(try context.fetchCount(Person.self) == 2)
+    }
+
     /// How values are stored is the library's business, so its own errors never name it.
     @Test func errorsDoNotNameTheStorage() throws {
         let database: Database = try Database()
@@ -45,6 +77,7 @@ import Testing
             #expect(throws: DatabaseError.self) { try context.fetch(Task.self, where: #Predicate { $0.label == "A" }) },
             #expect(throws: DatabaseError.self) { try context.fetch(Task.self, sortedBy: [SortDescriptor(\.label)]) },
             #expect(throws: DatabaseError.self) { try context.fetch(Task.self, limit: -1) },
+            #expect(throws: DatabaseError.self) { try context.fetch(Errand(title: "").assignee) },
             #expect(throws: DatabaseError.self) { try Database(at: URL(filePath: "/missing/folder/Store.db")) },
         ]
         for error: DatabaseError? in errors {
