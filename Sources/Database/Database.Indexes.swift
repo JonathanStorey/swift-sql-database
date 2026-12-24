@@ -34,7 +34,7 @@ extension Database {
     /// one it was built under (``Database/collationVersion``).
     func index(_ columns: [String], on table: String) {
         guard !columns.isEmpty else { return }
-        let name: String = "\(table)(\(columns.joined(separator: ", ")))"
+        let name: String = Self.indexName(columns, on: table)
         indexes.withLock { (requests: inout IndexRequests) -> Void in
             // The second ask only: the first only counts, and a built one needs nothing. A database that is only read
             // never commits, so what it waits for is bounded too.
@@ -44,6 +44,15 @@ extension Database {
             default: break
             }
         }
+    }
+
+    /// The name of the index on `columns` of `table`.
+    static func indexName(_ columns: [String], on table: String) -> String { "\(table)(\(columns.joined(separator: ", ")))" }
+
+    /// The columns of the index that gives a list its `order`: those it sorts by, and the id that breaks its ties. Ascending is an
+    /// index's own order, so a lookup of the same value finds this index by its name.
+    static func indexColumns(sortedBy order: [String]) -> [String] {
+        order.map { (term: String) -> String in term.hasSuffix(" ASC") ? String(term.dropLast(4)) : term } + ["id"]
     }
 
     /// Builds the indexes fetches asked for twice, after a commit on `connection`, the writer, whose lock the caller

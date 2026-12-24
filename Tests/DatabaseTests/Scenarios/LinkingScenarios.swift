@@ -593,6 +593,51 @@ extension Scenarios {
             }
         }
 
+        /// While three devices fill, move, empty, delete and sync at random, saved or not, every predicate that reads a relationship selects
+        /// what the fetch of that relationship shows, whatever has yet to merge, arrive or save.
+        @Test(arguments: 1...12 as ClosedRange<UInt64>) func predicatesSelectWhatFetchesShow(seed: UInt64) throws {
+            try Scenarios.play(variant: "seed \(seed)", iterations: 2) {
+                var random: SeededGenerator = SeededGenerator(state: seed)
+                let (server, phone, mac): (TestServer, TestDevice, TestDevice) = try Self.films()
+                let devices: [TestDevice] = [phone, mac, try TestDevice(server)]
+                for person: String in ["ann", "bob"] { phone.app.insert(LinkedPerson(id: person)) }
+                for _ in 0..<100 {
+                    let device: TestDevice = devices.randomElement(using: &random)!
+                    let app: Database.Context = device.app
+                    let shelf: LinkedShelf = LinkedShelf(id: ["s1", "s2"].randomElement(using: &random)!)
+                    let film: LinkedFilm = LinkedFilm(id: ["f1", "f2", "f3"].randomElement(using: &random)!)
+                    let genre: LinkedGenre = LinkedGenre(id: ["a", "b", "c", "d"].randomElement(using: &random)!)
+                    let passport: LinkedPassport = LinkedPassport(id: ["p1", "p2"].randomElement(using: &random)!)
+                    let person: LinkedPerson = LinkedPerson(id: ["ann", "bob"].randomElement(using: &random)!)
+                    switch Int.random(in: 0..<14, using: &random) {
+                    case 0, 1: if let shown: LinkedShelf = try app.fetch(LinkedShelf.self, id: shelf.id) { try app.insert(film, into: shown.films) }
+                    case 2: if let shown: LinkedFilm = try app.fetch(LinkedFilm.self, id: film.id) { try app.insert(shelf, into: shown.shelf) }
+                    case 3, 4: if let shown: LinkedFilm = try app.fetch(LinkedFilm.self, id: film.id) { try app.insert(genre, into: shown.genres) }
+                    case 5: if let shown: LinkedFilm = try app.fetch(LinkedFilm.self, id: film.id) { try app.remove(genre, from: shown.genres) }
+                    case 6, 7: if let shown: LinkedPerson = try app.fetch(LinkedPerson.self, id: person.id) { try app.insert(passport, into: shown.passport) }
+                    case 8: if let shown: LinkedPassport = try app.fetch(LinkedPassport.self, id: passport.id) { try app.insert(person, into: shown.owner) }
+                    case 9: if Bool.random(using: &random) { app.delete(LinkedGenre.self, id: genre.id) } else { app.delete(LinkedShelf.self, id: shelf.id) }
+                    case 10: app.delete(LinkedPerson.self, id: person.id)
+                    default: try device.sync()
+                    }
+                    if Bool.random(using: &random) { try device.save() }
+
+                    for film: LinkedFilm in try app.fetch(LinkedFilm.self) {
+                        let id: String = film.id
+                        let genres: [LinkedGenre] = try app.fetch(film.genres)
+                        let isShelved: Bool = try app.fetch(film.shelf)?.id == shelf.id
+                        #expect(try app.fetchCount(LinkedFilm.self, where: #Predicate { $0.id == id && $0.genres.contains(genre) }) == (genres.contains { $0.id == genre.id } ? 1 : 0))
+                        #expect(try app.fetchCount(LinkedFilm.self, where: #Predicate { $0.id == id && $0.genres.isEmpty }) == (genres.isEmpty ? 1 : 0))
+                        #expect(try app.fetchCount(LinkedFilm.self, where: #Predicate { $0.id == id && $0.shelf == shelf }) == (isShelved ? 1 : 0))
+                        #expect(try app.fetch(LinkedFilm.self, where: #Predicate { $0.genres.contains(genre) }, sortedBy: [SortDescriptor(\.id)], limit: 1).map(\.id)
+                            == app.fetch(LinkedFilm.self, sortedBy: [SortDescriptor(\.id)]).filter { try app.fetch($0.genres).contains { $0.id == genre.id } }.prefix(1).map(\.id))
+                    }
+                    #expect(try Set(app.fetch(LinkedPassport.self, where: #Predicate { $0.owner == person }).map(\.id)) == Set(app.fetch(LinkedPassport.self).filter { try app.fetch($0.owner)?.id == person.id }.map(\.id)))
+                    #expect(try Set(app.fetch(LinkedPerson.self, where: #Predicate { $0.passport == nil }).map(\.id)) == Set(app.fetch(LinkedPerson.self).filter { try app.fetch($0.passport) == nil }.map(\.id)))
+                }
+            }
+        }
+
         /// Three devices link, clear, delete and sync at random, then agree.
         @Test(arguments: 1...12 as ClosedRange<UInt64>) func devicesLinkingAtRandomConverge(seed: UInt64) throws {
             try Scenarios.play(variant: "seed \(seed)", iterations: 5) {

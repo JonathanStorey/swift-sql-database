@@ -1,0 +1,393 @@
+#if canImport(SQLite3)
+import SQLite3
+#else
+import CSQLite
+#endif
+import Foundation
+@testable import Database
+import Synchronization
+import Testing
+import Versioning
+
+/// Predicates that read through `@Reference` and `@References`, each against the same test written with the context's own fetch of
+/// the relationship, over ids of every kind, both sides, drafts, and what a server sends.
+@Suite struct RelatedPredicateTests {
+    struct Address: Codable, Equatable, Sendable {
+        var city: String
+        var zip: Int?
+    }
+
+    /// Ids of every kind a row keeps: a number, a `UUID`, text that looks like a number, an object, and one above `Int64.max`.
+    struct Author: Codable, Equatable, Identifiable, Sendable {
+        var id: Int
+        var name: String
+        var age: Int
+        var nick: String?
+        var isActive: Bool = true
+        var address: Address?
+        @Reference var publisher: Publisher?
+        @References(from: \Book.author) var books: [Book] = []
+    }
+
+    struct Book: Codable, Equatable, Identifiable, Sendable {
+        var id: UUID = UUID()
+        var title: String
+        var pages: Int
+        var words: [String] = []
+        @Reference var author: Author?
+        @Reference var editor: Author?
+        @References var tags: [Tag] = []
+        @Reference(from: \Shelf.books) var shelf: Shelf? = nil
+    }
+
+    struct Tag: Codable, Equatable, Identifiable, Sendable {
+        var id: String
+        var name: String
+        var rank: Int = 0
+        @References(from: \Book.tags) var books: [Book] = []
+    }
+
+    struct Publisher: Codable, Equatable, Identifiable, Sendable {
+        struct Key: Codable, Hashable, Sendable {
+            var country: String
+            var number: Int
+        }
+        var id: Key
+        var name: String
+        @Reference var owner: Author?
+    }
+
+    struct Shelf: Codable, Equatable, Identifiable, Sendable {
+        var id: UInt64
+        var name: String
+        @References var books: [Book] = []
+    }
+
+    struct Person: Codable, Equatable, Identifiable, Sendable {
+        var id: Double
+        var name: String
+        @Reference var passport: Passport?
+        @References var follows: [Person] = []
+        @References(from: \Person.follows) var followers: [Person] = []
+    }
+
+    struct Passport: Codable, Equatable, Identifiable, Sendable {
+        var id: String
+        var country: String
+        @Reference(from: \Person.passport) var owner: Person? = nil
+    }
+
+    static let names: [String] = ["Ann", "Bo", "café", "cafe\u{301}", "Zoë", ""]
+
+    /// A library whose relationships are drawn at random, saved, with some then changed in drafts when `isDrafted`.
+    static func library(isDrafted: Bool, seed: UInt64 = 7) throws -> Database {
+        let database: Database = try Database()
+        let context: Database.Context = database.mainContext
+        var seed: UInt64 = seed
+        func next(_ bound: Int) -> Int {
+            seed = seed &* 6_364_136_223_846_793_005 &+ 1
+            return Int(seed >> 33) % bound
+        }
+        let publishers: [Publisher] = (0..<4).map { Publisher(id: Publisher.Key(country: ["CA", "US"][$0 % 2], number: $0), name: names[$0]) }
+        let authors: [Author] = (0..<12).map { Author(id: $0, name: names[$0 % 6], age: 20 + $0 * 5, nick: $0 % 3 == 0 ? nil : names[$0 % 5], isActive: $0 % 2 == 0, address: $0 % 4 == 0 ? nil : Address(city: names[$0 % 3], zip: $0 % 4 == 1 ? nil : $0)) }
+        let tags: [Tag] = (0..<8).map { Tag(id: $0 < 4 ? "\($0)" : "tag \($0)", name: names[$0 % 6], rank: $0) }
+        let shelves: [Shelf] = (0..<4).map { Shelf(id: UInt64.max - UInt64($0), name: names[$0]) }
+        let books: [Book] = (0..<40).map { Book(title: names[$0 % 6], pages: $0, words: $0 % 2 == 0 ? [names[$0 % 6]] : []) }
+        func relate() throws {
+            for author: Author in authors where next(3) > 0 { try context.insert(publishers[next(4)], into: author.publisher) }
+            for publisher: Publisher in publishers where next(2) > 0 { try context.insert(authors[next(12)], into: publisher.owner) }
+            for book: Book in books {
+                if next(4) > 0 { try context.insert(authors[next(12)], into: book.author) }
+                if next(4) == 0 { try context.insert(authors[next(12)], into: book.editor) }
+                if next(3) > 0 { try context.insert(shelves[next(4)], into: book.shelf) }
+                for _: Int in 0..<next(4) { try context.insert(tags[next(8)], into: book.tags) }
+            }
+        }
+        publishers.forEach { context.insert($0) }
+        authors.forEach { context.insert($0) }
+        tags.forEach { context.insert($0) }
+        shelves.forEach { context.insert($0) }
+        books.forEach { context.insert($0) }
+        try relate()
+        try context.save()
+        guard isDrafted else { return database }
+        // Moved, removed, edited, deleted and new, none saved.
+        for book: Book in books where next(3) == 0 { try context.insert(authors[next(12)], into: book.author) }
+        for book: Book in books where next(3) == 0 { try context.remove(tags[next(8)], from: book.tags) }
+        context.insert(Author(id: 3, name: "Ann", age: 99))
+        context.insert(Tag(id: "2", name: "Ann", rank: 50))
+        context.delete(Author.self, id: 5)
+        context.delete(Tag.self, id: "tag 6")
+        context.delete(Book.self, id: books[1].id)
+        let new: Book = Book(title: "New", pages: 100, author: authors[4], tags: [tags[1], Tag(id: "new", name: "New")])
+        context.insert(new)
+        return database
+    }
+
+    /// Checks that `predicate` selects the values of `T` that `test` accepts, and counts as many.
+    static func check<T: Codable & Identifiable & Sendable>(_ predicate: Predicate<T>, in context: Database.Context, _ location: SourceLocation = #_sourceLocation, where test: (T) throws -> Bool) throws where T.ID: Codable {
+        let expected: Set<T.ID> = Set(try context.fetch(T.self).filter(test).map(\.id))
+        let found: [T.ID] = try context.fetch(T.self, where: predicate).map(\.id)
+        #expect(Set(found) == expected, "\(found.count) for \(expected.count)", sourceLocation: location)
+        #expect(found.count == expected.count, sourceLocation: location)
+        #expect(try context.fetchCount(T.self, where: predicate) == expected.count, sourceLocation: location)
+    }
+
+    @Test(arguments: [false, true]) func toOne(isDrafted: Bool) throws {
+        let database: Database = try Self.library(isDrafted: isDrafted)
+        let context: Database.Context = database.mainContext
+        func author(_ book: Book) throws -> Author? { try context.fetch(book.author) }
+        // The second time through its indexes, once saved.
+        for pass: Int in 0..<2 {
+            for id: Int in 0..<12 {
+                // Stale, so only its id can match.
+                let ann: Author = Author(id: id, name: "Stale", age: 0)
+                try Self.check(#Predicate<Book> { $0.author == ann }, in: context) { try author($0)?.id == id }
+                try Self.check(#Predicate<Book> { $0.author != ann }, in: context) { try author($0)?.id != id }
+                try Self.check(#Predicate<Book> { ann == $0.author }, in: context) { try author($0)?.id == id }
+                try Self.check(#Predicate<Book> { $0.author?.id == id }, in: context) { try author($0)?.id == id }
+                try Self.check(#Predicate<Book> { !($0.author?.id == id) && $0.pages > 5 }, in: context) { try author($0)?.id != id && $0.pages > 5 }
+            }
+            for name: String in Self.names {
+                try Self.check(#Predicate<Book> { $0.author?.name == name }, in: context) { try author($0)?.name == name }
+                try Self.check(#Predicate<Book> { $0.author?.name != name }, in: context) { try author($0)?.name != name }
+                try Self.check(#Predicate<Book> { $0.author?.nick == name }, in: context) { try author($0)?.nick == name }
+                try Self.check(#Predicate<Book> { $0.author?.address?.city == name }, in: context) { try author($0)?.address?.city == name }
+                try Self.check(#Predicate<Book> { $0.author?.publisher?.name == name }, in: context) { try author($0).flatMap { try context.fetch($0.publisher) }?.name == name }
+                try Self.check(#Predicate<Book> { ($0.author?.name ?? "Ann") == name }, in: context) { try author($0)?.name ?? "Ann" == name }
+            }
+            let none: Author? = nil
+            try Self.check(#Predicate<Book> { $0.author == nil }, in: context) { try author($0) == nil }
+            try Self.check(#Predicate<Book> { $0.author != nil }, in: context) { try author($0) != nil }
+            try Self.check(#Predicate<Book> { $0.author == none }, in: context) { try author($0) == nil }
+            try Self.check(#Predicate<Book> { $0.author?.nick == nil }, in: context) { try author($0)?.nick == nil }
+            try Self.check(#Predicate<Book> { $0.author?.nick != nil }, in: context) { try author($0)?.nick != nil }
+            try Self.check(#Predicate<Book> { $0.author?.address?.zip == nil }, in: context) { try author($0)?.address?.zip == nil }
+            try Self.check(#Predicate<Book> { $0.author?.publisher == nil }, in: context) { try author($0).flatMap { try context.fetch($0.publisher) } == nil }
+            try Self.check(#Predicate<Book> { ($0.author?.name ?? "?") == $0.title }, in: context) { try author($0)?.name == $0.title }
+            try Self.check(#Predicate<Book> { $0.author?.name == $0.editor?.name }, in: context) { try author($0)?.name == context.fetch($0.editor)?.name }
+            try Self.check(#Predicate<Book> { ($0.author?.age ?? 0) > 40 }, in: context) { try author($0)?.age ?? 0 > 40 }
+            try Self.check(#Predicate<Book> { ($0.author?.age ?? 50) > 40 }, in: context) { try author($0)?.age ?? 50 > 40 }
+            try Self.check(#Predicate<Book> { $0.author?.isActive == true }, in: context) { try author($0)?.isActive == true }
+            try Self.check(#Predicate<Book> { $0.author?.isActive ?? false }, in: context) { try author($0)?.isActive ?? false }
+            try Self.check(#Predicate<Book> { $0.author?.isActive ?? true }, in: context) { try author($0)?.isActive ?? true }
+            try Self.check(#Predicate<Book> { if let author = $0.author { author.age > 40 && author.isActive } else { false } }, in: context) { try author($0).map { $0.age > 40 && $0.isActive } ?? false }
+            try Self.check(#Predicate<Book> { book in if let author = book.author { author.age > book.pages } else { true } }, in: context) { book in try author(book).map { $0.age > book.pages } ?? true }
+            try Self.check(#Predicate<Book> { $0.author?.name.contains("n") == true }, in: context) { try author($0)?.name.contains("n") == true }
+            try Self.check(#Predicate<Book> { $0.author?.name.count == 4 }, in: context) { try author($0)?.name.count == 4 }
+            try Self.check(#Predicate<Book> { $0.author?.name == "Ann" || $0.pages < 3 }, in: context) { try author($0)?.name == "Ann" || $0.pages < 3 }
+            try Self.check(#Predicate<Author> { $0.publisher?.owner?.name == "Bo" }, in: context) { try context.fetch($0.publisher).flatMap { try context.fetch($0.owner) }?.name == "Bo" }
+            if pass == 0 { try context.save() }
+        }
+    }
+
+    @Test(arguments: [false, true]) func toMany(isDrafted: Bool) throws {
+        let database: Database = try Self.library(isDrafted: isDrafted)
+        let context: Database.Context = database.mainContext
+        func tags(_ book: Book) throws -> [Tag] { try context.fetch(book.tags) }
+        for pass: Int in 0..<2 {
+            for id: String in (0..<8).map({ $0 < 4 ? "\($0)" : "tag \($0)" }) + ["new"] {
+                let tag: Tag = Tag(id: id, name: "Stale")
+                try Self.check(#Predicate<Book> { $0.tags.contains(tag) }, in: context) { try tags($0).contains { $0.id == id } }
+                try Self.check(#Predicate<Book> { !$0.tags.contains(tag) }, in: context) { try !tags($0).contains { $0.id == id } }
+                try Self.check(#Predicate<Book> { $0.tags.contains { $0 == tag } }, in: context) { try tags($0).contains { $0.id == id } }
+                try Self.check(#Predicate<Book> { $0.tags.contains { $0 != tag } }, in: context) { try tags($0).contains { $0.id != id } }
+                try Self.check(#Predicate<Book> { $0.tags.contains { $0.id == id } }, in: context) { try tags($0).contains { $0.id == id } }
+                try Self.check(#Predicate<Book> { $0.tags.contains { $0 == tag || $0.name == "Bo" } }, in: context) { try tags($0).contains { $0.id == id || $0.name == "Bo" } }
+            }
+            for name: String in Self.names {
+                try Self.check(#Predicate<Book> { $0.tags.contains { $0.name == name } }, in: context) { try tags($0).contains { $0.name == name } }
+                try Self.check(#Predicate<Book> { $0.tags.allSatisfy { $0.name == name } }, in: context) { try tags($0).allSatisfy { $0.name == name } }
+                try Self.check(#Predicate<Shelf> { $0.books.contains { $0.author?.name == name } }, in: context) { try context.fetch($0.books).contains { try context.fetch($0.author)?.name == name } }
+                try Self.check(#Predicate<Tag> { $0.books.contains { $0.tags.contains { $0.name == name } } }, in: context) { try context.fetch($0.books).contains { try tags($0).contains { $0.name == name } } }
+            }
+            try Self.check(#Predicate<Book> { $0.tags.isEmpty }, in: context) { try tags($0).isEmpty }
+            try Self.check(#Predicate<Book> { !$0.tags.isEmpty }, in: context) { try !tags($0).isEmpty }
+            try Self.check(#Predicate<Book> { $0.tags.count == 2 }, in: context) { try tags($0).count == 2 }
+            try Self.check(#Predicate<Author> { $0.books.count > 2 }, in: context) { try context.fetch($0.books).count > 2 }
+            try Self.check(#Predicate<Author> { $0.books.isEmpty }, in: context) { try context.fetch($0.books).isEmpty }
+            try Self.check(#Predicate<Book> { $0.tags.contains { $0.rank > 2 && $0.rank < 5 } }, in: context) { try tags($0).contains { $0.rank > 2 && $0.rank < 5 } }
+            // Tests that also read the value the relationship is of.
+            try Self.check(#Predicate<Book> { book in book.tags.contains { $0.name == book.title } }, in: context) { book in try tags(book).contains { $0.name == book.title } }
+            try Self.check(#Predicate<Book> { book in book.tags.allSatisfy { $0.rank < book.pages } }, in: context) { book in try tags(book).allSatisfy { $0.rank < book.pages } }
+            try Self.check(#Predicate<Book> { book in book.words.contains { word in book.tags.contains { $0.name == word } } }, in: context) { book in try book.words.contains { word in try tags(book).contains { $0.name == word } } }
+            try Self.check(#Predicate<Author> { author in author.books.contains { book in book.tags.contains { $0.rank * 5 > author.age && $0.rank < book.pages } } }, in: context) { author in
+                try context.fetch(author.books).contains { book in try tags(book).contains { $0.rank * 5 > author.age && $0.rank < book.pages } }
+            }
+            // From the side with `from:`, which the relationship ends at.
+            try Self.check(#Predicate<Book> { $0.shelf?.name == "Bo" }, in: context) { try context.fetch($0.shelf)?.name == "Bo" }
+            let shelf: Shelf = Shelf(id: .max - 1, name: "")
+            try Self.check(#Predicate<Book> { $0.shelf == shelf }, in: context) { try context.fetch($0.shelf)?.id == shelf.id }
+            try Self.check(#Predicate<Book> { $0.shelf == nil }, in: context) { try context.fetch($0.shelf) == nil }
+            if pass == 0 { try context.save() }
+        }
+    }
+
+    @Test func sortedAndLimited() throws {
+        for isDrafted: Bool in [false, true] {
+            let database: Database = try Self.library(isDrafted: isDrafted)
+            let context: Database.Context = database.mainContext
+            for name: String in ["Ann", "Bo"] {
+                let all: [Book] = try context.fetch(Book.self, sortedBy: [SortDescriptor(\.pages, order: .reverse)])
+                let expected: [Book] = try all.filter { try context.fetch($0.tags).contains { $0.name == name } }
+                for _: Int in 0..<3 {
+                    #expect(try context.fetch(Book.self, where: #Predicate { $0.tags.contains { $0.name == name } }, sortedBy: [SortDescriptor(\.pages, order: .reverse)], limit: 5).map(\.id) == expected.prefix(5).map(\.id))
+                    let extra: Book = Book(title: "Extra", pages: -1)
+                    context.insert(extra)
+                    try context.save()
+                    context.delete(Book.self, id: extra.id)
+                    try context.save()
+                }
+            }
+        }
+    }
+
+    /// Whichever way a page is read, by listing what the test selects or by walking the sort, it is the same page.
+    @Test(arguments: [false, true]) func eitherDirection(isDrafted: Bool) throws {
+        let database: Database = try Database()
+        let context: Database.Context = Database.Context(database)
+        let (common, rare): (Tag, Tag) = (Tag(id: "common", name: "Common"), Tag(id: "rare", name: "Rare"))
+        let books: [Book] = (0..<400).map { (index: Int) -> Book in Book(title: "\(index)", pages: index &* 37 % 400, tags: (index % 4 == 0 ? [common] : []) + (index % 80 == 0 ? [rare] : [])) }
+        for book: Book in books { context.insert(book) }
+        try context.save()
+        let sort: [SortDescriptor<Book>] = [SortDescriptor(\.pages, order: .reverse)]
+        func isWalking() -> Bool {
+            context.drafts.connection.withLock { (drafts: inout Database.Connection) -> Bool in drafts.statements.keys.contains { $0.contains("LIMIT") && $0.contains("EXISTS (SELECT 1 FROM \"Database.Relationship shown\" AS l0") } }
+        }
+        // Twice asks for the index of the sort, and the save makes it.
+        for _: Int in 0..<2 { #expect(try context.fetch(Book.self, where: #Predicate { $0.tags.contains(common) }, sortedBy: sort, limit: 3).count == 3) }
+        #expect(!isWalking())
+        try context.insert(rare, into: books[1].tags)
+        try context.save()
+        if isDrafted {
+            try context.insert(common, into: books[399].tags)
+            try context.remove(common, from: books[4].tags)
+            context.insert(Book(title: "New", pages: 1_000, tags: [common, rare]))
+        }
+        let all: [Book] = try context.fetch(Book.self, sortedBy: sort)
+        for tag: Tag in [rare, common] {
+            let expected: [UUID] = try all.filter { try context.fetch($0.tags).contains { $0.id == tag.id } }.map(\.id)
+            let others: [UUID] = try all.filter { try !context.fetch($0.tags).contains { $0.id == tag.id } }.map(\.id)
+            let name: String = tag.name
+            for limit: Int in [0, 1, 3, 20, 99, 400, 1_000] {
+                #expect(try context.fetch(Book.self, where: #Predicate { $0.tags.contains(tag) }, sortedBy: sort, limit: limit).map(\.id) == Array(expected.prefix(limit)))
+                #expect(try context.fetch(Book.self, where: #Predicate { $0.tags.contains { $0.name == name } }, sortedBy: sort, limit: limit).map(\.id) == Array(expected.prefix(limit)))
+                #expect(try context.fetch(Book.self, where: #Predicate { !$0.tags.contains(tag) }, sortedBy: sort, limit: limit).map(\.id) == Array(others.prefix(limit)))
+                if tag == rare, limit == 3, !isDrafted { #expect(try context.fetch(Book.self, where: #Predicate { $0.tags.contains(tag) }, limit: limit).count == 3) }
+            }
+        }
+        #expect(isWalking())
+    }
+
+    /// The second fetch through a relationship asks for an index on what it tests of the other type, and the next save makes it.
+    @Test func otherTypeIsIndexed() throws {
+        let database: Database = try Self.library(isDrafted: false)
+        let context: Database.Context = database.mainContext
+        func indexes() throws -> [String] {
+            try database.connection.withLock { (connection: inout Database.Connection) throws -> [String] in
+                let statement: OpaquePointer = try connection.statement("SELECT name FROM main.sqlite_schema WHERE type = 'index' AND name LIKE '%(%' ORDER BY name")
+                defer { sqlite3_reset(statement) }
+                var names: [String] = []
+                while sqlite3_step(statement) == SQLITE_ROW { names.append(String(cString: sqlite3_column_text(statement, 0))) }
+                return names
+            }
+        }
+        let author: String = "RelatedPredicateTests.Author"
+        for count: Int in 1...2 {
+            _ = try context.fetch(Book.self, where: #Predicate { $0.author?.name == "Ann" })
+            _ = try context.fetchCount(Shelf.self, where: #Predicate { $0.books.contains { ($0.author?.age ?? 0) > 40 && $0.title == "Ann" } })
+            context.insert(Tag(id: "\(count)", name: "Saved"))
+            try context.save()
+            #expect(try indexes() == (count == 1 ? [] : [
+                "\(author)((coalesce(ours, theirs) ->> '$.age'))",
+                "\(author)((coalesce(ours, theirs) ->> '$.name') COLLATE SWIFT)",
+                "RelatedPredicateTests.Book((coalesce(ours, theirs) ->> '$.title') COLLATE SWIFT)"
+            ]))
+        }
+        #expect(try context.fetch(Book.self, where: #Predicate { $0.author?.name == "Ann" }).count > 0)
+    }
+
+    /// A change to the other type that waits in the container to merge, as one downloaded by a launch that had not used it does, is
+    /// read merged.
+    @Test func aWaitingMergeIsReadMerged() throws {
+        let database: Database = try Database()
+        let server: Database.Context = Database.Context(database)
+        var author: Author = Author(id: 1, name: "Theirs", age: 40)
+        func download(tag: String) throws {
+            try server.insert(json: String(decoding: JSONEncoder().encode(author), as: UTF8.self), id: .number("1"), tag: Data(tag.utf8), type: Database.tableName(for: Author.self))
+            try server.save()
+        }
+        try download(tag: "1")
+        let app: Database.Context = Database.Context(database)
+        let book: Book = Book(title: "One", pages: 1)
+        app.insert(book)
+        try app.insert(author, into: book.author)
+        app.insert(Author(id: 1, name: "Ours", age: 40))
+        try app.save()
+        SyncTests().forget(in: database)
+        author.age = 50
+        try download(tag: "2")
+
+        let context: Database.Context = Database.Context(database)
+        #expect(try context.fetch(Book.self, where: #Predicate { if let author = $0.author { author.name == "Ours" && author.age == 50 } else { false } }) == [book])
+        #expect(try context.fetchCount(Book.self, where: #Predicate { $0.author?.age == 40 }) == 0)
+        #expect(try context.fetchCount(Book.self, where: #Predicate { $0.author?.age == 50 }) == 1)
+    }
+
+    /// One to one, and a type that refers to itself, whose two sides differ only by property.
+    @Test func ownTypeAndPairs() throws {
+        let database: Database = try Database()
+        let context: Database.Context = database.mainContext
+        let people: [Person] = (0..<6).map { Person(id: Double($0) + ($0 % 2 == 0 ? 0 : 0.5), name: Self.names[$0]) }
+        for (index, person): (Int, Person) in people.enumerated() {
+            context.insert(person)
+            try context.insert(people[(index + 1) % 6], into: person.follows)
+            if index % 2 == 0 { try context.insert(people[(index + 3) % 6], into: person.follows) }
+            if index < 4 { try context.insert(Passport(id: "\(index)", country: index % 2 == 0 ? "CA" : "US"), into: person.passport) }
+        }
+        for _: Int in 0..<2 {
+            for person: Person in people {
+                try Self.check(#Predicate<Person> { $0.follows.contains(person) }, in: context) { try context.fetch($0.follows).contains { $0.id == person.id } }
+                try Self.check(#Predicate<Person> { $0.followers.contains(person) }, in: context) { try context.fetch($0.followers).contains { $0.id == person.id } }
+                try Self.check(#Predicate<Person> { $0.followers.count == 2 }, in: context) { try context.fetch($0.followers).count == 2 }
+                try Self.check(#Predicate<Passport> { $0.owner == person }, in: context) { try context.fetch($0.owner)?.id == person.id }
+            }
+            try Self.check(#Predicate<Person> { $0.passport?.country == "CA" }, in: context) { try context.fetch($0.passport)?.country == "CA" }
+            // Taken from one person by another.
+            try context.insert(Passport(id: "0", country: "CA"), into: people[5].passport)
+            try Self.check(#Predicate<Person> { $0.passport?.country == "CA" }, in: context) { try context.fetch($0.passport)?.country == "CA" }
+            try context.save()
+        }
+    }
+
+    /// Before any relationship, or any value of the other type, is saved.
+    @Test func nothingThere() throws {
+        let database: Database = try Database()
+        let context: Database.Context = database.mainContext
+        let tag: Tag = Tag(id: "a", name: "A")
+        #expect(try context.fetch(Book.self, where: #Predicate { $0.tags.isEmpty }).isEmpty)
+        let book: Book = Book(title: "One", pages: 1)
+        context.insert(book)
+        for _: Int in 0..<2 {
+            #expect(try context.fetch(Book.self, where: #Predicate { $0.tags.isEmpty && $0.author == nil }) == [book])
+            #expect(try context.fetch(Book.self, where: #Predicate { $0.tags.contains(tag) || $0.author?.name == "A" }).isEmpty)
+            try context.save()
+        }
+        try context.insert(tag, into: book.tags)
+        #expect(try context.fetch(Book.self, where: #Predicate { $0.tags.contains(tag) }) == [book])
+    }
+
+    @Test func refused() throws {
+        let database: Database = try Database()
+        let context: Database.Context = database.mainContext
+        func refuses<T: Codable & Identifiable & Sendable>(_ predicate: Predicate<T>, _ location: SourceLocation = #_sourceLocation) where T.ID: Codable {
+            #expect(throws: DatabaseError.self, sourceLocation: location) { try context.fetch(T.self, where: predicate) }
+        }
+        refuses(#Predicate<Book> { $0.author == $0.editor })
+        refuses(#Predicate<Book> { $0.author!.name == "Ann" })
+        refuses(#Predicate<Book> { $0.tags[0].name == "Ann" })
+        refuses(#Predicate<Book> { $0.tags.first?.name == "Ann" })
+        let tags: [Tag] = []
+        refuses(#Predicate<Book> { $0.tags == tags })
+    }
+}
