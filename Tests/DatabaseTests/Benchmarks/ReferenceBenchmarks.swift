@@ -253,6 +253,8 @@ extension Benchmarks {
             let newest: [SortDescriptor<Note>] = [SortDescriptor(\.date, order: .reverse)]
             let (common, rare, writer): (Label, Label, Writer) = (labels[0], labels[1], writers[writers.count / 2])
             let (name, label): (String, String) = (writer.name, rare.name)
+            let ids: [UUID] = try context.fetch(Note.self, limit: 50).map(\.id)
+            let id: UUID = ids[25]
             var found: Int = 0
             func measure(_ title: String, _ predicate: Predicate<Note>, expecting expected: Int, limit: Int? = nil, times: Int = 3) throws {
                 let first: Int = try context.fetch(Note.self, where: predicate, sortedBy: limit == nil ? [] : newest, limit: limit).count
@@ -264,6 +266,8 @@ extension Benchmarks {
             Benchmark.check("\(count) notes: translate writer?.name == name", nanoseconds: translate)
             for isIndexed: Bool in [false, true] {
                 let suffix: String = isIndexed ? ", indexed" : ""
+                try measure("id == id" + suffix, #Predicate { $0.id == id }, expecting: 1, times: 50)
+                try measure("50 ids.contains(id)" + suffix, #Predicate { ids.contains($0.id) }, expecting: 50, times: 10)
                 try measure("writer == writer" + suffix, #Predicate { $0.writer == writer }, expecting: 5, times: 50)
                 try measure("writer?.name == name" + suffix, #Predicate { $0.writer?.name == name }, expecting: 5)
                 try measure("(writer?.age ?? 0) > 78" + suffix, #Predicate { ($0.writer?.age ?? 0) > 78 }, expecting: count / 5 / 80 * 5 , times: 1)

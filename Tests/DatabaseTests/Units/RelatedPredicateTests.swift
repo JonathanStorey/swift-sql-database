@@ -133,6 +133,122 @@ import Versioning
         #expect(try context.fetchCount(T.self, where: predicate) == expected.count, sourceLocation: location)
     }
 
+    /// Counts compared every way with none, one and more, which are listed together, each value's own, or not at all.
+    @Test(arguments: [false, true]) func counts(isDrafted: Bool) throws {
+        let database: Database = try Self.library(isDrafted: isDrafted)
+        let context: Database.Context = database.mainContext
+        for number: Int in [-1, 0, 1, 2, 5] {
+            func tags(_ book: Book) throws -> Int { try context.fetch(book.tags).count }
+            try Self.check(#Predicate<Book> { $0.tags.count == number }, in: context) { try tags($0) == number }
+            try Self.check(#Predicate<Book> { $0.tags.count != number }, in: context) { try tags($0) != number }
+            try Self.check(#Predicate<Book> { $0.tags.count < number }, in: context) { try tags($0) < number }
+            try Self.check(#Predicate<Book> { $0.tags.count <= number }, in: context) { try tags($0) <= number }
+            try Self.check(#Predicate<Book> { $0.tags.count > number }, in: context) { try tags($0) > number }
+            try Self.check(#Predicate<Book> { $0.tags.count >= number }, in: context) { try tags($0) >= number }
+            try Self.check(#Predicate<Book> { number < $0.tags.count }, in: context) { try number < tags($0) }
+            try Self.check(#Predicate<Book> { number == $0.tags.count }, in: context) { try number == tags($0) }
+            try Self.check(#Predicate<Book> { !($0.tags.count > number) || $0.pages < 9 }, in: context) { try !(tags($0) > number) || $0.pages < 9 }
+            try Self.check(#Predicate<Book> { $0.title == "Ann" && $0.tags.count > number }, in: context) { try $0.title == "Ann" && tags($0) > number }
+            // The books of an author, only the newest of whom counts, and those of a shelf, seen from the other side.
+            try Self.check(#Predicate<Author> { $0.books.count > number }, in: context) { try context.fetch($0.books).count > number }
+            try Self.check(#Predicate<Shelf> { $0.books.count <= number }, in: context) { try context.fetch($0.books).count <= number }
+            try Self.check(#Predicate<Tag> { $0.books.count >= number }, in: context) { try context.fetch($0.books).count >= number }
+            try Self.check(#Predicate<Shelf> { $0.books.contains { $0.tags.count > number } }, in: context) { try context.fetch($0.books).contains { try tags($0) > number } }
+            try Self.check(#Predicate<Book> { ($0.author?.books.count ?? 0) > number }, in: context) { try (context.fetch($0.author).map { try context.fetch($0.books).count } ?? 0) > number }
+            let sorted: [UUID] = try context.fetch(Book.self, sortedBy: [SortDescriptor(\.pages)]).filter { try tags($0) > number }.prefix(4).map(\.id)
+            for _: Int in 0..<2 {
+                #expect(try context.fetch(Book.self, where: #Predicate { $0.tags.count > number }, sortedBy: [SortDescriptor(\.pages)], limit: 4).map(\.id) == sorted)
+                if !isDrafted { context.insert(Author(id: 0, name: "Ann", age: 20)); try context.save() }
+            }
+        }
+    }
+
+    /// A value's own id, of every kind, which finds its row, beside tests of what it refers to.
+    @Test(arguments: [false, true]) func ids(isDrafted: Bool) throws {
+        let database: Database = try Self.library(isDrafted: isDrafted)
+        let context: Database.Context = database.mainContext
+        func check<T: Codable & Identifiable & Sendable>(_ type: T.Type, _ one: (T.ID) -> Predicate<T>, _ others: (T.ID) -> Predicate<T>, _ some: ([T.ID]) -> Predicate<T>, none: T.ID) throws where T.ID: Codable {
+            let ids: [T.ID] = try context.fetch(type).map(\.id)
+            for id: T.ID in ids.prefix(5) + [none] {
+                try Self.check(one(id), in: context) { $0.id == id }
+                try Self.check(others(id), in: context) { $0.id != id }
+            }
+            for list: [T.ID] in [[], [none], Array(ids.prefix(3)) + [none], ids] { try Self.check(some(list), in: context) { list.contains($0.id) } }
+        }
+        try check(Author.self, { id in #Predicate { $0.id == id } }, { id in #Predicate { $0.id != id } }, { ids in #Predicate { ids.contains($0.id) } }, none: 99)
+        try check(Book.self, { id in #Predicate { id == $0.id } }, { id in #Predicate { !($0.id == id) } }, { ids in #Predicate { ids.contains($0.id) } }, none: UUID())
+        try check(Tag.self, { id in #Predicate { $0.id == id } }, { id in #Predicate { $0.id != id } }, { ids in #Predicate { ids.contains($0.id) } }, none: "é")
+        try check(Shelf.self, { id in #Predicate { $0.id == id } }, { id in #Predicate { $0.id != id } }, { ids in #Predicate { ids.contains($0.id) } }, none: 1)
+        for index: Int in 0..<3 { context.insert(Person(id: Double(index) / 2, name: "\(index)")) }
+        try check(Person.self, { id in #Predicate { $0.id == id } }, { id in #Predicate { $0.id != id } }, { ids in #Predicate { ids.contains($0.id) } }, none: 7)
+        // Equal as Swift compares text, whose rows' keys differ.
+        context.insert(Tag(id: "caf\u{e9}", name: "One"))
+        context.insert(Tag(id: "cafe\u{301}", name: "Two"))
+        let (cafe, cafes): (String, [String]) = ("café", ["café", "0"])
+        #expect(try Set(context.fetch(Tag.self, where: #Predicate { $0.id == cafe }).map(\.name)) == ["One", "Two"])
+        #expect(try context.fetchCount(Tag.self, where: #Predicate { cafes.contains($0.id) }) == 3)
+
+        let books: [Book] = try context.fetch(Book.self)
+        let (tag, some): (Tag, [UUID]) = (Tag(id: "1", name: ""), books.prefix(20).map(\.id))
+        for book: Book in books.prefix(12) {
+            let id: UUID = book.id
+            try Self.check(#Predicate<Book> { $0.id == id && $0.author == nil }, in: context) { try $0.id == id && context.fetch($0.author) == nil }
+            try Self.check(#Predicate<Book> { $0.tags.contains(tag) && $0.id == id }, in: context) { try $0.id == id && context.fetch($0.tags).contains { $0.id == "1" } }
+            try Self.check(#Predicate<Book> { $0.id == id || $0.tags.count == 2 }, in: context) { try $0.id == id || context.fetch($0.tags).count == 2 }
+            try Self.check(#Predicate<Author> { $0.books.contains { $0.id == id } }, in: context) { try context.fetch($0.books).contains { $0.id == id } }
+        }
+        try Self.check(#Predicate<Book> { some.contains($0.id) && !$0.tags.isEmpty }, in: context) { try some.contains($0.id) && !context.fetch($0.tags).isEmpty }
+        try Self.check(#Predicate<Author> { $0.books.contains { some.contains($0.id) } }, in: context) { try context.fetch($0.books).contains { some.contains($0.id) } }
+        try Self.check(#Predicate<Author> { $0.books.allSatisfy { some.contains($0.id) } }, in: context) { try context.fetch($0.books).allSatisfy { some.contains($0.id) } }
+    }
+
+    /// Relationships as a server can leave them before a save settles them: two of a side that refers to one value, where only the
+    /// newest counts though its value has not arrived, and one pair related from both sides.
+    @Test func unsettledRelationships() throws {
+        let database: Database = try Database()
+        let context: Database.Context = database.mainContext
+        let books: [Book] = (0..<4).map { Book(title: "\($0)", pages: $0) }
+        books.forEach { context.insert($0) }
+        context.insert(Author(id: 5, name: "Ann", age: 30))
+        context.insert(Tag(id: "a", name: "A"))
+        // Drafts are tested one by one, so only saved values are listed.
+        try context.save()
+        func relate(_ source: (type: String, id: String), _ property: String, _ target: (type: String, id: String), added: Double) {
+            context.insert(Database.Relationship(source: .init(type: source.type, id: source.id), property: property, target: .init(type: target.type, id: target.id), added: Date(timeIntervalSinceReferenceDate: added)))
+        }
+        let (book, author, tag): (String, String, String) = (Database.tableName(for: Book.self), Database.tableName(for: Author.self), Database.tableName(for: Tag.self))
+        // The missing author's id sorts before and after the other's, and is the older and the newer.
+        for (index, missing, isNewest): (Int, String, Bool) in [(0, "1", true), (1, "9", true), (2, "1", false), (3, "9", false)] {
+            let id: String = books[index].id.uuidString
+            relate((book, id), "author", (author, "5"), added: 2)
+            relate((book, id), "author", (author, missing), added: isNewest ? 3 : 1)
+            relate((book, id), "tags", (tag, "a"), added: 1)
+            if index < 2 { relate((tag, "a"), "books", (book, id), added: 1) }
+        }
+        #expect(try books.map { try context.fetch($0.author)?.id } == [nil, nil, 5, 5])
+        try Self.check(#Predicate<Book> { $0.author == nil }, in: context) { $0.pages < 2 }
+        try Self.check(#Predicate<Book> { $0.author != nil }, in: context) { $0.pages >= 2 }
+        try Self.check(#Predicate<Book> { $0.tags.count == 1 }, in: context) { _ in true }
+        try Self.check(#Predicate<Book> { $0.tags.count > 1 }, in: context) { _ in false }
+    }
+
+    /// Asking for a value by its id reads its row and asks for no index, as the table has one.
+    @Test func anIDNeedsNoIndex() throws {
+        let database: Database = try Self.library(isDrafted: false)
+        let context: Database.Context = database.mainContext
+        let id: UUID = try #require(try context.fetch(Book.self, limit: 1).first).id
+        let ids: [UUID] = [id]
+        for _: Int in 0..<2 {
+            #expect(try context.fetch(Book.self, where: #Predicate { $0.id == id && $0.pages >= 0 }).count == 1)
+            #expect(try context.fetch(Book.self, where: #Predicate { ids.contains($0.id) }).count == 1)
+            #expect(try context.fetch(Author.self, where: #Predicate { $0.books.contains { $0.id == id } }).count <= 1)
+        }
+        // Beside an id each relationship is tested alone, and one in a relationship's own test leaves its list.
+        #expect(try PredicateSQL(#Predicate<Author> { $0.id == 1 && $0.books.count > 2 }, on: Database.Connection.document).choices.isEmpty)
+        #expect(try PredicateSQL(#Predicate<Author> { $0.books.contains { $0.id == id } }, on: Database.Connection.document).choices.count == 1)
+        #expect(!database.indexes.withLock { (requests: inout Database.IndexRequests) -> Bool in requests.asked.keys.contains { $0.contains("'$.id'") } })
+    }
+
     @Test(arguments: [false, true]) func toOne(isDrafted: Bool) throws {
         let database: Database = try Self.library(isDrafted: isDrafted)
         let context: Database.Context = database.mainContext

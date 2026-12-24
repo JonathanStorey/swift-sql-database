@@ -435,7 +435,7 @@ extension Database.Context {
     ///
     /// `predicate` can read through a relationship, as `$0.author?.name == "Ann"` or `$0.tags.contains(fiction)`, where it finds
     /// what ``fetch(_:)`` of the relationship shows. A value compared with one there is compared by its id alone. What it tests of the
-    /// other type is indexed too, as below.
+    /// other type is indexed too, as below. A value's own id, as in `$0.id == id` or `ids.contains($0.id)`, finds its row directly.
     ///
     /// The second fetch of a shape in a launch, the same stored values tested for equality, the same sort, and with
     /// no sort the same ordered value, asks for an index on them: the values tested, then the sort. The next save

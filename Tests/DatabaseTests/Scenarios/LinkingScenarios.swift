@@ -632,6 +632,15 @@ extension Scenarios {
                         #expect(try app.fetch(LinkedFilm.self, where: #Predicate { $0.genres.contains(genre) }, sortedBy: [SortDescriptor(\.id)], limit: 1).map(\.id)
                             == app.fetch(LinkedFilm.self, sortedBy: [SortDescriptor(\.id)]).filter { try app.fetch($0.genres).contains { $0.id == genre.id } }.prefix(1).map(\.id))
                     }
+                    // Listed at once, where those of one film above are tested alone.
+                    let films: [LinkedFilm] = try app.fetch(LinkedFilm.self)
+                    func ids(_ predicate: Predicate<LinkedFilm>) throws -> Set<String> { Set(try app.fetch(LinkedFilm.self, where: predicate).map(\.id)) }
+                    #expect(try ids(#Predicate { $0.genres.contains(genre) }) == Set(films.filter { try app.fetch($0.genres).contains { $0.id == genre.id } }.map(\.id)))
+                    #expect(try ids(#Predicate { $0.genres.isEmpty }) == Set(films.filter { try app.fetch($0.genres).isEmpty }.map(\.id)))
+                    #expect(try ids(#Predicate { $0.genres.count >= 2 }) == Set(films.filter { try app.fetch($0.genres).count >= 2 }.map(\.id)))
+                    #expect(try ids(#Predicate { $0.shelf == shelf }) == Set(films.filter { try app.fetch($0.shelf)?.id == shelf.id }.map(\.id)))
+                    #expect(try ids(#Predicate { $0.shelf == nil }) == Set(films.filter { try app.fetch($0.shelf) == nil }.map(\.id)))
+                    #expect(try Set(app.fetch(LinkedShelf.self, where: #Predicate { $0.films.count < 2 }).map(\.id)) == Set(app.fetch(LinkedShelf.self).filter { try app.fetch($0.films).count < 2 }.map(\.id)))
                     #expect(try Set(app.fetch(LinkedPassport.self, where: #Predicate { $0.owner == person }).map(\.id)) == Set(app.fetch(LinkedPassport.self).filter { try app.fetch($0.owner)?.id == person.id }.map(\.id)))
                     #expect(try Set(app.fetch(LinkedPerson.self, where: #Predicate { $0.passport == nil }).map(\.id)) == Set(app.fetch(LinkedPerson.self).filter { try app.fetch($0.passport) == nil }.map(\.id)))
                 }

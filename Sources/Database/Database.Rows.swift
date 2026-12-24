@@ -13,10 +13,16 @@ extension Database {
     ///
     /// This is the one place table names come from.
     static func tableName<T>(for type: T.Type) -> String {
-        let name: String = String(reflecting: type)
-        guard let dot: String.Index = name.firstIndex(of: ".") else { return name }
-        return String(name[name.index(after: dot)...])
+        let key: ObjectIdentifier = ObjectIdentifier(type)
+        if let name: String = tableNames.withLock({ (names: inout [ObjectIdentifier: String]) -> String? in names[key] }) { return name }
+        let reflected: String = String(reflecting: type)
+        let name: String = reflected.firstIndex(of: ".").map { (dot: String.Index) -> String in String(reflected[reflected.index(after: dot)...]) } ?? reflected
+        tableNames.withLock { (names: inout [ObjectIdentifier: String]) -> Void in names[key] = name }
+        return name
     }
+
+    /// Each name made so far, as Swift takes about a microsecond to write one, and a fetch asks for a few.
+    private static let tableNames: Mutex<[ObjectIdentifier: String]> = Mutex([:])
 
     /// Runs `body` inside one SQLite transaction, in one hold of the lock: BEGIN before it and COMMIT
     /// after it. If `body` throws, or the commit fails, the transaction rolls back and the error is rethrown.
