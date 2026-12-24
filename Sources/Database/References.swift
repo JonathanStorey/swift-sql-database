@@ -50,7 +50,16 @@ public struct References<Target: Codable & Identifiable & SendableMetatype> wher
 
     /// A relationship to `wrappedValue`, made when the value holding it is first inserted.
     public init(wrappedValue: [Target]) {
-        self.init(origin: Self.origin(for: wrappedValue, inverse: nil), property: nil)
+        self.init(origin: Self.origin(for: wrappedValue), property: nil)
+    }
+
+    /// A relationship to `wrappedValue`, which `deleteRule` may delete when the value holding it is deleted.
+    ///
+    ///     @References(deleteRule: .cascade) var books: [Book] = []
+    ///
+    /// Of two sides that name each other, the one without `from:` has the rule.
+    public init(wrappedValue: [Target], deleteRule: DeleteRule) {
+        self.init(origin: Self.origin(for: wrappedValue, deleteRule: deleteRule), property: nil)
     }
 
     /// The other side of `inverse`, the property of `Target` that refers to one of the type this is in.

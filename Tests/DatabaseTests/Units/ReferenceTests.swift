@@ -288,7 +288,7 @@ import Versioning
         let relationships: Database.RelationshipProperties = try Database.relationships(of: Passport.self)
         let person: String = Database.tableName(for: Person.self)
         #expect(relationships.mapValues(\.inverse) == ["holder": "passport", "second": "spare"])
-        #expect(relationships.values.allSatisfy { (reference: (target: String, isToOne: Bool, inverse: String?)) -> Bool in reference.target == person })
+        #expect(relationships.values.allSatisfy { (reference: Database.RelationshipProperties.Value) -> Bool in reference.target == person })
         #expect(try Database.relationships(of: Person.self).mapValues(\.inverse) == ["passport": nil, "spare": nil])
         #expect(try Database.relationships(of: Page.self).mapValues(\.inverse) == ["next": nil, "previous": "next"])
     }

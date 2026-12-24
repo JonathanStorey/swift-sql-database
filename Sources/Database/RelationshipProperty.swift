@@ -18,15 +18,16 @@ protocol RelationshipProperty<Target> {
 }
 
 extension RelationshipProperty {
-    /// The table of the type the property refers to.
-    var target: String { Database.tableName(for: Target.self) }
-    var isToOne: Bool { Self.isToOne }
+    /// What the property declares without an argument.
+    var declaration: Database.Declaration {
+        (target: Database.tableName(for: Target.self), type: Target.self, isToOne: Self.isToOne, inverse: nil, deleteRule: .nullify)
+    }
 
-    /// The origin of a property declared with `targets` and the `from:` that `inverse` finds, if any.
-    static func origin(for targets: [Target], inverse: (() throws -> Database.Inverse)?) -> Origin {
-        // Swift gives a property its default before a decoded one replaces it, which is where a type tells its `from:`.
+    /// The origin of a property declared with `targets`, and with the `from:` that `inverse` finds or a `deleteRule`, if any.
+    static func origin(for targets: [Target], inverse: (() throws -> Database.Inverse)? = nil, deleteRule: DeleteRule = .nullify) -> Origin {
+        // Swift gives a property its default before a decoded one replaces it, which is where a type tells the arguments.
         guard let linking: Linking = Linking.current, let unused: Origin = linking.unused else { return Origin(linking: targets) }
-        linking.declared?.append((target: Database.tableName(for: Target.self), isToOne: isToOne, inverse: inverse))
+        linking.declared?.append((target: Database.tableName(for: Target.self), type: Target.self, isToOne: isToOne, inverse: inverse, deleteRule: deleteRule))
         return unused
     }
 
@@ -54,7 +55,7 @@ extension RelationshipProperty {
     func encoded(at path: [any CodingKey], forKey key: any CodingKey) {
         guard path.isEmpty, let linking: Linking = Linking.current, let value: Origin.Value = linking.value else { return }
         if let pending: Origin.Pending = origin.adopt(value, property: property == nil ? key.stringValue : nil) {
-            let place: Database.Place = (id: value.id, side: (type: value.type, property: key.stringValue, isToOne: isToOne))
+            let place: Database.Place = (id: value.id, side: (type: value.type, property: key.stringValue, isToOne: Self.isToOne))
             linking.pending.append { (context: Database.Context) throws -> Void in try pending(context, place, value.relationships) }
         }
     }

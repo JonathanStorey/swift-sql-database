@@ -1,0 +1,515 @@
+import Foundation
+@testable import Database
+import Testing
+import Versioning
+
+/// What deleting a value does to those it refers to, by each `DeleteRule`, on one device.
+@Suite struct DeleteRuleTests {
+    /// Owns its books, which own their chapters. Its pen is one-sided.
+    struct Author: Codable, Equatable, Identifiable, Sendable {
+        var id: Int
+        @References(deleteRule: .cascade) var books: [Book] = []
+        @Reference(deleteRule: .nullify) var pen: Tag? = nil
+    }
+
+    struct Book: Codable, Equatable, Identifiable, Sendable {
+        var id: String
+        @Reference(from: \Author.books) var author: Author? = nil
+        @References(deleteRule: .cascade) var chapters: [Chapter] = []
+        @References(deleteRule: .deleteOrphans) var tags: [Tag] = []
+        @Reference(deleteRule: .deleteOrphans) var cover: Cover? = nil
+    }
+
+    struct Chapter: Codable, Equatable, Identifiable, Sendable {
+        var id: UUID = UUID()
+        @Reference(from: \Book.chapters) var book: Book? = nil
+        @References(deleteRule: .deleteOrphans) var tags: [Tag] = []
+    }
+
+    /// Refers back to its books, not to its chapters or its authors. What it is `like` is one-sided.
+    struct Tag: Codable, Equatable, Identifiable, Sendable {
+        var id: String
+        @References(from: \Book.tags) var books: [Book] = []
+        @References var like: [Tag] = []
+    }
+
+    /// Its artist goes with the last cover.
+    struct Cover: Codable, Equatable, Identifiable, Sendable {
+        var id: Int
+        @Reference(deleteRule: .deleteOrphans) var artist: Tag? = nil
+    }
+
+    /// A tree, and with a loop made by hand, a ring.
+    struct Folder: Codable, Equatable, Identifiable, Sendable {
+        var id: Int
+        @References(deleteRule: .cascade) var folders: [Folder] = []
+        @Reference(from: \Folder.folders) var parent: Folder? = nil
+    }
+
+    struct Person: Codable, Equatable, Identifiable, Sendable {
+        var id: Int
+        @Reference(deleteRule: .cascade) var passport: Passport? = nil
+    }
+
+    struct Passport: Codable, Equatable, Identifiable, Sendable {
+        var id: Int
+        @Reference(from: \Person.passport) var owner: Person? = nil
+    }
+
+    /// Refers to its notes, which refer back, and is kept in boxes.
+    struct Topic: Codable, Identifiable, Sendable {
+        var id: Int
+        @References var notes: [Note] = []
+    }
+
+    struct Note: Codable, Identifiable, Sendable {
+        var id: Int
+        @References(from: \Topic.notes) var topics: [Topic] = []
+    }
+
+    struct Box: Codable, Identifiable, Sendable {
+        var id: Int
+        @References(deleteRule: .deleteOrphans) var topics: [Topic] = []
+    }
+
+    let database: Database
+    let context: Database.Context
+
+    init() throws {
+        database = try Database()
+        context = Database.Context(database)
+    }
+
+    /// The ids of every value of `type` that is saved.
+    func ids<T: Codable & Identifiable & SendableMetatype>(_ type: T.Type) throws -> Set<T.ID> where T.ID: Codable {
+        Set(try Database.Context(database).fetch(type).map(\.id))
+    }
+
+    func relationships() throws -> Int { try Database.Context(database).fetchCount(Database.Relationship.self) }
+
+    // MARK: Rules
+
+    @Test func nullifyKeepsTheOther() throws {
+        context.insert(Author(id: 1, pen: Tag(id: "quill")))
+        try context.save()
+        context.delete(Author.self, id: 1)
+        try context.save()
+        #expect(try ids(Tag.self) == ["quill"])
+        #expect(try relationships() == 0)
+    }
+
+    /// The books go, their chapters after them, and then the tags nothing else has.
+    @Test func cascadeRunsEachRuleInTurn() throws {
+        let shared: Tag = Tag(id: "shared")
+        let chapter: Chapter = Chapter(tags: [Tag(id: "chapter"), shared])
+        context.insert(Author(id: 1, books: [Book(id: "a", chapters: [chapter, Chapter()], tags: [Tag(id: "a")]), Book(id: "b")]))
+        context.insert(Author(id: 2, books: [Book(id: "c", tags: [shared])]))
+        try context.save()
+        #expect(try ids(Book.self) == ["a", "b", "c"])
+        #expect(try ids(Tag.self) == ["shared", "chapter", "a"])
+        context.delete(Author.self, id: 1)
+        // Until the save, only the author is gone.
+        #expect(try context.fetchCount(Book.self) == 3)
+        try context.save()
+        #expect(try ids(Author.self) == [2])
+        #expect(try ids(Book.self) == ["c"])
+        #expect(try ids(Chapter.self).isEmpty)
+        #expect(try ids(Tag.self) == ["shared"])
+        #expect(try relationships() == 2)
+        context.delete(Author.self, id: 2)
+        try context.save()
+        #expect(try ids(Tag.self).isEmpty)
+        #expect(try relationships() == 0)
+    }
+
+    @Test func cascadeFollowsAPair() throws {
+        context.insert(Person(id: 1, passport: Passport(id: 1)))
+        context.insert(Person(id: 2, passport: Passport(id: 2)))
+        try context.save()
+        // The rule is the person's: a passport takes nobody with it.
+        context.delete(Passport.self, id: 2)
+        try context.save()
+        #expect(try ids(Person.self) == [1, 2])
+        context.delete(Person.self, id: 1)
+        try context.save()
+        #expect(try ids(Passport.self).isEmpty)
+    }
+
+    /// Nothing is deleted by taking a value out of a property that cascades, nor by giving it to another.
+    @Test func cascadeLeavesWhatWasTakenOut() throws {
+        let (ann, bob): (Author, Author) = (Author(id: 1, books: [Book(id: "a"), Book(id: "b"), Book(id: "c")]), Author(id: 2))
+        context.insert(ann)
+        context.insert(bob)
+        try context.save()
+        try context.remove(Book(id: "a"), from: ann.books)
+        try context.save()
+        #expect(try ids(Book.self) == ["a", "b", "c"])
+        // Moved in the save that deletes the author.
+        try context.insert(Book(id: "b"), into: bob.books)
+        context.delete(Author.self, id: 1)
+        try context.save()
+        #expect(try ids(Book.self) == ["a", "b"])
+        #expect(try context.fetch(bob.books).map(\.id) == ["b"])
+    }
+
+    @Test func cascadeEndsInARing() throws {
+        let folders: [Folder] = (0..<50).map { (id: Int) -> Folder in Folder(id: id) }
+        for folder: Folder in folders { context.insert(folder) }
+        for (folder, inner): (Folder, Folder) in zip(folders, folders.dropFirst()) { try context.insert(inner, into: folder.folders) }
+        try context.insert(folders[0], into: folders[49].folders)
+        // One in itself.
+        let own: Folder = Folder(id: 99)
+        context.insert(own)
+        try context.insert(own, into: own.folders)
+        try context.save()
+        context.delete(Folder.self, id: 20)
+        context.delete(Folder.self, id: 99)
+        try context.save()
+        #expect(try ids(Folder.self).isEmpty)
+        #expect(try relationships() == 0)
+    }
+
+    @Test func orphansGoWhenTakenOut() throws {
+        let book: Book = Book(id: "a", tags: [Tag(id: "one"), Tag(id: "two"), Tag(id: "three")], cover: Cover(id: 1, artist: Tag(id: "artist")))
+        let other: Book = Book(id: "b", tags: [Tag(id: "two")])
+        context.insert(book)
+        context.insert(other)
+        try context.save()
+        for id: String in ["one", "two"] { try context.remove(Tag(id: id), from: book.tags) }
+        #expect(try ids(Tag.self).count == 4)
+        try context.save()
+        #expect(try ids(Tag.self) == ["two", "three", "artist"])
+        // Taken out from the tag's side, which has no rule of its own.
+        let three: Tag = try #require(try context.fetch(Tag.self, id: "three"))
+        try context.remove(book, from: three.books)
+        // Another cover takes the first one's place, and its artist goes with that.
+        try context.insert(Cover(id: 2), into: book.cover)
+        try context.save()
+        #expect(try ids(Tag.self) == ["two"])
+        #expect(try ids(Cover.self) == [2])
+        #expect(try ids(Book.self) == ["a", "b"])
+    }
+
+    /// What a save leaves is what counts, whatever happened on the way there.
+    @Test func orphansAreFoundWhenTheSaveEnds() throws {
+        let tag: Tag = Tag(id: "moved")
+        let (a, b): (Book, Book) = (Book(id: "a", tags: [tag]), Book(id: "b"))
+        context.insert(a)
+        context.insert(b)
+        try context.save()
+        try context.remove(tag, from: a.tags)
+        try context.insert(tag, into: b.tags)
+        try context.save()
+        #expect(try ids(Tag.self) == ["moved"])
+        // Out and in again.
+        try context.remove(tag, from: b.tags)
+        try context.insert(tag, into: b.tags)
+        try context.save()
+        #expect(try ids(Tag.self) == ["moved"])
+        // Given to a book in the save that deletes the book it is in, and then to one that save deletes too.
+        try context.insert(tag, into: a.tags)
+        context.delete(Book.self, id: "b")
+        try context.save()
+        #expect(try ids(Tag.self) == ["moved"])
+        context.insert(b)
+        try context.insert(tag, into: b.tags)
+        context.delete(Book.self, id: "a")
+        context.delete(Book.self, id: "b")
+        try context.save()
+        #expect(try ids(Tag.self).isEmpty)
+        #expect(try relationships() == 0)
+    }
+
+    /// A tag never related, or only taken out of a draft, is no orphan.
+    @Test func onlyWhatWasSavedIsLetGo() throws {
+        let book: Book = Book(id: "a")
+        context.insert(book)
+        context.insert(Tag(id: "alone"))
+        try context.save()
+        try context.insert(Tag(id: "new"), into: book.tags)
+        try context.remove(Tag(id: "new"), from: book.tags)
+        try context.remove(Tag(id: "alone"), from: book.tags)
+        try context.save()
+        #expect(try ids(Tag.self) == ["alone", "new"])
+    }
+
+    /// A tag's one-sided relationships do not keep it, but another's do, and so does its own once that one refers back.
+    @Test func whatKeepsAValue() throws {
+        let tags: [Tag] = ["liked", "likes", "both"].map { (id: String) -> Tag in Tag(id: id) }
+        for tag: Tag in tags { context.insert(tag) }
+        let book: Book = Book(id: "a", tags: tags)
+        context.insert(book)
+        try context.insert(tags[0], into: tags[1].like)
+        // Itself does not count.
+        try context.insert(tags[2], into: tags[2].like)
+        try context.save()
+        for tag: Tag in tags { try context.remove(tag, from: book.tags) }
+        try context.save()
+        // "likes" went, and with it what kept "liked", which no rule let go of last.
+        #expect(try ids(Tag.self).isEmpty)
+
+        // A chapter's tag, which does not refer back to it, stays for the chapter.
+        let chapter: Chapter = Chapter(tags: [tags[0]])
+        context.insert(chapter)
+        try context.insert(tags[0], into: book.tags)
+        try context.save()
+        context.delete(Book.self, id: "a")
+        try context.save()
+        #expect(try ids(Tag.self) == ["liked"])
+        #expect(try ids(Chapter.self) == [chapter.id])
+    }
+
+    /// What a value refers to keeps it when that refers back, as either side shows the relationship.
+    @Test func whatRefersBackKeepsAValue() throws {
+        let note: Note = Note(id: 1)
+        context.insert(Box(id: 1, topics: [Topic(id: 1, notes: [note]), Topic(id: 2)]))
+        try context.save()
+        context.delete(Box.self, id: 1)
+        try context.save()
+        #expect(try ids(Topic.self) == [1])
+        #expect(try context.fetch(note.topics).map(\.id) == [1])
+    }
+
+    /// Two devices gave one book to different authors, and all of it arrived before the app used any of the types. The book is
+    /// the last one's, so it does not go with the first.
+    @Test func cascadeLeavesWhatAnotherAuthorWasGivenSince() throws {
+        typealias End = Database.Relationship.End
+        let (authors, books): (String, String) = (Database.tableName(for: Author.self), Database.tableName(for: Book.self))
+        let server: Database.Context = Database.Context(database)
+        for id: Int in 1...2 {
+            try server.insert(json: "{\"id\": \(id)}", id: Database.Row.ID(id: id), tag: Data([1]), type: authors)
+            let relationship: Database.Relationship = Database.Relationship(source: End(type: authors, id: "\(id)"), property: "books", target: End(type: books, id: "a"), added: Date(timeIntervalSinceReferenceDate: Double(id)))
+            try server.insert(json: String(decoding: JSONEncoder().encode(relationship), as: UTF8.self), id: .string(relationship.id.uuidString), tag: Data([1]), type: Database.Relationship.table)
+        }
+        try server.insert(json: "{\"id\": \"a\"}", id: .string("a"), tag: Data([1]), type: books)
+        try server.save()
+        context.delete(Author.self, id: 1)
+        try context.save()
+        #expect(try ids(Book.self) == ["a"])
+        #expect(try relationships() == 1)
+        context.delete(Author.self, id: 2)
+        try context.save()
+        #expect(try ids(Book.self).isEmpty)
+    }
+
+    /// Made, related and deleted between saves, an author takes the books as one saved first does.
+    @Test func aValueNeverSavedStillHasItsRules() throws {
+        context.insert(Book(id: "a"))
+        try context.save()
+        let author: Author = Author(id: 1)
+        context.insert(author)
+        try context.insert(Book(id: "a"), into: author.books)
+        try context.insert(Book(id: "b"), into: author.books)
+        context.delete(Author.self, id: 1)
+        try context.save()
+        #expect(try ids(Book.self).isEmpty)
+        #expect(try relationships() == 0)
+    }
+
+    @Test func rollingBackDeletesNothing() throws {
+        let author: Author = Author(id: 1, books: [Book(id: "a")])
+        context.insert(author)
+        try context.save()
+        context.delete(Author.self, id: 1)
+        context.rollback()
+        try context.save()
+        #expect(try context.fetch(author.books).map(\.id) == ["a"])
+    }
+
+    /// A save that fails for another reason deletes nothing.
+    @Test func aFailedSaveRunsNoRule() throws {
+        context.insert(Author(id: 1, books: [Book(id: "a")]))
+        context.insert(Cover(id: 1))
+        try context.save()
+        context.insert(Named(id: 1, name: "one"))
+        try context.save()
+        let late: Database.Context = Database.Context(database)
+        _ = try late.fetch(Named.self, id: 1)
+        late.delete(Named.self, id: 1)
+        late.delete(Author.self, id: 1)
+        context.insert(Named(id: 1, name: "two"))
+        try context.save()
+        #expect(throws: Database.Failure.localMergeConflict) { try late.save() }
+        #expect(try ids(Book.self) == ["a"])
+        #expect(try ids(Author.self) == [1])
+        #expect(try relationships() == 1)
+    }
+
+    struct Named: Codable, Identifiable, Sendable { var id: Int; var name: String }
+
+    /// A launch that has used only the author's type still knows what the books' types say.
+    @Test func rulesRunInALaunchThatNeverUsedTheOtherTypes() throws {
+        try Scenarios.onFile { (url: URL) throws -> Void in
+            try { () throws -> Void in
+                let first: Database = try Database(at: url)
+                let context: Database.Context = Database.Context(first)
+                context.insert(Author(id: 1, books: [Book(id: "a", chapters: [Chapter(tags: [Tag(id: "x")])], cover: Cover(id: 1, artist: Tag(id: "y")))]))
+                try context.save()
+                try first.close()
+            }()
+            let database: Database = try Database(at: url)
+            let context: Database.Context = Database.Context(database)
+            context.delete(Author.self, id: 1)
+            try context.save()
+            #expect(try context.fetchCount(Book.self) == 0)
+            #expect(try context.fetchCount(Chapter.self) == 0)
+            #expect(try context.fetchCount(Tag.self) == 0)
+            #expect(try context.fetchCount(Cover.self) == 0)
+            #expect(try context.fetchCount(Database.Relationship.self) == 0)
+        }
+    }
+
+    /// A context that never used the type of the value it is given still runs that type's rule.
+    @Test func anotherContextTakesAValueOut() throws {
+        try Scenarios.onFile { (url: URL) throws -> Void in
+            try { () throws -> Void in
+                let first: Database = try Database(at: url)
+                let context: Database.Context = Database.Context(first)
+                context.insert(Cover(id: 1, artist: Tag(id: "artist")))
+                try context.save()
+                try first.close()
+            }()
+            let database: Database = try Database(at: url)
+            let (one, two): (Database.Context, Database.Context) = (Database.Context(database), Database.Context(database))
+            let cover: Cover = try #require(try one.fetch(Cover.self, id: 1))
+            try two.remove(Tag(id: "artist"), from: cover.artist)
+            try two.save()
+            #expect(try one.fetch(Tag.self, id: "artist") == nil)
+            #expect(try one.fetch(Cover.self, id: 1) != nil)
+        }
+    }
+
+    /// A relationship saved before the app had both sides starts at the side that has the `from:` now.
+    @Test func rulesFollowARelationshipOlderThanFrom() throws {
+        context.insert(Author(id: 1))
+        context.insert(Book(id: "a"))
+        context.insert(Tag(id: "x"))
+        typealias End = Database.Relationship.End
+        let book: End = End(type: Database.tableName(for: Book.self), id: "a")
+        context.insert(Database.Relationship(source: book, property: "author", target: End(type: Database.tableName(for: Author.self), id: "1")))
+        context.insert(Database.Relationship(source: End(type: Database.tableName(for: Tag.self), id: "x"), property: "books", target: book))
+        try context.save()
+        #expect(try relationships() == 2)
+        context.delete(Author.self, id: 1)
+        try context.save()
+        #expect(try ids(Book.self).isEmpty)
+        #expect(try ids(Tag.self).isEmpty)
+        #expect(try relationships() == 0)
+    }
+
+    /// A book edited, and one made, in the save that deletes their author.
+    @Test func anEditInTheSameSaveGoesWithTheValue() throws {
+        let author: Author = Author(id: 1, books: [Book(id: "a")])
+        context.insert(author)
+        try context.save()
+        context.insert(Book(id: "a"))
+        context.insert(Book(id: "b"))
+        try context.insert(Book(id: "b"), into: author.books)
+        context.delete(Author.self, id: 1)
+        try context.save()
+        #expect(try ids(Book.self).isEmpty)
+        #expect(!context.hasChanges)
+    }
+
+    // MARK: Declaring
+
+    struct Shared: Codable, Identifiable, Sendable {
+        var id: Int
+        @References(deleteRule: .cascade) var tags: [Tag] = []
+    }
+
+    struct Many: Codable, Identifiable, Sendable {
+        var id: Int
+        @References(deleteRule: .cascade) var others: [Other] = []
+    }
+
+    struct Other: Codable, Identifiable, Sendable {
+        var id: Int
+        @References(from: \Many.others) var many: [Many] = []
+    }
+
+    struct Undefaulted: Codable, Identifiable, Sendable {
+        var id: Int
+        @References var plain: [Tag]
+        @References(deleteRule: .deleteOrphans) var tags: [Tag] = []
+    }
+
+    @Test func aTypeSaysItsRules() throws {
+        let book: Database.RelationshipProperties = try Database.relationships(of: Book.self)
+        #expect(book.mapValues(\.deleteRule) == ["author": .nullify, "chapters": .cascade, "tags": .deleteOrphans, "cover": .deleteOrphans])
+        #expect(try Database.relationships(of: Folder.self).mapValues(\.deleteRule) == ["folders": .cascade, "parent": .nullify])
+        #expect(try Database.relationships(of: Person.self).mapValues(\.deleteRule) == ["passport": .cascade])
+    }
+
+    /// Only a value with one owner may go with it.
+    @Test func cascadeNeedsOneOwner() throws {
+        for type: any Decodable.Type in [Shared.self, Many.self] {
+            let error: DatabaseError? = #expect(throws: DatabaseError.self) { _ = try Database.relationships(of: type) }
+            #expect(error?.message.contains("must belong to one") == true)
+        }
+        #expect(throws: DatabaseError.self) { _ = try Database.relationships(of: Undefaulted.self) }
+    }
+
+    // MARK: At random
+
+    /// Authors, books, chapters, tags and covers changed at random, several changes a save, against a plain model.
+    @Test(arguments: 1...20 as ClosedRange<UInt64>) func rulesAgreeWithAModel(seed: UInt64) throws {
+        var random: SeededGenerator = SeededGenerator(state: seed)
+        var authors: Set<Int> = [], books: Set<String> = [], tags: Set<String> = []
+        var authorOf: [String: Int] = [:]
+        var tagged: Set<[String]> = []
+        var saved: Set<[String]> = []
+        for step: Int in 0..<300 {
+            let author: Int = Int.random(in: 0..<4, using: &random)
+            let book: String = "b\(Int.random(in: 0..<6, using: &random))"
+            let tag: String = "t\(Int.random(in: 0..<5, using: &random))"
+            switch Int.random(in: 0..<12, using: &random) {
+            case 0..<3:
+                let value: Author = Author(id: author)
+                context.insert(value)
+                try context.insert(Book(id: book), into: value.books)
+                authors.insert(author); books.insert(book); authorOf[book] = author
+            case 3..<6:
+                let value: Book = Book(id: book)
+                context.insert(value)
+                try context.insert(Tag(id: tag), into: value.tags)
+                books.insert(book); tags.insert(tag); tagged.insert([book, tag])
+            case 6:
+                guard let value: Book = try context.fetch(Book.self, id: book) else { continue }
+                try context.remove(Tag(id: tag), from: value.tags)
+                tagged.remove([book, tag])
+            case 7:
+                guard let value: Author = try context.fetch(Author.self, id: author) else { continue }
+                try context.remove(Book(id: book), from: value.books)
+                if authorOf[book] == author { authorOf[book] = nil }
+            default:
+                // The save, with a deletion before some, as one made earlier hides what a relationship then finds.
+                var gone: Set<String> = []
+                if Bool.random(using: &random) {
+                    context.delete(Author.self, id: author)
+                    authors.remove(author)
+                    for (book, owner): (String, Int) in authorOf where owner == author { gone.insert(book) }
+                }
+                if Int.random(in: 0..<4, using: &random) == 0 {
+                    context.delete(Book.self, id: book)
+                    gone.insert(book)
+                }
+                try context.save()
+                books.subtract(gone)
+                for book: String in gone { authorOf[book] = nil }
+                let left: Set<[String]> = tagged.filter { (pair: [String]) -> Bool in !gone.contains(pair[0]) }
+                // Let go of by this save: a relationship saved before, or one of a deleted book.
+                for pair: [String] in saved.union(tagged).subtracting(left) where saved.contains(pair) || gone.contains(pair[0]) {
+                    if !left.contains(where: { $0[1] == pair[1] }) { tags.remove(pair[1]) }
+                }
+                tagged = left
+                saved = left
+                #expect(try ids(Author.self) == authors, "step \(step)")
+                #expect(try ids(Book.self) == books, "step \(step)")
+                #expect(try ids(Tag.self) == tags, "step \(step)")
+                #expect(try relationships() == authorOf.count + tagged.count, "step \(step)")
+                guard try ids(Tag.self) == tags, try ids(Book.self) == books else { return }
+            }
+        }
+    }
+}

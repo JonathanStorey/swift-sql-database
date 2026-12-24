@@ -65,17 +65,26 @@ extension Database {
             do {
                 isWritten = try transaction { (connection: inout Connection) throws -> Bool in
                     // What the relationships must follow once every value has merged.
-                    var deleted: [(table: String, id: Row.ID)] = []
+                    var deleted: [(table: String, id: Row.ID, isLocal: Bool)] = []
+                    var contested: [(table: String, id: Row.ID)] = []
+                    var removed: [(value: Data, isLocal: Bool)] = []
                     var added: [(id: Row.ID, isLocal: Bool)] = []
                     for (table, local): (String, Schema?) in received {
                         let schema: Schema? = local ?? connection.schemas.values.first { (schema: Schema) -> Bool in schema.table == table }
                         if let schema { try connection.register(schema) }
                         try drafts.forEachRow(in: table) { (draft: Row) throws -> Void in
                             let stored: Row? = try connection.fetch(id: draft.id, in: table)
-                            if draft.upload == nil, draft.value == nil {
-                                if stored != nil { deleted.append((table: table, id: draft.id)) }
-                            } else if table == Relationship.table, draft.upload == nil {
-                                added.append((id: draft.id, isLocal: draft.tag == nil))
+                            if draft.upload == nil {
+                                let isLocal: Bool = draft.tag == nil
+                                if table == Relationship.table {
+                                    if draft.value != nil { added.append((id: draft.id, isLocal: isLocal)) }
+                                    else if let value: Data = stored?.value { removed.append((value: value, isLocal: isLocal)) }
+                                } else if draft.value == nil {
+                                    // One made and deleted here before any save may have given others an owner.
+                                    if stored != nil || isLocal { deleted.append((table: table, id: draft.id, isLocal: isLocal)) }
+                                } else if !isLocal, let stored, stored.value == nil {
+                                    contested.append((table: table, id: draft.id))
+                                }
                             }
                             if draft.tag == nil, draft.ours != nil {
                                 // The app's edit, merged over the stored row from the version it was made from, `base`.
@@ -180,7 +189,11 @@ extension Database {
                         }
                     }
 
-                    if !deleted.isEmpty || !added.isEmpty { try connection.settleRelationships(deleted: deleted, added: added, knowing: Array(drafts.schemas.values)) }
+                    if !deleted.isEmpty || !contested.isEmpty || !removed.isEmpty || !added.isEmpty {
+                        var known: [String: RelationshipProperties] = drafts.related
+                        for schema: Schema in drafts.schemas.values { known[schema.table] = schema.relationships }
+                        try connection.settleRelationships(deleted: deleted, contested: contested, removed: removed, added: added, knowing: known)
+                    }
 
                     // The token, with the changes it ends, in a table of one row.
                     guard let handle: OpaquePointer = connection.handle else { throw DatabaseError.closed }

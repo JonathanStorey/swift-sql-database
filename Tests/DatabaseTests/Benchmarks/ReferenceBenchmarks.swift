@@ -164,6 +164,56 @@ extension Benchmarks {
             Benchmark.check("\(name): 100 owners, fetch(\\.owner, of: items)", nanoseconds: all)
         }
 
+        /// Its articles go with it.
+        struct Magazine: Codable, Identifiable, Sendable {
+            var id: UUID = UUID()
+            @References(deleteRule: .cascade) var articles: [Article] = []
+        }
+
+        struct Article: Codable, Identifiable, Sendable {
+            var id: UUID = UUID()
+            var title: String
+            @Reference(from: \Magazine.articles) var magazine: Magazine? = nil
+            @References(deleteRule: .deleteOrphans) var topics: [Topic] = []
+        }
+
+        struct Topic: Codable, Identifiable, Sendable {
+            var id: UUID = UUID()
+            var name: String
+            @References(from: \Article.topics) var articles: [Article] = []
+        }
+
+        /// One magazine of `size` articles, each with a topic of its own and one that all share: each costs the same however many
+        /// there are.
+        @Test(arguments: [100, 1_000, 10_000]) func ruling(size: Int) throws {
+            let database: Database = try Database()
+            let context: Database.Context = Database.Context(database)
+            let shared: Topic = Topic(name: "Shared")
+            let magazine: Magazine = Magazine()
+            let articles: [Article] = (0..<size).map { (index: Int) -> Article in Article(title: "Article \(index)", topics: [shared, Topic(name: "\(index)")]) }
+            for article: Article in articles { context.insert(article) }
+            // One more, so the shared topic is looked up as an orphan and stays.
+            context.insert(Article(title: "Other", topics: [shared]))
+            context.insert(magazine)
+            for article: Article in articles { try context.insert(article, into: magazine.articles) }
+            try context.save()
+
+            let name: String = "Magazine of \(size)"
+            let clock: ContinuousClock = ContinuousClock()
+            var removal: Duration = .zero
+            for article: Article in articles.prefix(50) {
+                try context.remove(shared, from: article.topics)
+                removal += try clock.measure { try context.save() }
+            }
+            Benchmark.check("\(name): remove a shared topic, save", nanoseconds: Benchmark.nanoseconds(removal) / 50)
+            context.delete(Magazine.self, id: magazine.id)
+            let deletion: Duration = try clock.measure { try context.save() }
+            Benchmark.check("\(name): delete with its articles, save, per article", nanoseconds: Benchmark.nanoseconds(deletion) / Double(size))
+            #expect(try context.fetchCount(Article.self) == 1)
+            #expect(try context.fetchCount(Topic.self) == 1)
+            #expect(try context.fetchCount(Database.Relationship.self) == 1)
+        }
+
         /// Each operation on a store of `count` links, to a hundred authors, so each has a hundredth of them.
         @Test(arguments: [100, 10_000, 100_000]) func linking(count: Int) throws {
             let clock: ContinuousClock = ContinuousClock()

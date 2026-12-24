@@ -104,7 +104,7 @@ extension Database.Context {
     }
 
     /// Makes `reference` refer to nothing, as a draft until ``save()``, if it refers to `target` now. Neither value is
-    /// deleted.
+    /// deleted, unless a ``DeleteRule/deleteOrphans`` finds one that nothing refers to any more.
     ///
     ///     try context.remove(ann, from: book.author)
     /// - Throws: As ``fetch(_:)`` does.
@@ -114,7 +114,7 @@ extension Database.Context {
     }
 
     /// Takes `target` out of the values `references` refers to, as a draft until ``save()``, if it is one now. Neither value
-    /// is deleted.
+    /// is deleted, unless a ``DeleteRule/deleteOrphans`` finds one that nothing refers to any more.
     ///
     ///     try context.remove(fiction, from: book.tags)
     /// - Throws: As ``fetch(_:)`` does.
@@ -134,6 +134,7 @@ extension Database.Context {
                 let schema: Database.Schema = drafts.draftSchema(for: Target.self)
                 let draft: Bool? = drafts.changed.contains(schema.table) ? try drafts.hasValue(id: key, in: schema.table) : nil
                 guard try draft ?? drafts.hasValue(id: key, in: schema.table, of: "container") ?? false else { return false }
+                drafts.related[place.side.type] = relationships
                 let inverse: Database.Side? = Database.inverse(of: place.side, in: relationships, answeredBy: schema.relationships)
                 let found: (isRelated: Bool, ids: Set<UUID>) = try Self.relationships(of: place, to: key.text, inverse: inverse, drafts: &drafts)
                 if found.isRelated { return true }
@@ -162,6 +163,7 @@ extension Database.Context {
         try drafts.connection.withLock { (drafts: inout Database.Connection) throws -> Void in
             // One transaction, as in `relate(_:of:to:)`.
             try drafts.snapshot { (drafts: inout Database.Connection) throws -> Void in
+                drafts.related[place.side.type] = relationships
                 let inverse: Database.Side? = Database.inverse(of: place.side, in: relationships, answeredBy: drafts.draftSchema(for: Target.self).relationships)
                 let found: (isRelated: Bool, ids: Set<UUID>) = try Self.relationships(of: place, to: id, inverse: inverse, drafts: &drafts)
                 guard found.isRelated else { return }

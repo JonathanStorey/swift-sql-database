@@ -48,6 +48,9 @@ public final class Database: Sendable {
         /// On a context's drafts, the container's `data_version` when each table's rows were last settled, so a list
         /// fetch settles again only after the container commits.
         var checked: [String: Int64] = [:]
+        /// On a context's drafts, what the types of the values it related say of their relationships, by table, as such a value
+        /// may come from another context.
+        var related: [String: RelationshipProperties] = [:]
         /// On a context's drafts, the queries that named a table the container had not made yet, at that `schema_version` of
         /// its file: see ``statement(ifTablesExist:)``.
         var missing: (version: Int64, queries: Set<String>) = (version: 0, queries: [])
