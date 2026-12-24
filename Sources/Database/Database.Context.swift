@@ -433,6 +433,10 @@ extension Database.Context {
     ///
     /// Lists and counts reuse pending server merges in memory until the container commits. Drafts take priority.
     ///
+    /// `predicate` can read through a relationship, as `$0.author?.name == "Ann"` or `$0.tags.contains(fiction)`, where it finds
+    /// what ``fetch(_:)`` of the relationship shows. A value compared with one there is compared by its id alone. What it tests of the
+    /// other type is indexed too, as below.
+    ///
     /// The second fetch of a shape in a launch, the same stored values tested for equality, the same sort, and with
     /// no sort the same ordered value, asks for an index on them: the values tested, then the sort. The next save
     /// builds it. From then on, in this launch and later ones, a fetch of that shape searches the index for the
@@ -464,16 +468,17 @@ extension Database.Context {
         // lock is never taken under it.
         var columns: [String] = condition?.equalities ?? []
         if !order.isEmpty {
-            // Ascending is an index's own order, so a lookup of the same value finds this index by its name.
-            columns += order.map { (term: String) -> String in term.hasSuffix(" ASC") ? String(term.dropLast(4)) : term } + ["id"]
+            columns += Database.indexColumns(sortedBy: order)
         } else if let ordering: String = condition?.orderings.first {
             columns.append(ordering)
         }
         container.index(columns, on: Database.tableName(for: type))
+        for (related, columns): (any (Codable & SendableMetatype).Type, [String]) in condition?.related ?? [] { container.index(columns, on: Database.tableName(for: related)) }
         return try drafts.connection.withLock { (drafts: inout Database.Connection) throws -> [T] in
             // One snapshot of the container for server merges and the query, so both read the same commit.
             try drafts.snapshot { (drafts: inout Database.Connection) throws -> [T] in
                 let schema: Database.Schema = try update(type, drafts: &drafts)
+                for (related, _): (any (Codable & SendableMetatype).Type, [String]) in condition?.related ?? [] { _ = try update(related, drafts: &drafts) }
                 let linking: Linking? = schema.relationships.isEmpty ? nil : Linking(value: (type: schema.table, id: "", relationships: schema.relationships), isDecoding: true)
                 // Nothing else holds the values, as in `value(of:key:drafts:)`.
                 nonisolated(unsafe) var values: [T] = []
@@ -500,8 +505,10 @@ extension Database.Context {
         // As in `fetch(_:where:sortedBy:limit:)`.
         let condition: PredicateSQL? = try predicate.map { (predicate: Predicate<T>) throws -> PredicateSQL in try PredicateSQL(predicate, on: Database.Connection.document) }
         container.index((condition?.equalities ?? []) + (condition?.orderings.prefix(1) ?? []), on: Database.tableName(for: type))
+        for (related, columns): (any (Codable & SendableMetatype).Type, [String]) in condition?.related ?? [] { container.index(columns, on: Database.tableName(for: related)) }
         return try drafts.connection.withLock { (drafts: inout Database.Connection) throws -> Int in
             try drafts.snapshot { (drafts: inout Database.Connection) throws -> Int in
+                for (related, _): (any (Codable & SendableMetatype).Type, [String]) in condition?.related ?? [] { _ = try update(related, drafts: &drafts) }
                 return try drafts.count(in: update(type, drafts: &drafts).table, where: condition)
             }
         }

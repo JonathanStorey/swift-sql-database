@@ -488,23 +488,29 @@ extension Database.Connection {
             return sqlite3_bind_text(statement, index, text, Int32(text.utf8.count), Self.transient)
         case .number(let text):
             if let integer: Int64 = Int64(text) { return sqlite3_bind_int64(statement, index, integer) }
-            // Above Int64.max adjacent integers can round to the same REAL. The reserved JSONB
-            // type nibble 0xF distinguishes this key from every container, and 9 bytes cannot be a UUID.
-            // Big endian keeps SQLite's byte order consistent with unsigned order.
-            if let unsigned: UInt64 = UInt64(text) {
-                var key: Data = Data([0xFF])
-                withUnsafeBytes(of: unsigned.bigEndian) { (bytes: UnsafeRawBufferPointer) -> Void in key.append(contentsOf: bytes) }
-                return bind(key, to: statement, at: index)
-            }
+            if UInt64(text) != nil { return bind(try blob(for: id), to: statement, at: index) }
             if let real: Double = Double(text) { return sqlite3_bind_double(statement, index, real) }
             return sqlite3_bind_text(statement, index, text, Int32(text.utf8.count), Self.transient)
         default:
-            var jsonb: Data = try JSONBEncoder().encode(id)
-            // 16 bytes is a UUID key's length. A container that encodes to exactly that takes a 9-byte header instead of
-            // 5, which JSONB allows, so a composite key and a UUID key never look alike.
-            if jsonb.count == 16, jsonb[0] & 0xF0 == 0xE0 { jsonb = Data([0xF0 | jsonb[0] & 0x0F, 0, 0, 0, 0]) + jsonb.dropFirst() }
-            return bind(jsonb, to: statement, at: index)
+            return bind(try blob(for: id), to: statement, at: index)
         }
+    }
+
+    /// The key of an id that SQLite holds as a blob, other than a `UUID`: an integer above `Int64.max`, or a composite id.
+    static func blob(for id: Database.Row.ID) throws -> Data {
+        // Above Int64.max adjacent integers can round to the same REAL. The reserved JSONB
+        // type nibble 0xF distinguishes this key from every container, and 9 bytes cannot be a UUID.
+        // Big endian keeps SQLite's byte order consistent with unsigned order.
+        if case .number(let text) = id, let unsigned: UInt64 = UInt64(text) {
+            var key: Data = Data([0xFF])
+            withUnsafeBytes(of: unsigned.bigEndian) { (bytes: UnsafeRawBufferPointer) -> Void in key.append(contentsOf: bytes) }
+            return key
+        }
+        let jsonb: Data = try JSONBEncoder().encode(id)
+        // 16 bytes is a UUID key's length. A container that encodes to exactly that takes a 9-byte header instead of
+        // 5, which JSONB allows, so a composite key and a UUID key never look alike.
+        guard jsonb.count == 16, jsonb[0] & 0xF0 == 0xE0 else { return jsonb }
+        return Data([0xF0 | jsonb[0] & 0x0F, 0, 0, 0, 0]) + jsonb.dropFirst()
     }
 
     /// Binds a blob, or NULL for nil.
@@ -525,17 +531,8 @@ extension Database.Connection {
             return .number(String(sqlite3_column_int64(statement, column)))
         case SQLITE_FLOAT:
             return .number(String(sqlite3_column_double(statement, column)))
-        case SQLITE_BLOB where sqlite3_column_bytes(statement, column) == 16:
-            // A UUID's 16 bytes, read back as `uuidString` spells it.
-            let uuid: uuid_t = UnsafeRawPointer(sqlite3_column_blob(statement, column)!).loadUnaligned(as: uuid_t.self)
-            return try Database.Row.ID(id: UUID(uuid: uuid))
         case SQLITE_BLOB:
-            let bytes: Data = blob(statement, column) ?? Data()
-            if bytes.count == 9, bytes.first == 0xFF {
-                let bits: UInt64 = bytes.withUnsafeBytes { (raw: UnsafeRawBufferPointer) -> UInt64 in raw.loadUnaligned(fromByteOffset: 1, as: UInt64.self) }
-                return .number(String(UInt64(bigEndian: bits)))
-            }
-            return try JSONBDecoder().decode(Database.Row.ID.self, from: bytes)
+            return try rowID(UnsafeRawBufferPointer(start: sqlite3_column_blob(statement, column), count: Int(sqlite3_column_bytes(statement, column))))
         default:
             guard let text: UnsafePointer<UInt8> = sqlite3_column_text(statement, column) else {
                 throw DatabaseError(code: SQLITE_CORRUPT, message: "Missing row key.")
@@ -543,6 +540,14 @@ extension Database.Connection {
             let count: Int = Int(sqlite3_column_bytes(statement, column))
             return .string(String(decoding: UnsafeBufferPointer(start: text, count: count), as: UTF8.self))
         }
+    }
+
+    /// The id whose key is the blob `bytes`: see ``blob(for:)``.
+    static func rowID(_ bytes: UnsafeRawBufferPointer) throws -> Database.Row.ID {
+        // A UUID's 16 bytes, read back as `uuidString` spells it.
+        if bytes.count == 16 { return try Database.Row.ID(id: UUID(uuid: bytes.loadUnaligned(as: uuid_t.self))) }
+        if bytes.count == 9, bytes.first == 0xFF { return .number(String(UInt64(bigEndian: bytes.loadUnaligned(fromByteOffset: 1, as: UInt64.self)))) }
+        return try JSONBDecoder().decode(Database.Row.ID.self, from: Data(bytes))
     }
 
     /// The blob in `column` of the current result row, or nil for NULL.

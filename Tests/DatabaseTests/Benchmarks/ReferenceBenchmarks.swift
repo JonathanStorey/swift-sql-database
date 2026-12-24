@@ -214,6 +214,74 @@ extension Benchmarks {
             #expect(try context.fetchCount(Database.Relationship.self) == 1)
         }
 
+        struct Note: Codable, Equatable, Identifiable, Sendable {
+            var id: UUID = UUID()
+            var title: String
+            var date: Double
+            var body: String = String(repeating: "Words ", count: 30)
+            @Reference var writer: Writer?
+            @References var labels: [Label] = []
+        }
+
+        struct Writer: Codable, Equatable, Identifiable, Sendable {
+            var id: UUID = UUID()
+            var name: String
+            var age: Int
+        }
+
+        struct Label: Codable, Equatable, Identifiable, Sendable {
+            var id: UUID = UUID()
+            var name: String
+            @References(from: \Note.labels) var notes: [Note] = []
+        }
+
+        /// What selects among `count` notes through what they refer to: five notes to a writer, a label on a quarter of them, one on
+        /// a hundredth, and one of two hundred others on each. Milliseconds, except where it says so.
+        @Test(arguments: [1_000, 20_000]) func selecting(count: Int) throws {
+            let database: Database = try Database()
+            let context: Database.Context = Database.Context(database)
+            let writers: [Writer] = (0..<count / 5).map { Writer(name: "Writer \($0)", age: $0 % 80) }
+            let labels: [Label] = (0..<202).map { Label(name: "Label \($0)") }
+            for writer: Writer in writers { context.insert(writer) }
+            for label: Label in labels { context.insert(label) }
+            for index: Int in 0..<count {
+                let others: [Label] = (index % 4 == 0 ? [labels[0]] : []) + (index % 100 == 1 ? [labels[1]] : [])
+                context.insert(Note(title: "Note \(index)", date: Double(index &* 7_919 % count), writer: writers[index % writers.count], labels: others + [labels[2 + index % 200]]))
+            }
+            try context.save()
+
+            let newest: [SortDescriptor<Note>] = [SortDescriptor(\.date, order: .reverse)]
+            let (common, rare, writer): (Label, Label, Writer) = (labels[0], labels[1], writers[writers.count / 2])
+            let (name, label): (String, String) = (writer.name, rare.name)
+            var found: Int = 0
+            func measure(_ title: String, _ predicate: Predicate<Note>, expecting expected: Int, limit: Int? = nil, times: Int = 3) throws {
+                let first: Int = try context.fetch(Note.self, where: predicate, sortedBy: limit == nil ? [] : newest, limit: limit).count
+                #expect(first == expected, "\(title)")
+                let time: Double = try Benchmark.nanoseconds(times) { found += try context.fetch(Note.self, where: predicate, sortedBy: limit == nil ? [] : newest, limit: limit).count }
+                Benchmark.check("\(count) notes: \(title)", nanoseconds: time)
+            }
+            let translate: Double = try Benchmark.nanoseconds(1_000) { found += try PredicateSQL(#Predicate<Note> { $0.writer?.name == name }, on: Database.Connection.document).arguments.count }
+            Benchmark.check("\(count) notes: translate writer?.name == name", nanoseconds: translate)
+            for isIndexed: Bool in [false, true] {
+                let suffix: String = isIndexed ? ", indexed" : ""
+                try measure("writer == writer" + suffix, #Predicate { $0.writer == writer }, expecting: 5, times: 50)
+                try measure("writer?.name == name" + suffix, #Predicate { $0.writer?.name == name }, expecting: 5)
+                try measure("(writer?.age ?? 0) > 78" + suffix, #Predicate { ($0.writer?.age ?? 0) > 78 }, expecting: count / 5 / 80 * 5 , times: 1)
+                try measure("labels.contains(rare)" + suffix, #Predicate { $0.labels.contains(rare) }, expecting: count / 100)
+                try measure("labels.contains { name == rare }" + suffix, #Predicate { $0.labels.contains { $0.name == label } }, expecting: count / 100)
+                try measure("labels.contains(common)" + suffix, #Predicate { $0.labels.contains(common) }, expecting: count / 4, times: 1)
+                try measure("50 newest, labels.contains(rare)" + suffix, #Predicate { $0.labels.contains(rare) }, expecting: min(50, count / 100), limit: 50)
+                try measure("50 newest, labels.contains(common)" + suffix, #Predicate { $0.labels.contains(common) }, expecting: 50, limit: 50)
+                try measure("50 newest, no labels.isEmpty" + suffix, #Predicate { !$0.labels.isEmpty }, expecting: 50, limit: 50, times: 1)
+                try measure("writer == nil" + suffix, #Predicate { $0.writer == nil }, expecting: 0, times: 1)
+                try measure("labels.count > 2" + suffix, #Predicate { $0.labels.count > 2 }, expecting: 0, times: 1)
+                // The indexes asked for by then.
+                context.insert(writer)
+                context.insert(Writer(name: "New", age: 0))
+                try context.save()
+            }
+        }
+
         /// Each operation on a store of `count` links, to a hundred authors, so each has a hundredth of them.
         @Test(arguments: [100, 10_000, 100_000]) func linking(count: Int) throws {
             let clock: ContinuousClock = ContinuousClock()

@@ -781,12 +781,6 @@ import Versioning
         #expect(try context.fetch(book.author) == Self.ann)
     }
 
-    @Test func aPredicateOnAReferenceThrows() throws {
-        let context: Database.Context = Database.Context(try Database())
-        context.insert(Book(title: "Emma", author: Self.ann))
-        try context.save()
-        #expect(throws: (any Error).self) { try context.fetch(Book.self, where: #Predicate { $0.author == nil }) }
-    }
 
     // MARK: Misuse
 

@@ -139,6 +139,21 @@ let authors: [Book.ID: Author] = try context.fetch(\.author, of: books)
 let tags: [Book.ID: [Tag]] = try context.fetch(\.tags, of: books)
 ```
 
+A predicate reads through a relationship, at any depth:
+
+```swift
+try context.fetch(Book.self, where: #Predicate { $0.author == ann })
+try context.fetch(Book.self, where: #Predicate { $0.author?.name == "Ann" })
+try context.fetch(Book.self, where: #Predicate { $0.author == nil })
+try context.fetch(Book.self, where: #Predicate { ($0.author?.age ?? 0) > 40 })
+try context.fetch(Book.self, where: #Predicate { $0.tags.contains(fiction) })
+try context.fetch(Book.self, where: #Predicate { $0.tags.contains { $0.name == "Fiction" } })
+try context.fetch(Book.self, where: #Predicate { $0.tags.isEmpty })
+```
+
+Through a relationship, `==` compares two values by their ids alone, so an older copy of an author still finds their books. Swift
+asks for `Equatable` to write it. An index is made on what a predicate tests of the other type too, such as the author's name.
+
 When both types refer to each other, one side names the other with `from:`, and the two are one relationship:
 
 ```swift
@@ -214,7 +229,8 @@ that a rule deleted with the author stay deleted.
 
 A relationship works on a value a context has inserted or fetched, and throws on any other. After giving a copy a new
 id, insert the copy and fetch it again before using its relationships. Both wrappers belong on the stored type itself, not
-on a type nested in it, and a predicate cannot read one yet.
+on a type nested in it. A predicate cannot unwrap one with `!`, compare two relationships, or read an element of a
+`@References` by its place.
 
 ## Contexts
 
