@@ -300,6 +300,50 @@ import Versioning
         #expect(try twice(#Predicate<Item> { $0.rank < 0 || $0.due! > day }).count == 1)
     }
 
+    /// Random nestings of `&&`, `||` and `!` over tests an index serves, and tests that hold for a deletion too, such as `!=`: each
+    /// counts and lists as Swift does, over deletions that are drafts, then saved.
+    @Test func noNestingFindsADeletion() throws {
+        typealias Test = any StandardPredicateExpression<Bool>
+        typealias Value = PredicateExpressions.Variable<Item>
+        func both<L: StandardPredicateExpression<Bool>, R: StandardPredicateExpression<Bool>>(_ lhs: L, _ rhs: R) -> Test { PredicateExpressions.build_Conjunction(lhs: lhs, rhs: rhs) }
+        func either<L: StandardPredicateExpression<Bool>, R: StandardPredicateExpression<Bool>>(_ lhs: L, _ rhs: R) -> Test { PredicateExpressions.build_Disjunction(lhs: lhs, rhs: rhs) }
+        func not<E: StandardPredicateExpression<Bool>>(_ test: E) -> Test { PredicateExpressions.build_Negation(test) }
+        func read<V>(_ value: Value, _ keyPath: any KeyPath<Item, V> & Sendable) -> PredicateExpressions.KeyPath<Value, V> { PredicateExpressions.build_KeyPath(root: value, keyPath: keyPath) }
+        let leaves: [(Value) -> Test] = [
+            { (item: Value) -> Test in PredicateExpressions.build_Equal(lhs: read(item, \.rank), rhs: PredicateExpressions.build_Arg(2)) },
+            { (item: Value) -> Test in PredicateExpressions.build_Equal(lhs: read(item, \.title), rhs: PredicateExpressions.build_Arg("Plan")) },
+            { (item: Value) -> Test in PredicateExpressions.build_NotEqual(lhs: read(item, \.title), rhs: PredicateExpressions.build_Arg("Plan")) },
+            { (item: Value) -> Test in PredicateExpressions.build_Comparison(lhs: read(item, \.score), rhs: PredicateExpressions.build_Arg(1.0), op: .greaterThan) },
+            { (item: Value) -> Test in PredicateExpressions.build_Equal(lhs: read(item, \.id), rhs: PredicateExpressions.build_Arg(1)) },
+            { (item: Value) -> Test in PredicateExpressions.build_Equal(lhs: read(item, \.subtitle), rhs: PredicateExpressions.build_NilLiteral()) },
+        ]
+        // The same nestings each run.
+        var generator: SeededGenerator = SeededGenerator(state: 1)
+        func nesting(_ item: Value, depth: Int) -> Test {
+            switch depth == 0 ? 0 : Int.random(in: 0..<8, using: &generator) {
+            case 0: leaves[Int.random(in: leaves.indices, using: &generator)](item)
+            case 1: not(nesting(item, depth: depth - 1))
+            case 2...4: both(nesting(item, depth: depth - 1), nesting(item, depth: depth - 1))
+            default: either(nesting(item, depth: depth - 1), nesting(item, depth: depth - 1))
+            }
+        }
+        for _ in 0..<150 {
+            let predicate: Predicate<Item> = Predicate<Item> { (item: Value) -> Test in nesting(item, depth: 3) }
+            let database: Database = try PredicateTests.database()
+            let context: Database.Context = Database.Context(database)
+            let twin: Database.Context = Database.Context(database)
+            // Asked for twice, so the next commit builds its indexes.
+            for _ in 0..<2 { try ListFetchTests.check(context, against: twin, ids: 1...7, where: predicate) }
+            try database.commit()
+            ListFetchTests.both(context, twin) { (context: Database.Context) -> Void in
+                for id: Int in [1, 4, 7] { context.delete(Item.self, id: id) }
+            }
+            try ListFetchTests.check(context, against: twin, ids: 1...7, where: predicate)
+            try context.save()
+            try ListFetchTests.check(context, against: twin, ids: 1...7, where: predicate)
+        }
+    }
+
     @Test func aFileOpenedUnderAnotherCollationVersionRebuildsItsTextIndexes() throws {
         let path: String = FileManager.default.temporaryDirectory.appending(path: "\(UUID().uuidString).sqlite").path(percentEncoded: false)
         defer {

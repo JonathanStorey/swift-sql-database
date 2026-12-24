@@ -259,7 +259,7 @@ extension PredicateSQL {
     ///
     /// SQLite takes an index that leaves deletions out only where the side itself does, whatever is tested beside the `||`.
     private mutating func either(_ sides: (lhs: Any, rhs: Any)) throws -> String {
-        let outside = (equalities: equalities, orderings: orderings, alternatives: alternatives, isByID: isByID)
+        let outside = (equalities: equalities, orderings: orderings, alternatives: alternatives, testsValue: testsValue, isByID: isByID)
         var spelled: [String] = []
         var columns: [[String]] = []
         var isServed: Bool = true
@@ -279,7 +279,8 @@ extension PredicateSQL {
         }
         try withoutUnwrapping { (query: inout PredicateSQL) throws -> Void in try translate(sides.lhs, &query) }
         try translate(sides.rhs, &self)
-        (equalities, orderings, alternatives, isByID) = outside
+        // What an `||` inside a side found says nothing of this one.
+        (equalities, orderings, alternatives, testsValue, isByID) = outside
         isServed = isServed && columns.count <= Database.indexesPerTable
         if isServed {
             testsValue = true
