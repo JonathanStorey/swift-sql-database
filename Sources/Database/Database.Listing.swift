@@ -227,7 +227,8 @@ extension Database.Connection {
     ///
     /// An `||` is weighed the same way, by counting what the indexes of its sides find.
     ///
-    /// Only an index in the order asked for lets a query walk, so without one, or a limit, it is always a list.
+    /// Only an index in the order asked for lets a query walk. Without one, or a limit, a relationship's test is always a list, and an
+    /// `||` that finds many reads every row, which costs less than opening those one by one.
     private mutating func fastest(_ predicate: PredicateSQL?, in table: String, orderedBy order: [String], limit: Int?) throws -> (predicate: PredicateSQL?, most: Int64?) {
         guard var predicate, let limit, let handle: OpaquePointer = handle, !predicate.choices.isEmpty || predicate.walking != nil else { return (predicate, nil) }
         /// Whether the container has an index that begins with `columns`.
@@ -238,7 +239,9 @@ extension Database.Connection {
             guard code == SQLITE_OK else { throw DatabaseError(code: code, handle: handle) }
             return sqlite3_step(index) == SQLITE_ROW
         }
-        if !order.isEmpty, try !isIndexed(predicate.equalities + Database.indexColumns(sortedBy: order), &self) { return (predicate, nil) }
+        let walking: PredicateSQL? = predicate.walking
+        let isWalkable: Bool = try order.isEmpty || isIndexed(predicate.equalities + Database.indexColumns(sortedBy: order), &self)
+        guard isWalkable || walking != nil else { return (predicate, nil) }
         // Rows are numbered as they are added, so the last number is about how many there are.
         guard let rows: OpaquePointer = try statement(ifTablesExist: #"SELECT max(rowid) FROM container."\#(table)""#) else { return (predicate, nil) }
         defer { sqlite3_reset(rows) }
@@ -257,16 +260,17 @@ extension Database.Connection {
             guard stepped == SQLITE_ROW else { throw DatabaseError(code: stepped, handle: handle) }
             return sqlite3_column_int64(count, 0) <= most
         }
-        let walking: PredicateSQL? = predicate.walking
         if let walking {
             if try predicate.alternatives.allSatisfy({ (columns: [String]) throws -> Bool in try isIndexed(columns, &self) }),
                try isShort(#"SELECT 1 FROM container."\#(table)" AS shown WHERE \#(predicate.condition)"#, &self) { return (predicate, nil) }
             predicate = walking
         }
+        guard isWalkable else { return (predicate, nil) }
         for choice in predicate.choices where !choice.isWhole && !predicate.condition.contains("(NOT " + choice.listed) {
             if try isShort(choice.list, &self) { return (predicate, nil) }
         }
-        return (predicate.testingEach, walking == nil ? nil : most)
+        // Drafts and settled rows are read whole, which says nothing of how far the walk went.
+        return (predicate.testingEach, walking == nil || changed.contains(table) || settled.contains(table) ? nil : most)
     }
 
     /// The `WITH` that gives `predicate` what it reads through relationships, each table by its ``PredicateSQL/shown(_:)`` name as

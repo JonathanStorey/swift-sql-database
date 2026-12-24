@@ -420,6 +420,13 @@ import Versioning
         try database.commit()
         #expect(ListFetchTests.built(on: database).count == 1)
         #expect(!isSearching())
+        // Many drafts, which are read whole, do not make it go far.
+        ListFetchTests.both(context, twin) { (context: Database.Context) -> Void in context.insert(items.suffix(200)) }
+        for _ in 0..<3 { _ = try page(isRare: false) }
+        context.rollback()
+        twin.rollback()
+        try database.commit()
+        #expect(ListFetchTests.built(on: database).count == 1)
         // One that goes far asks for the sides' too, and then goes through them.
         for _ in 0..<2 { _ = try page(isRare: true) }
         #expect(!isSearching())
@@ -430,6 +437,13 @@ import Versioning
         // Where they find many, it still walks.
         _ = try page(isRare: false)
         #expect(!isSearching())
+
+        // Before another sort has its index, it searches only when that finds few.
+        let byTitle: [SortDescriptor<Item>] = [SortDescriptor(\Item.title, order: .reverse)]
+        for isRare: Bool in [true, false] {
+            try ListFetchTests.check(context, against: twin, ids: 1...600, where: predicate(isRare: isRare), sortedBy: byTitle, limit: 3)
+            #expect(isSearching() == isRare)
+        }
 
         ListFetchTests.both(context, twin) { (context: Database.Context) -> Void in
             context.delete(Item.self, id: 500)
