@@ -215,13 +215,14 @@ import Versioning
         }
     }
 
-    /// `column` of each row SQLite answers `EXPLAIN` and `query` with, for the container's items `predicate` selects.
-    static func explain(_ query: String, _ predicate: Predicate<Item>, in database: Database, column: Int32) throws -> [String] {
+    /// `column` of each row SQLite answers `EXPLAIN` and `selection` with, for the container's items `predicate` selects.
+    static func explain(_ selection: String, _ predicate: Predicate<Item>, in database: Database, column: Int32) throws -> [String] {
         let document: String = Database.Connection.document
-        let condition: String = try PredicateSQL(predicate, on: document).condition
+        let query: PredicateSQL = try PredicateSQL(predicate, on: document)
+        let condition: String = (query.testsValue ? "" : PredicateSQL.isValue(document) + " AND ") + query.condition
         return database.connection.withLock { (connection: inout Database.Connection) -> [String] in
             var statement: OpaquePointer? = nil
-            sqlite3_prepare_v2(connection.handle, #"EXPLAIN \#(query) FROM "Item" AS shown WHERE \#(PredicateSQL.isValue(document)) AND "# + condition, -1, &statement, nil)
+            sqlite3_prepare_v2(connection.handle, #"EXPLAIN \#(selection) FROM "Item" AS shown WHERE "# + condition, -1, &statement, nil)
             defer { sqlite3_finalize(statement) }
             var found: [String] = []
             while sqlite3_step(statement) == SQLITE_ROW { found.append(String(cString: sqlite3_column_text(statement, column))) }
@@ -291,6 +292,8 @@ import Versioning
         // Its own id needs none.
         #expect(try twice(#Predicate<Item> { $0.id == 3 || $0.title == title }).isEmpty)
         #expect(try isSearched(#Predicate<Item> { $0.id == 3 || $0.title == title }))
+        // Counted from the indexes alone.
+        #expect(try !ListFetchTests.explain("SELECT count(*)", #Predicate<Item> { $0.title == title || $0.rank > 2 }, in: database, column: 1).contains("Column"))
         // Beside an equality, that is what is searched.
         #expect(try twice(#Predicate<Item> { $0.isDone == false && ($0.score > 1 || $0.subtitle == title) }).isEmpty)
         // A missing value is less than none, and one that Swift cannot unwrap selects nothing.
@@ -487,6 +490,15 @@ import Versioning
         #expect(try context.fetchCount(SyncTests.Tally.self, where: byViews) == 3)
         let titles: [String] = ["Two", "Three"]
         #expect(try context.fetch(SyncTests.Tally.self, where: #Predicate<SyncTests.Tally> { titles.contains($0.title) }, sortedBy: byTitle).map(\.id) == [3, 2])
+
+        // A draft over the merge settled in memory, whose row in the container holds 5 views until it merges: each value counts once.
+        context.insert(SyncTests.Tally(id: 1, title: "Title", views: SyncTests.Tally.Views(rawValue: 5)))
+        for views: Int in 3...9 {
+            let predicate: Predicate<SyncTests.Tally> = #Predicate<SyncTests.Tally> { $0.views.rawValue == views }
+            #expect(try context.fetchCount(SyncTests.Tally.self, where: predicate) == [3: 1, 5: 1, 7: 1, 9: 1][views, default: 0])
+            #expect(try context.fetch(SyncTests.Tally.self, where: predicate).count == [3: 1, 5: 1, 7: 1, 9: 1][views, default: 0])
+        }
+        #expect(try context.fetchCount(SyncTests.Tally.self) == 4)
     }
 
     @Test func aValueThatDoesNotDecodeIsSkippedButCounted() throws {
