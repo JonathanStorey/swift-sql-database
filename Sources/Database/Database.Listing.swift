@@ -216,7 +216,8 @@ extension Database.Connection {
     /// The 50 newest notes with a label a few have are found by listing those few, and sorting them. When a quarter of them
     /// have it, walking the notes from the newest and testing each stops after about 200, where a list holds them all. So the list
     /// is counted, as far as the two cost the same: where its length squared is the limit times how many values there are.
-    /// A test that must fail, as `isEmpty` is, usually does for few, and is made of each.
+    /// A test that must fail, as `isEmpty` is, usually does for few, and is made of each, as is one whose list is read from every
+    /// relationship, which counting it would read too.
     ///
     /// Only an index in the order asked for lets a query walk, so without one, or a limit, it is always a list.
     private mutating func fastest(_ predicate: PredicateSQL?, in table: String, orderedBy order: [String], limit: Int?) throws -> PredicateSQL? {
@@ -235,7 +236,7 @@ extension Database.Connection {
         guard sqlite3_step(rows) == SQLITE_ROW else { return predicate }
         let most: Int64 = Int64((Double(limit) * Double(sqlite3_column_int64(rows, 0))).squareRoot())
         let related: String = try self.related(to: predicate)
-        for choice in predicate.choices where !predicate.condition.contains("(NOT " + choice.listed) {
+        for choice in predicate.choices where !choice.isWhole && !predicate.condition.contains("(NOT " + choice.listed) {
             // Its last parameter is one past the predicate's, as a list's limit is.
             let count: OpaquePointer = try statement(listing: related + "SELECT count(*) FROM (\(choice.list) LIMIT ?\(predicate.arguments.count + 1))")
             defer { sqlite3_reset(count); sqlite3_clear_bindings(count) }
