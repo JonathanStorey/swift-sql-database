@@ -64,9 +64,9 @@ extension Database {
             var failed: (table: String, id: Row.ID)? = nil
             do {
                 isWritten = try transaction { (connection: inout Connection) throws -> Bool in
-                    // What the links must follow once every value has merged.
+                    // What the relationships must follow once every value has merged.
                     var deleted: [(table: String, id: Row.ID)] = []
-                    var added: [Row.ID] = []
+                    var added: [(id: Row.ID, isLocal: Bool)] = []
                     for (table, local): (String, Schema?) in received {
                         let schema: Schema? = local ?? connection.schemas.values.first { (schema: Schema) -> Bool in schema.table == table }
                         if let schema { try connection.register(schema) }
@@ -74,8 +74,8 @@ extension Database {
                             let stored: Row? = try connection.fetch(id: draft.id, in: table)
                             if draft.upload == nil, draft.value == nil {
                                 if stored != nil { deleted.append((table: table, id: draft.id)) }
-                            } else if table == Link.table, draft.tag == nil, draft.upload == nil {
-                                added.append(draft.id)
+                            } else if table == Relationship.table, draft.upload == nil {
+                                added.append((id: draft.id, isLocal: draft.tag == nil))
                             }
                             if draft.tag == nil, draft.ours != nil {
                                 // The app's edit, merged over the stored row from the version it was made from, `base`.
@@ -180,7 +180,7 @@ extension Database {
                         }
                     }
 
-                    if !deleted.isEmpty || !added.isEmpty { try connection.settleLinks(deleted: deleted, added: added) }
+                    if !deleted.isEmpty || !added.isEmpty { try connection.settleRelationships(deleted: deleted, added: added, knowing: Array(drafts.schemas.values)) }
 
                     // The token, with the changes it ends, in a table of one row.
                     guard let handle: OpaquePointer = connection.handle else { throw DatabaseError.closed }

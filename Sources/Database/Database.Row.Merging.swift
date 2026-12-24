@@ -25,7 +25,7 @@ extension Database.Row {
     }
 
     /// What two sides' changes since one ancestor come to, before either merge's own rules apply: the one decision
-    /// behind saving a draft, ``merging(_:using:)``, and settling a server's version, ``merge(using:)``. Each maps
+    /// behind saving a draft, ``merging(_:using:)``, and settling a server's version, ``merge(using:isRelationship:)``. Each maps
     /// every case in its own exhaustive `switch`, so how an app's edit and a server's change differ stays in view
     /// where each is made.
     enum Outcome: Hashable, Sendable {
@@ -178,7 +178,9 @@ extension Database.Row {
             // The app's edit over a deletion restores the value, so an edit is not lost to a delete.
             value = draft.value
         case .deletedOverEdit:
-            throw Database.Failure.localMergeConflict
+            // A relationship made again outlives a removal: see `merge(using:isRelationship:)`.
+            guard entry.table == Database.Relationship.table else { throw Database.Failure.localMergeConflict }
+            return nil
         case .merge:
             guard let ours: Data = draft.value, let stored: Data = self.value else {
                 preconditionFailure("An inserted or updated row has a value.")
@@ -299,7 +301,7 @@ extension Database.Row {
                 row.failure = .schemaMismatch
                 return (row, try? decode(type))
             }
-            do throws(Database.Failure) { try row.merge(using: entry.merge) }
+            do throws(Database.Failure) { try row.merge(using: entry.merge, isRelationship: entry.table == Database.Relationship.table) }
             catch { row.failure = error }
         }
         guard let bytes: Data = row.value else { return (row, nil) }
@@ -342,7 +344,7 @@ extension Database.Row {
     /// Settles a merge the server left waiting, ``needsMerge``: merges `ours` with `theirs` from `base` by `strategy`,
     /// this device winning each conflict, so the row is ready to upload.
     ///
-    ///     try merge(using: entry.merge)
+    ///     try merge(using: entry.merge, isRelationship: false)
     ///
     /// Only ``resolve(as:using:)`` merges, as a download of a type not registered yet cannot: the merge waits for
     /// the type. Each side's change is measured against `base`, the server's
@@ -358,8 +360,10 @@ extension Database.Row {
     /// | updated | updated | Three-way merge from `base`. |
     /// | inserted | inserted | Two-way merge, as both created the id: `base` is a ``tombstone``. |
     ///
+    /// A relationship is the exception: one made again on either side outlives the other's removal, so neither failure waits.
+    ///
     /// The resolver validates the candidate before accepting it. Failure leaves the versions intact.
-    private mutating func merge(using strategy: DefaultMerge<JSONRepresentation>) throws(Database.Failure) {
+    private mutating func merge(using strategy: DefaultMerge<JSONRepresentation>, isRelationship: Bool) throws(Database.Failure) {
         guard let base else { return }
         let ancestor: Data? = base == Self.tombstone ? nil : base
         let previous: Data? = value
@@ -374,9 +378,12 @@ extension Database.Row {
             merged = value
         case .editedOverDeletion:
             // A server's deletion stops an edit made here, for the app to restore it or let it go.
-            throw .deletedOnServer
+            // A relationship made again there or here outlives a removal, as there is nothing in it for the app to settle.
+            guard isRelationship else { throw .deletedOnServer }
+            merged = value
         case .deletedOverEdit:
-            throw .localMergeConflict
+            guard isRelationship else { throw .localMergeConflict }
+            merged = theirs
         case .merge:
             guard let ours: Data = value, let theirs: Data = theirs else {
                 preconditionFailure("An inserted or updated side has a value.")

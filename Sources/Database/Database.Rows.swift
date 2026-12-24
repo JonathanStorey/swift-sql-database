@@ -150,9 +150,9 @@ extension Database.Connection {
                     CREATE INDEX main."\#(table).sending" ON "\#(table)" (modified) WHERE upload IS NOT NULL;
                     """#
             }
-            if table == Database.Link.table {
-                // Links are looked up from either end, in the drafts too, where linking many values looks up each one.
-                create += Database.Link.indexes
+            if table == Database.Relationship.table {
+                // Looked up from either end, in the drafts too, where relating many values looks up each one.
+                create += Database.Relationship.indexes
             }
             let created: Int32 = sqlite3_exec(handle, create, nil, nil, nil)
             guard created == SQLITE_OK else { throw DatabaseError(code: created, handle: handle) }
@@ -462,32 +462,9 @@ extension Database.Connection {
         switch id {
         case .string(let text):
             // Only the uppercase spelling, so reading the key back gives exactly the same string.
-            var uuid: uuid_t = (0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0)
-            let isUUID: Bool = text.utf8.count == 36 && text.utf8.withContiguousStorageIfAvailable { (utf8: UnsafeBufferPointer<UInt8>) -> Bool in
-                withUnsafeMutableBytes(of: &uuid) { (bytes: UnsafeMutableRawBufferPointer) -> Bool in
-                    var position: Int = 0
-                    for offset: Int in 0..<16 {
-                        // 8-4-4-4-12: a hyphen before bytes 4, 6, 8 and 10.
-                        if offset == 4 || offset == 6 || offset == 8 || offset == 10 {
-                            guard utf8[position] == UInt8(ascii: "-") else { return false }
-                            position += 1
-                        }
-                        var byte: UInt8 = 0
-                        for unit: UInt8 in utf8[position..<position + 2] {
-                            switch unit {
-                            case UInt8(ascii: "0")...UInt8(ascii: "9"): byte = byte << 4 | (unit - UInt8(ascii: "0"))
-                            case UInt8(ascii: "A")...UInt8(ascii: "F"): byte = byte << 4 | (unit - UInt8(ascii: "A") + 10)
-                            default: return false
-                            }
-                        }
-                        bytes[offset] = byte
-                        position += 2
-                    }
-                    return true
-                }
-            } ?? false
-            if isUUID {
-                return withUnsafeBytes(of: uuid) { (bytes: UnsafeRawBufferPointer) -> Int32 in
+            let uuid: UUID?? = text.utf8.withContiguousStorageIfAvailable { (utf8: UnsafeBufferPointer<UInt8>) -> UUID? in UUID(utf8: utf8, isCaseSensitive: true) }
+            if let uuid: UUID = uuid ?? nil {
+                return withUnsafeBytes(of: uuid.uuid) { (bytes: UnsafeRawBufferPointer) -> Int32 in
                     sqlite3_bind_blob(statement, index, bytes.baseAddress, 16, Self.transient)
                 }
             }

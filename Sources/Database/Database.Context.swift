@@ -285,7 +285,7 @@ extension Database.Context {
         let key: Database.Row.ID = Database.Row.ID(key: value.id, of: T.self)
         let schema: Database.Schema = drafts.connection.withLock { (drafts: inout Database.Connection) -> Database.Schema in drafts.draftSchema(for: T.self) }
         // Encoding tells each relationship which value it belongs to.
-        let linking: Linking? = schema.references.isEmpty ? nil : Linking(value: (type: schema.table, id: key.text, references: schema.references))
+        let linking: Linking? = schema.relationships.isEmpty ? nil : Linking(value: (type: schema.table, id: key.text, relationships: schema.relationships))
         do {
             let ours: Data = try linking.map { (linking: Linking) throws -> Data in
                 try Linking.$current.withValue(linking) { () throws -> Data in try JSONBEncoder().encode(value) }
@@ -294,11 +294,11 @@ extension Database.Context {
         } catch {
             preconditionFailure("A \(T.self) cannot be stored: \(error)")
         }
-        guard let links: [(Database.Context) throws -> Void] = linking?.links else { return }
+        guard let pending: [(Database.Context) throws -> Void] = linking?.pending else { return }
         do {
-            for link: (Database.Context) throws -> Void in links { try link(self) }
+            for relate: (Database.Context) throws -> Void in pending { try relate(self) }
         } catch {
-            preconditionFailure("A context could not keep a link: \(error)")
+            preconditionFailure("A context could not keep a relationship: \(error)")
         }
     }
 
@@ -345,9 +345,9 @@ extension Database.Context {
         // the writer lock or checking the result out as an edit.
         let draft: Database.Row? = drafts.changed.contains(schema.table) ? try drafts.fetch(id: key, in: schema.table) : nil
         guard let row: Database.Row = try draft ?? drafts.fetch(id: key, in: schema.table, of: "container") else { return nil }
-        guard !schema.references.isEmpty else { return draft == nil ? row.read(type, using: schema) : try? row.decode(type) }
+        guard !schema.relationships.isEmpty else { return draft == nil ? row.read(type, using: schema) : try? row.decode(type) }
         // Decoded here from the row's bytes alone, so nothing else holds it, which the compiler cannot see through a closure.
-        nonisolated(unsafe) let value: T? = Linking.$current.withValue(Linking(value: (type: schema.table, id: key.text, references: schema.references), isDecoding: true)) { () -> T? in
+        nonisolated(unsafe) let value: T? = Linking.$current.withValue(Linking(value: (type: schema.table, id: key.text, relationships: schema.relationships), isDecoding: true)) { () -> T? in
             draft == nil ? row.read(type, using: schema) : try? row.decode(type)
         }
         return value
@@ -472,10 +472,11 @@ extension Database.Context {
             // One snapshot of the container for server merges and the query, so both read the same commit.
             try drafts.snapshot { (drafts: inout Database.Connection) throws -> [T] in
                 let schema: Database.Schema = try update(type, drafts: &drafts)
-                guard !schema.references.isEmpty else { return try drafts.fetch(type, in: schema.table, where: condition, orderedBy: order, limit: limit) }
+                let linking: Linking? = schema.relationships.isEmpty ? nil : Linking(value: (type: schema.table, id: "", relationships: schema.relationships), isDecoding: true)
                 // Nothing else holds the values, as in `value(of:key:drafts:)`.
-                nonisolated(unsafe) let values: [T] = try Linking.$current.withValue(Linking(value: (type: schema.table, id: "", references: schema.references), isDecoding: true)) { () throws -> [T] in
-                    try drafts.fetch(type, in: schema.table, where: condition, orderedBy: order, limit: limit)
+                nonisolated(unsafe) var values: [T] = []
+                try Linking.$current.withValue(linking) { () throws -> Void in
+                    try drafts.forEachValue(of: type, in: schema.table, where: condition, orderedBy: order, limit: limit) { (_: Database.Row.ID, value: T) -> Void in values.append(value) }
                 }
                 return values
             }

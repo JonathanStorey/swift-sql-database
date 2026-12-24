@@ -4,7 +4,7 @@ import Testing
 
 /// What a `@Reference` costs: on a type that has one, and on the one lookup behind each read, as links grow.
 extension Benchmarks {
-    @Suite struct References {
+    @Suite struct Relationships {
         struct Author: Codable, Identifiable, Sendable {
             var id: UUID = UUID()
             var name: String
@@ -149,7 +149,7 @@ extension Benchmarks {
                 }
             }
             Benchmark.check("\(name): replace and save, one per save", nanoseconds: replace / 100)
-            #expect(try context.fetchCount(Database.Link.self) == count)
+            #expect(try context.fetchCount(Database.Relationship.self) == count)
 
             // An author no book refers to, then those every hundredth book does.
             let strangers: [Author] = (0..<100).map { Author(name: "Stranger \($0)") }
@@ -159,7 +159,7 @@ extension Benchmarks {
             Benchmark.check("\(name): delete a value with no links", nanoseconds: Benchmark.nanoseconds(unlinked) / 100)
             let linked: Duration = try clock.measure { for author: Author in authors { context.delete(Author.self, id: author.id) }; try context.save() }
             Benchmark.check("\(name): delete the authors, per link", nanoseconds: Benchmark.nanoseconds(linked) / each)
-            #expect(try context.fetchCount(Database.Link.self) == 0)
+            #expect(try context.fetchCount(Database.Relationship.self) == 0)
         }
     }
 }

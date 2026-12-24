@@ -7,9 +7,9 @@ extension Database {
     ///
     /// The id is kept beside the schema because `JSONSchema.id` writes and hashes the whole schema on every access.
     /// The merge records the type's `Mergeable` values and `Identifiable` elements once, so each merge of its rows
-    /// follows them at no extra cost. `references` are the type's `@Reference` properties, so that a type with none
+    /// follows them at no extra cost. `relationships` are the type's `@Reference` properties, so that a type with none
     /// reads and writes as if there were no such thing.
-    typealias Schema = (id: JSONSchema.ID, table: String, schema: JSONSchema, type: any (Codable & SendableMetatype).Type, merge: DefaultMerge<JSONRepresentation>, references: References)
+    typealias Schema = (id: JSONSchema.ID, table: String, schema: JSONSchema, type: any (Codable & SendableMetatype).Type, merge: DefaultMerge<JSONRepresentation>, relationships: RelationshipProperties)
 
     /// The schema of `type`, inferred from the type alone: no database is involved, and nothing is kept.
     ///
@@ -21,7 +21,7 @@ extension Database {
         // Inferring it decodes the type, so its relationships are heard as they are when it is read.
         let linking: Linking = Linking(isDecoding: true, isLearning: true)
         let schema: JSONSchema = try Linking.$current.withValue(linking) { () throws -> JSONSchema in try JSONSchema(for: type) }
-        return (id: schema.id, table: table, schema: schema, type: type, merge: DefaultMerge(favoring: .ours, for: type), references: linking.declared?.isEmpty ?? true ? [:] : try references(of: type))
+        return (id: schema.id, table: table, schema: schema, type: type, merge: DefaultMerge(favoring: .ours, for: type), relationships: linking.declared?.isEmpty ?? true ? [:] : try relationships(of: type))
     }
 
     /// Makes `types` known to the database ahead of their first use, as an app may at launch: optional, and

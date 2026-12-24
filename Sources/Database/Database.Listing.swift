@@ -194,24 +194,26 @@ extension Database.Connection {
         return statement
     }
 
-    /// The values of `type` a context shows in `table`, those `predicate` selects or all, sorted by `order` then by
-    /// id, at most `limit`, as ``list(_:where:orderedBy:limit:selecting:)`` reads them. A value that does not decode as
-    /// `type` is never returned.
+    /// Runs `body` on each value of `type` a context shows in `table`, with its id, those `predicate` selects or all, sorted
+    /// by `order` then by id, at most `limit`, as ``list(_:where:orderedBy:limit:selecting:)`` reads them. A value that
+    /// does not decode as `type` is skipped.
     ///
     ///     let query: PredicateSQL = try PredicateSQL(predicate, on: Database.Connection.document)
-    ///     let notes: [Note] = try drafts.fetch(Note.self, in: "Note", where: query, orderedBy: ["(coalesce(ours, theirs) ->> '$.title') COLLATE SWIFT"], limit: 50)
+    ///     try drafts.forEachValue(of: Note.self, in: "Note", where: query, orderedBy: ["(coalesce(ours, theirs) ->> '$.title') COLLATE SWIFT"], limit: 50) { notes.append($1) }
     ///
     /// Each value is decoded in place, from SQLite's own buffer. A value that does not decode, or decodes with another
     /// id, takes no place in the limit: when a sorted page meets one, the query runs once more in the same snapshot,
     /// without a limit, skipping the rows already read, as the id breaks every tie in its order.
-    mutating func fetch<T: Decodable & SendableMetatype>(_ type: T.Type, in table: String, where predicate: PredicateSQL?, orderedBy order: [String], limit: Int?) throws -> sending [T] {
+    mutating func forEachValue<T: Decodable & Identifiable & SendableMetatype>(
+        of type: T.Type, in table: String, where predicate: PredicateSQL?, orderedBy order: [String] = [], limit: Int? = nil, _ body: (Database.Row.ID, T) -> Void
+    ) throws where T.ID: Encodable {
         guard let handle: OpaquePointer = handle else { throw DatabaseError.closed }
-        if limit == 0 { return [] }
+        if limit == 0 { return }
         // A sorted page lets SQLite keep only the first `limit` rows as it sorts. Unsorted, one pass reads rows until
         // enough decode, so it needs no limit.
         var bound: Int? = order.isEmpty ? nil : limit
         var skipped: Int = 0
-        var values: [T] = []
+        var count: Int = 0
         let decoder: JSONBDecoder = JSONBDecoder()
         // Told each row it reads, when the type has relationships.
         let linking: Linking? = Linking.current
@@ -225,13 +227,14 @@ extension Database.Connection {
                 // isolation region and can be sent to the caller.
                 let address: Int = Int(bitPattern: sqlite3_column_blob(statement, 0))
                 if read > skipped, let bytes: UnsafeRawPointer = UnsafeRawPointer(bitPattern: address) {
-                    let count: Int = Int(sqlite3_column_bytes(statement, 0))
-                    let id: Database.Row.ID? = try linking.map { (_: Linking) throws -> Database.Row.ID in try Self.rowID(statement, 1) }
-                    if let id { linking?.value?.id = id.text }
-                    if let value: T = try? decoder.decode(type, from: UnsafeRawBufferPointer(start: bytes, count: count)),
-                       Database.Row.matches(value, id: try id ?? Self.rowID(statement, 1)) {
-                        values.append(value)
-                        if values.count == limit { return values }
+                    let document: UnsafeRawBufferPointer = UnsafeRawBufferPointer(start: bytes, count: Int(sqlite3_column_bytes(statement, 0)))
+                    let id: Database.Row.ID = try Self.rowID(statement, 1)
+                    linking?.value?.id = id.text
+                    // Another record's value, whose id is not the row's, is skipped too.
+                    if let value: T = try? decoder.decode(type, from: document), try Database.Row.ID(id: value.id) == id {
+                        body(id, value)
+                        count += 1
+                        if count == limit { return }
                     }
                 }
                 stepped = sqlite3_step(statement)
@@ -242,7 +245,6 @@ extension Database.Connection {
             skipped = read
             bound = nil
         }
-        return values
     }
 
     /// How many values a context shows in `table`, those `predicate` selects or all, as

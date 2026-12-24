@@ -76,8 +76,8 @@ import Versioning
     static let bob: Author = Author(id: 2, name: "Bob")
 
     /// Every link `database` holds, deleted ones left out.
-    static func links(_ database: Database) throws -> [Database.Link] {
-        try Database.Context(database).fetch(Database.Link.self)
+    static func relationships(_ database: Database) throws -> [Database.Relationship] {
+        try Database.Context(database).fetch(Database.Relationship.self)
     }
 
     // MARK: Linking
@@ -100,10 +100,10 @@ import Versioning
         #expect(try context.fetch(book.editor) == nil)
         // The author came along, and nothing is in the database until the save.
         #expect(try context.fetch(Author.self, id: 1) == Self.ann)
-        #expect(try Self.links(database).isEmpty)
+        #expect(try Self.relationships(database).isEmpty)
         try context.save()
         #expect(try context.fetch(book.author) == Self.ann)
-        #expect(try Self.links(database).count == 1)
+        #expect(try Self.relationships(database).count == 1)
         #expect(!context.hasChanges)
     }
 
@@ -141,7 +141,7 @@ import Versioning
         context.insert(edited)
         #expect(try context.fetch(book.author) == Self.bob)
         try context.save()
-        #expect(try Self.links(database).count == 1)
+        #expect(try Self.relationships(database).count == 1)
         #expect(try context.fetch(Book.self, id: book.id)?.title == "Emma, revised")
     }
 
@@ -156,7 +156,7 @@ import Versioning
         #expect(try Database.Context(database).fetch(book.author) == Self.ann)
         try context.save()
         #expect(try Database.Context(database).fetch(book.author) == Self.bob)
-        #expect(try Self.links(database).count == 1)
+        #expect(try Self.relationships(database).count == 1)
         // Neither author was deleted.
         #expect(try context.fetchCount(Author.self) == 2)
     }
@@ -209,7 +209,7 @@ import Versioning
         #expect(try context.fetch(book.author) == nil)
         #expect(try context.fetch(book.editor) == Self.ann)
         #expect(try context.fetch(Author.self, id: 1) == Self.ann)
-        #expect(try Self.links(database).count == 1)
+        #expect(try Self.relationships(database).count == 1)
     }
 
     @Test func aLinkMadeAndRemovedBeforeSavingLeavesNoRow() throws {
@@ -220,8 +220,8 @@ import Versioning
         try context.remove(Self.ann, from: book.author)
         #expect(try context.fetch(book.author) == nil)
         try context.save()
-        #expect(try Self.links(database).isEmpty)
-        #expect(try !Database.Context(database).fetchPending().contains { (type: String, _: Database.Row) -> Bool in type == Database.Link.table })
+        #expect(try Self.relationships(database).isEmpty)
+        #expect(try !Database.Context(database).fetchPending().contains { (type: String, _: Database.Row) -> Bool in type == Database.Relationship.table })
     }
 
     @Test func rollbackDropsLinks() throws {
@@ -285,12 +285,12 @@ import Versioning
     }
 
     @Test func aTypeTellsItsOtherSides() throws {
-        let references: Database.References = try Database.references(of: Passport.self)
+        let relationships: Database.RelationshipProperties = try Database.relationships(of: Passport.self)
         let person: String = Database.tableName(for: Person.self)
-        #expect(references.mapValues(\.inverse) == ["holder": "passport", "second": "spare"])
-        #expect(references.values.allSatisfy { (reference: (target: String, inverse: String?)) -> Bool in reference.target == person })
-        #expect(try Database.references(of: Person.self).mapValues(\.inverse) == ["passport": nil, "spare": nil])
-        #expect(try Database.references(of: Page.self).mapValues(\.inverse) == ["next": nil, "previous": "next"])
+        #expect(relationships.mapValues(\.inverse) == ["holder": "passport", "second": "spare"])
+        #expect(relationships.values.allSatisfy { (reference: (target: String, isToOne: Bool, inverse: String?)) -> Bool in reference.target == person })
+        #expect(try Database.relationships(of: Person.self).mapValues(\.inverse) == ["passport": nil, "spare": nil])
+        #expect(try Database.relationships(of: Page.self).mapValues(\.inverse) == ["next": nil, "previous": "next"])
     }
 
     @Test(arguments: [true, false]) func bothSidesShowALinkMadeFromEither(isFirst: Bool) throws {
@@ -305,10 +305,10 @@ import Versioning
         try pair.expect(["a", nil, nil])
         #expect(try pair.context.fetch(pair.people[0].spare) == nil)
         #expect(try pair.context.fetch(pair.passports[0].spareOwner) == nil)
-        // The link starts at the side without `from:`, whichever made it.
-        let links: [Database.Link] = try Self.links(pair.database)
-        #expect(links.map(\.source.property) == ["passport"])
-        #expect(links.map(\.target.property) == ["holder"])
+        // The source is the side without `from:`, whichever made it.
+        let relationships: [Database.Relationship] = try Self.relationships(pair.database)
+        #expect(relationships.map(\.source.id) == ["1"])
+        #expect(relationships.map(\.property) == ["passport"])
         // Linking the two again, from either side, makes nothing.
         try pair.context.insert(pair.passports[0], into: pair.people[0].passport)
         try pair.context.insert(pair.people[0], into: pair.passports[0].owner)
@@ -328,7 +328,7 @@ import Versioning
         try pair.expect(["b", nil, nil])
         try pair.context.save()
         try pair.expect(["b", nil, nil])
-        #expect(try Self.links(pair.database).count == 1)
+        #expect(try Self.relationships(pair.database).count == 1)
     }
 
     @Test(arguments: [true, false]) func eitherSideRemovesTheLink(isFirst: Bool) throws {
@@ -345,7 +345,7 @@ import Versioning
         }
         try pair.expect([nil, nil, nil])
         try pair.context.save()
-        #expect(try Self.links(pair.database).isEmpty)
+        #expect(try Self.relationships(pair.database).isEmpty)
     }
 
     @Test(arguments: [true, false]) func aNewValueLinksFromEitherSide(isFirst: Bool) throws {
@@ -361,7 +361,7 @@ import Versioning
         let passport: Passport = try #require(try context.fetch(Passport.self, id: "a"))
         #expect(try context.fetch(person.passport)?.id == "a")
         #expect(try context.fetch(passport.owner)?.id == 1)
-        #expect(try Self.links(database).count == 1)
+        #expect(try Self.relationships(database).count == 1)
     }
 
     @Test(arguments: [true, false]) func deletingEitherSideClearsTheOther(isFirst: Bool) throws {
@@ -372,7 +372,7 @@ import Versioning
         try pair.context.save()
         #expect(try pair.context.fetch(pair.people[0].passport) == nil)
         #expect(try pair.context.fetch(pair.passports[0].owner) == nil)
-        #expect(try Self.links(pair.database).isEmpty)
+        #expect(try Self.relationships(pair.database).isEmpty)
     }
 
     @Test func twoPropertiesOfOneTypeAreTheTwoSides() throws {
@@ -399,27 +399,27 @@ import Versioning
     /// Links an app saved while each side stood alone are one relationship once it adds `from:`, whichever side made them.
     @Test(arguments: [true, false]) func linksSavedBeforeFromStillCount(isFirst: Bool) throws {
         let pair: Pair = try Pair()
-        let person: Database.Link.End = Database.Link.End(type: Database.tableName(for: Person.self), id: "1", property: "passport")
-        let passport: Database.Link.End = Database.Link.End(type: Database.tableName(for: Passport.self), id: "a", property: "holder")
+        let person: Database.Relationship.End = Database.Relationship.End(type: Database.tableName(for: Person.self), id: "1")
+        let passport: Database.Relationship.End = Database.Relationship.End(type: Database.tableName(for: Passport.self), id: "a")
         // As a type with a plain `@Reference` saves it: from its own property, to a value with none.
-        let source: Database.Link.End = isFirst ? person : passport
-        let target: Database.Link.End = isFirst ? passport : person
-        pair.context.insert(Database.Link(id: "old", source: source, target: Database.Link.End(type: target.type, id: target.id), added: Date(timeIntervalSince1970: 0)))
+        let source: Database.Relationship.End = isFirst ? person : passport
+        let target: Database.Relationship.End = isFirst ? passport : person
+        pair.context.insert(Database.Relationship(source: source, property: isFirst ? "passport" : "holder", target: target, added: Date(timeIntervalSince1970: 0)))
         try pair.context.save()
         try pair.expect(["a", nil, nil])
         try pair.context.insert(pair.people[1], into: pair.passports[0].owner)
         try pair.context.save()
         try pair.expect([nil, "a", nil])
-        #expect(try Self.links(pair.database).count == 1)
+        #expect(try Self.relationships(pair.database).count == 1)
     }
 
     /// Two devices can leave several links on one property. Both sides show the same one, and the next change ends them all.
     @Test func bothSidesAgreeWhenLinksCompete() throws {
         let pair: Pair = try Pair()
         func add(_ person: Int, _ passport: String, at seconds: Double) {
-            let source: Database.Link.End = Database.Link.End(type: Database.tableName(for: Person.self), id: "\(person)", property: "passport")
-            let target: Database.Link.End = Database.Link.End(type: Database.tableName(for: Passport.self), id: passport, property: "holder")
-            pair.context.insert(Database.Link(id: "\(person)\(passport)", source: source, target: target, added: Date(timeIntervalSince1970: seconds)))
+            let source: Database.Relationship.End = Database.Relationship.End(type: Database.tableName(for: Person.self), id: "\(person)")
+            let target: Database.Relationship.End = Database.Relationship.End(type: Database.tableName(for: Passport.self), id: passport)
+            pair.context.insert(Database.Relationship(source: source, property: "passport", target: target, added: Date(timeIntervalSince1970: seconds)))
         }
         add(1, "a", at: 1)
         add(2, "a", at: 2)
@@ -430,7 +430,7 @@ import Versioning
         try pair.context.insert(pair.passports[0], into: pair.people[2].passport)
         try pair.context.save()
         try pair.expect([nil, "b", "a"])
-        #expect(try Self.links(pair.database).count == 2)
+        #expect(try Self.relationships(pair.database).count == 2)
     }
 
     struct Stranger: Codable, Identifiable, Sendable {
@@ -474,7 +474,7 @@ import Versioning
     }
 
     @Test func aNestedReferenceLeavesThePairAlone() throws {
-        #expect(try Database.references(of: Desk.self).mapValues(\.inverse) == ["next": nil, "previous": "next"])
+        #expect(try Database.relationships(of: Desk.self).mapValues(\.inverse) == ["next": nil, "previous": "next"])
     }
 
     /// A value holds the one it was made with only until its first insert.
@@ -502,10 +502,10 @@ import Versioning
 
     @Test func aFromThatDoesNotMatchThrows() throws {
         // `Person.passport` refers to a `Passport`, not to a `Stranger`.
-        #expect(throws: DatabaseError.self) { try Database.references(of: Stranger.self) }
-        #expect(throws: DatabaseError.self) { try Database.references(of: Twice.self) }
-        #expect(throws: DatabaseError.self) { try Database.references(of: Left.self) }
-        #expect(throws: DatabaseError.self) { try Database.references(of: Marked.self) }
+        #expect(throws: DatabaseError.self) { try Database.relationships(of: Stranger.self) }
+        #expect(throws: DatabaseError.self) { try Database.relationships(of: Twice.self) }
+        #expect(throws: DatabaseError.self) { try Database.relationships(of: Left.self) }
+        #expect(throws: DatabaseError.self) { try Database.relationships(of: Marked.self) }
     }
 
     /// Links, unlinks, deletions, saves and rollbacks from either side at random, against the pairs they should leave.
@@ -543,7 +543,7 @@ import Versioning
             try pair.expect(model)
         }
         try pair.context.save()
-        #expect(try Self.links(pair.database).count == model.compactMap { $0 }.count)
+        #expect(try Self.relationships(pair.database).count == model.compactMap { $0 }.count)
     }
 
     // MARK: Contexts
@@ -563,7 +563,7 @@ import Versioning
         #expect(try two.fetch(book.author) == Self.bob)
         try two.save()
         #expect(try one.fetch(book.author) == Self.bob)
-        #expect(try Self.links(database).count == 1)
+        #expect(try Self.relationships(database).count == 1)
     }
 
     @Test func theLastOfTwoContextsToLinkWins() throws {
@@ -582,7 +582,7 @@ import Versioning
         try one.remove(Self.bob, from: book.author)
         try one.save()
         #expect(try two.fetch(book.author) == nil)
-        #expect(try Self.links(database).isEmpty)
+        #expect(try Self.relationships(database).isEmpty)
     }
 
     // MARK: Deleting
@@ -596,7 +596,7 @@ import Versioning
         context.delete(Author.self, id: 1)
         #expect(try context.fetch(book.author) == nil)
         try context.save()
-        #expect(try Self.links(database).isEmpty)
+        #expect(try Self.relationships(database).isEmpty)
         #expect(try context.fetch(Book.self, id: book.id) != nil)
         // An author made later with the same id is another author.
         context.insert(Self.ann)
@@ -614,7 +614,7 @@ import Versioning
         try context.save()
         context.delete(Book.self, id: emma.id)
         try context.save()
-        #expect(try Self.links(database).count == 1)
+        #expect(try Self.relationships(database).count == 1)
         #expect(try context.fetch(persuasion.author) == Self.ann)
         #expect(try context.fetchCount(Author.self) == 2)
     }
@@ -645,7 +645,7 @@ import Versioning
         try one.save()
         try two.save()
         #expect(try two.fetch(book.author) == nil)
-        #expect(try Self.links(database).isEmpty)
+        #expect(try Self.relationships(database).isEmpty)
     }
 
     @Test func aLinkFromAValueNeverSavedIsDropped() throws {
@@ -655,7 +655,7 @@ import Versioning
         context.insert(book)
         context.delete(Book.self, id: book.id)
         try context.save()
-        #expect(try Self.links(database).isEmpty)
+        #expect(try Self.relationships(database).isEmpty)
         #expect(try context.fetch(Author.self, id: 1) == Self.ann)
     }
 
@@ -707,7 +707,7 @@ import Versioning
         context.rollback()
         context.delete(Seat.self, id: seat.id)
         try context.save()
-        #expect(try Self.links(database).isEmpty)
+        #expect(try Self.relationships(database).isEmpty)
     }
 
     @Test(arguments: ["", "12", "-3", "{", "{\"row\":1}", "[1]", "O'Hara \"Ω\"", "6C0C0A2E-6D0E-4B3C-9A36-0D9D7E3C9B51"])
@@ -720,7 +720,7 @@ import Versioning
         #expect(try context.fetch(child.parent)?.id == id)
         context.delete(Folder.self, id: id)
         try context.save()
-        #expect(try Self.links(database).isEmpty)
+        #expect(try Self.relationships(database).isEmpty)
     }
 
     @Test(arguments: [0, -7, Int.max, Int.min]) func anyWholeNumberIDLinks(id: Int) throws {
@@ -748,9 +748,9 @@ import Versioning
 
     @Test func theSchemaIsThatOfTheTypeWithoutIt() throws {
         #expect(try Database.schema(for: Book.self).schema == Database.schema(for: PlainBook.self).schema)
-        #expect(try !Database.schema(for: Book.self).references.isEmpty)
-        #expect(try Database.schema(for: PlainBook.self).references.isEmpty)
-        #expect(try Database.schema(for: Database.Link.self).references.isEmpty)
+        #expect(try !Database.schema(for: Book.self).relationships.isEmpty)
+        #expect(try Database.schema(for: PlainBook.self).relationships.isEmpty)
+        #expect(try Database.schema(for: Database.Relationship.self).relationships.isEmpty)
     }
 
     @Test func linkingLeavesTheValueUnchanged() throws {
@@ -850,14 +850,16 @@ import Versioning
         // Both in the drafts and, after the save, in the database.
         for database: Database in [context.drafts, context.container] {
             // The type of the source is the type of the near end from that side, so its index holds it once.
-            for (side, queries, terms): (String, (own: String, saved: String, undrafted: String), Int) in [("source", Database.Link.queries[0], 3), ("target", Database.Link.queries[1], 4)] {
+            for (side, queries, terms): (String, Database.Relationship.Queries, Int) in [
+                ("source", Database.Relationship.queries[0], 3), ("target", Database.Relationship.queries[1], 4), ("source", Database.Relationship.pairs[0], 4), ("target", Database.Relationship.pairs[1], 5)
+            ] {
                 try database.connection.withLock { (connection: inout Database.Connection) throws -> Void in
                     let plan: OpaquePointer = try connection.statement("EXPLAIN QUERY PLAN \(queries.own)")
                     try #require(sqlite3_step(plan) == SQLITE_ROW)
                     let search: String = String(cString: sqlite3_column_text(plan, 3))
                     sqlite3_reset(plan)
                     let test: String = Array(repeating: "<expr>=?", count: terms).joined(separator: " AND ")
-                    #expect(search.hasSuffix("INDEX \(Database.Link.table).\(side) (\(test))"), "\(search)")
+                    #expect(search.hasSuffix("INDEX \(Database.Relationship.table).\(side) (\(test))"), "\(search)")
 
                     // The steps SQLite takes: cursor 0 is the table, and no step reads a column through it.
                     let steps: OpaquePointer = try connection.statement("EXPLAIN \(queries.own)")
@@ -871,6 +873,27 @@ import Versioning
             }
             try context.save()
         }
+    }
+
+    /// The id is the same on every device and version, or each would keep its own row. It covers all but the date.
+    @Test func theIDIsTheChecksumOfBothEnds() throws {
+        let book: Database.Relationship.End = Database.Relationship.End(type: "Book", id: "b")
+        let ann: Database.Relationship.End = Database.Relationship.End(type: "Author", id: "a")
+        let written: Database.Relationship = Database.Relationship(source: book, property: "author", target: ann, added: Date(timeIntervalSince1970: 0))
+        #expect(written.id == Database.Relationship(source: book, property: "author", target: ann).id)
+        #expect(written.id.uuidString == "FA445A6F-9796-48CF-DC41-B38C125E9F44")
+        let others: [Database.Relationship] = [
+            Database.Relationship(source: ann, property: "author", target: book),
+            Database.Relationship(source: book, property: "editor", target: ann),
+            Database.Relationship(source: Database.Relationship.End(type: "Book", id: "ba"), property: "uthor", target: ann),
+            Database.Relationship(source: book, property: "author", target: Database.Relationship.End(type: "Author", id: "A")),
+        ]
+        #expect(Set(others.map(\.id) + [written.id]).count == 5)
+        // The later of two versions wins, but one only one side changed is that side's.
+        let later: Database.Relationship = Database.Relationship(source: book, property: "author", target: ann, added: Date(timeIntervalSince1970: 1))
+        #expect(written.merging(with: later).added == later.added)
+        #expect(later.merging(with: written).added == later.added)
+        #expect(written.merging(with: later, from: later).added == written.added)
     }
 
     @Test func linksSurviveClosingTheFile() throws {
@@ -948,7 +971,7 @@ import Versioning
             for book: Book in books { #expect(try context.fetch(book.author)?.id == shown[book.id]) }
         }
         try context.save()
-        #expect(try Self.links(database).count == shown.count)
+        #expect(try Self.relationships(database).count == shown.count)
     }
 }
 

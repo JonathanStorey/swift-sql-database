@@ -55,8 +55,8 @@ extension TestDevice {
     }
 
     /// Every link this device holds that is not deleted.
-    func links() throws -> [Database.Link] {
-        try app.fetch(Database.Link.self)
+    func relationships() throws -> [Database.Relationship] {
+        try app.fetch(Database.Relationship.self)
     }
 }
 
@@ -83,15 +83,15 @@ extension Scenarios {
             for _ in 0..<3 { for device: TestDevice in devices { try device.sync() } }
             let books: String = Database.tableName(for: LinkedBook.self)
             let authors: String = Database.tableName(for: LinkedAuthor.self)
-            let held: [Set<String>] = try devices.map { (device: TestDevice) throws -> Set<String> in Set(try device.links().map(\.id)) }
+            let held: [Set<UUID>] = try devices.map { (device: TestDevice) throws -> Set<UUID> in Set(try device.relationships().map(\.id)) }
             let live: Set<TestServer.Key> = server.state.withLock { (state: inout TestServer.State) -> Set<TestServer.Key> in
                 Set(state.records.filter { $0.value.json != nil }.keys)
             }
-            #expect(held.allSatisfy { (ids: Set<String>) -> Bool in ids == held[0] })
-            #expect(live.count { (key: TestServer.Key) -> Bool in key.type == Database.Link.table } == held[0].count)
-            for link: Database.Link in try devices[0].links() {
-                #expect(live.contains(TestServer.Key(type: books, id: .string(link.source.id))))
-                #expect(live.contains(TestServer.Key(type: authors, id: .string(link.target.id))))
+            #expect(held.allSatisfy { (ids: Set<UUID>) -> Bool in ids == held[0] })
+            #expect(live.count { (key: TestServer.Key) -> Bool in key.type == Database.Relationship.table } == held[0].count)
+            for relationship: Database.Relationship in try devices[0].relationships() {
+                #expect(live.contains(TestServer.Key(type: books, id: .string(relationship.source.id))))
+                #expect(live.contains(TestServer.Key(type: authors, id: .string(relationship.target.id))))
             }
             for device: TestDevice in devices { #expect(try device.waiting().isEmpty) }
         }
@@ -157,7 +157,7 @@ extension Scenarios {
                 try phone.save()
                 try Self.settle(server, phone, mac)
                 for device: TestDevice in [phone, mac] { #expect(try device.author(ofBook: "b1") == nil) }
-                #expect(try phone.links().isEmpty)
+                #expect(try phone.relationships().isEmpty)
             }
         }
 
@@ -172,7 +172,7 @@ extension Scenarios {
                 try phone.save()
                 try Self.settle(server, phone, mac)
                 for device: TestDevice in [phone, mac] { #expect(try device.author(ofBook: "b1") == nil) }
-                #expect(try mac.links().isEmpty)
+                #expect(try mac.relationships().isEmpty)
             }
         }
 
@@ -188,6 +188,27 @@ extension Scenarios {
             }
         }
 
+        /// One device clears the author while the other clears it and gives the same one again. The two touch one
+        /// relationship, and the one given again stays, with nothing left waiting for the app.
+        @Test(arguments: [true, false]) func anAuthorGivenAgainOutlivesItsRemovalElsewhere(removalFirst: Bool) throws {
+            try Scenarios.play {
+                let (server, phone, mac): (TestServer, TestDevice, TestDevice) = try Self.pair()
+                for device: TestDevice in [phone, mac] {
+                    let book: LinkedBook = try #require(try device.app.fetch(LinkedBook.self, id: "b1"))
+                    try device.app.remove(LinkedAuthor(id: "ann", name: "ann"), from: book.author)
+                    try device.save()
+                }
+                try mac.link(book: "b1", to: "ann")
+                for _ in 0..<4 { for device: TestDevice in removalFirst ? [phone, mac] : [mac, phone] { try device.sync() } }
+                for device: TestDevice in [phone, mac] {
+                    #expect(try device.author(ofBook: "b1") == "ann")
+                    #expect(try device.relationships().count == 1)
+                    #expect(try device.app.failures(of: Database.Relationship.self).isEmpty)
+                }
+                try Self.settle(server, phone, mac)
+            }
+        }
+
         @Test func deletingAnAuthorClearsItOnEveryDevice() throws {
             try Scenarios.play {
                 let (server, phone, mac): (TestServer, TestDevice, TestDevice) = try Self.pair()
@@ -198,7 +219,7 @@ extension Scenarios {
                     #expect(try device.author(ofBook: "b1") == nil)
                     #expect(try device.app.fetch(LinkedBook.self, id: "b1") != nil)
                 }
-                #expect(try mac.links().isEmpty)
+                #expect(try mac.relationships().isEmpty)
             }
         }
 
@@ -227,7 +248,7 @@ extension Scenarios {
                     #expect(try device.app.fetch(LinkedBook.self, id: "b2")?.title == "Persuasion")
                     #expect(try device.author(ofBook: "b2") == nil)
                 }
-                #expect(try phone.links().isEmpty)
+                #expect(try phone.relationships().isEmpty)
             }
         }
 
@@ -237,12 +258,12 @@ extension Scenarios {
                 let (server, _, _): (TestServer, TestDevice, TestDevice) = try Self.pair()
                 let changes: [(key: TestServer.Key, record: TestServer.Record)] = server.changes(since: 0).changes
                 let late: TestDevice = try TestDevice(server)
-                for isLink: Bool in [true, false] {
-                    for (key, record): (TestServer.Key, TestServer.Record) in changes where (key.type == Database.Link.table) == isLink {
+                for isRelationship: Bool in [true, false] {
+                    for (key, record): (TestServer.Key, TestServer.Record) in changes where (key.type == Database.Relationship.table) == isRelationship {
                         try late.inbox.insert(json: #require(record.json), id: key.id, tag: TestServer.tag(record.version), type: key.type)
                     }
                     try late.inbox.save()
-                    #expect(try late.author(ofBook: "b1") == (isLink ? nil : "ann"))
+                    #expect(try late.author(ofBook: "b1") == (isRelationship ? nil : "ann"))
                 }
                 #expect(try late.waiting().isEmpty)
             }
@@ -260,7 +281,7 @@ extension Scenarios {
                     // Deleting the author in a launch that never linked anything still clears the link.
                     phone.app.delete(LinkedAuthor.self, id: "ann")
                     try phone.save()
-                    #expect(try phone.links().isEmpty)
+                    #expect(try phone.relationships().isEmpty)
                     try Self.settle(server, phone)
                 }
             }
@@ -297,7 +318,7 @@ extension Scenarios {
                 try phone.save()
                 for _ in 0..<3 { for device: TestDevice in [phone, mac] { try device.sync() } }
                 for device: TestDevice in [phone, mac] { #expect(try device.passports().isEmpty) }
-                #expect(try mac.links().isEmpty)
+                #expect(try mac.relationships().isEmpty)
             }
         }
 
@@ -331,8 +352,8 @@ extension Scenarios {
                 for _ in 0..<4 { for device: TestDevice in devices { try device.sync() } }
                 let seen: Set<[String: String]> = Set(try devices.map { (device: TestDevice) throws -> [String: String] in try device.passports() })
                 #expect(seen.count == 1, "devices show \(seen)")
-                let held: [Set<String>] = try devices.map { (device: TestDevice) throws -> Set<String> in Set(try device.links().map(\.id)) }
-                #expect(held.allSatisfy { (ids: Set<String>) -> Bool in ids == held[0] })
+                let held: [Set<UUID>] = try devices.map { (device: TestDevice) throws -> Set<UUID> in Set(try device.relationships().map(\.id)) }
+                #expect(held.allSatisfy { (ids: Set<UUID>) -> Bool in ids == held[0] })
             }
         }
 
@@ -367,8 +388,8 @@ extension Scenarios {
                     let seen: Set<String?> = Set(try devices.map { (device: TestDevice) throws -> String? in try device.author(ofBook: book) })
                     #expect(seen.count == 1, "\(book) has authors \(seen)")
                 }
-                let held: [Set<String>] = try devices.map { (device: TestDevice) throws -> Set<String> in Set(try device.links().map(\.id)) }
-                #expect(held.allSatisfy { (ids: Set<String>) -> Bool in ids == held[0] })
+                let held: [Set<UUID>] = try devices.map { (device: TestDevice) throws -> Set<UUID> in Set(try device.relationships().map(\.id)) }
+                #expect(held.allSatisfy { (ids: Set<UUID>) -> Bool in ids == held[0] })
             }
         }
     }

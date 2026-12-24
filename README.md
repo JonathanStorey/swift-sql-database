@@ -108,7 +108,7 @@ struct Book: Codable, Identifiable {
 
 let jane: Author = Author(name: "Jane")
 let book: Book = Book(title: "Emma", author: jane)
-context.insert(book)                                          // Links the two, and inserts Jane if she is new.
+context.insert(book)                                          // Relates the two, and inserts Jane if she is new.
 
 let author: Author? = try context.fetch(book.author)
 try context.insert(ann, into: book.author)                    // Ann takes Jane's place.
@@ -116,9 +116,9 @@ try context.remove(ann, from: book.author)                    // The book has no
 try context.save()
 ```
 
-The property itself always reads nil: `book.author` names the relationship, and `fetch` reads it. A link is saved and
-synced as an object of its own, so linking never changes the book or the author, and never conflicts with an edit to
-either. When two devices give a book different authors, both end with the one linked last. Deleting an author, here or on
+The property itself always reads nil: `book.author` names the relationship, and `fetch` reads it. A relationship is
+saved and synced as an object of its own, so changing it never changes the book or the author, and never conflicts with
+an edit to either. When two devices give a book different authors, both end with the one given last. Deleting an author, here or on
 another device, leaves their books with none.
 
 When both types refer to each other, one side names the other with `from:`, and the two are one relationship:
@@ -140,7 +140,7 @@ let owner: Person? = try context.fetch(passport.owner)        // The person, bef
 
 Each side holds one value, so giving a passport to another person takes it from the first. Only one side has a `from:`, and
 a side whose `from:` does not match traps on the type's first use. Without one, two references are two relationships. Adding
-`from:` to a type in a later version keeps the links already saved.
+`from:` to a type in a later version keeps the relationships already saved.
 
 A relationship works on a value a context has inserted or fetched, and throws on any other. After giving a copy a new
 id, insert the copy and fetch it again before using its relationships. `@Reference` belongs on the stored type itself, not
