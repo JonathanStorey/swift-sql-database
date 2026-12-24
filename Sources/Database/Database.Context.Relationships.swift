@@ -26,6 +26,57 @@ extension Database.Context {
         }
     }
 
+    /// The values `references` refers to, as the app sees them through this context, in the order they were added.
+    ///
+    ///     let tags: [Tag] = try context.fetch(book.tags)
+    ///
+    /// Sort them in Swift for any other order.
+    /// - Throws: As ``fetch(_:)`` of one value does.
+    public func fetch<Target: Codable & Identifiable & SendableMetatype>(_ references: @autoclosure () throws -> [Target]) throws -> [Target] where Target.ID: Codable {
+        let (place, relationships): (Database.Place, Database.RelationshipProperties) = try Linking.place(of: references)
+        return try fetch(Target.self, of: [place], in: relationships)[0]
+    }
+
+    /// How many values `references` refers to, without decoding them.
+    ///
+    ///     let count: Int = try context.fetchCount(book.tags)
+    /// - Throws: As ``fetch(_:)`` does.
+    public func fetchCount<Target: Codable & Identifiable & SendableMetatype>(_ references: @autoclosure () throws -> [Target]) throws -> Int where Target.ID: Codable {
+        saved
+        try requireOpen()
+        let (place, relationships): (Database.Place, Database.RelationshipProperties) = try Linking.place(of: references)
+        return try drafts.connection.withLock { (drafts: inout Database.Connection) throws -> Int in
+            try drafts.snapshot { (drafts: inout Database.Connection) throws -> Int in
+                let schema: Database.Schema = try update(Target.self, drafts: &drafts)
+                let ids: [String] = try drafts.targets(of: place, inverse: Database.inverse(of: place.side, in: relationships, answeredBy: schema.relationships))
+                // A relationship may arrive before the value it refers to, which does not count until it is here.
+                return try drafts.count(ids: ids, in: schema.table)
+            }
+        }
+    }
+
+    /// The value the property `reference` of each of `values` refers to, by the id of the value holding it, read together: for
+    /// a list that shows one beside each row, far faster than one ``fetch(_:)`` a row.
+    ///
+    ///     let authors: [Book.ID: Author] = try context.fetch(\.author, of: books)
+    ///
+    /// A value that refers to none has no entry.
+    /// - Throws: As ``fetch(_:)`` does.
+    public func fetch<Source: Identifiable, Target: Codable & Identifiable & SendableMetatype>(_ reference: KeyPath<Source, Target?>, of values: [Source]) throws -> [Source.ID: Target] where Target.ID: Codable {
+        try fetch(Target.self, of: values) { (value: Source) -> Target? in value[keyPath: reference] }.compactMapValues(\.first)
+    }
+
+    /// The values the property `references` of each of `values` refers to, by the id of the value holding it, each in the order
+    /// they were added, read together.
+    ///
+    ///     let tags: [Book.ID: [Tag]] = try context.fetch(\.tags, of: books)
+    ///
+    /// A value that refers to none has an empty array.
+    /// - Throws: As ``fetch(_:)`` does.
+    public func fetch<Source: Identifiable, Target: Codable & Identifiable & SendableMetatype>(_ references: KeyPath<Source, [Target]>, of values: [Source]) throws -> [Source.ID: [Target]] where Target.ID: Codable {
+        try fetch(Target.self, of: values) { (value: Source) -> [Target] in value[keyPath: references] }
+    }
+
     /// Makes `reference` refer to `target`, in place of any value it refers to now, as a draft until ``save()``.
     ///
     ///     try context.insert(ann, into: book.author)
@@ -41,6 +92,18 @@ extension Database.Context {
         try relate(place, of: relationships, to: target)
     }
 
+    /// Adds `target` to the values `references` refers to, after the others, as a draft until ``save()``. One it refers to
+    /// already keeps its place.
+    ///
+    ///     try context.insert(fiction, into: book.tags)
+    ///
+    /// Otherwise as ``insert(_:into:)`` into a `@Reference`: `target` refers back, and is inserted when it is new.
+    /// - Throws: As ``fetch(_:)`` does.
+    public func insert<Target: Codable & Identifiable & SendableMetatype>(_ target: Target, into references: @autoclosure () throws -> [Target]) throws where Target.ID: Codable {
+        let (place, relationships): (Database.Place, Database.RelationshipProperties) = try Linking.place(of: references)
+        try relate(place, of: relationships, to: target)
+    }
+
     /// Makes `reference` refer to nothing, as a draft until ``save()``, if it refers to `target` now. Neither value is
     /// deleted.
     ///
@@ -48,6 +111,16 @@ extension Database.Context {
     /// - Throws: As ``fetch(_:)`` does.
     public func remove<Target: Codable & Identifiable & SendableMetatype>(_ target: Target, from reference: @autoclosure () throws -> Target?) throws where Target.ID: Codable {
         let (place, relationships): (Database.Place, Database.RelationshipProperties) = try Linking.place(of: reference)
+        try unrelate(place, of: relationships, from: target)
+    }
+
+    /// Takes `target` out of the values `references` refers to, as a draft until ``save()``, if it is one now. Neither value
+    /// is deleted.
+    ///
+    ///     try context.remove(fiction, from: book.tags)
+    /// - Throws: As ``fetch(_:)`` does.
+    public func remove<Target: Codable & Identifiable & SendableMetatype>(_ target: Target, from references: @autoclosure () throws -> [Target]) throws where Target.ID: Codable {
+        let (place, relationships): (Database.Place, Database.RelationshipProperties) = try Linking.place(of: references)
         try unrelate(place, of: relationships, from: target)
     }
 
@@ -101,5 +174,50 @@ extension Database.Context {
         let near: [Database.Relationship.Found] = try drafts.relationships(of: source, with: source.side.isToOne ? nil : target, inverse: inverse)
         guard let far else { return (isRelated: near.first?.other == target, ids: Set(near.map(\.id))) }
         return (isRelated: near.first != nil && near.first?.id == far.first?.id, ids: Set(near.map(\.id)).union(far.map(\.id)))
+    }
+
+    /// The values of `type` that `property` of each of `values` refers to, by the id of the value.
+    private func fetch<Source: Identifiable, Target: Codable & Identifiable & SendableMetatype, Value>(_ type: Target.Type, of values: [Source], at property: (Source) -> Value) throws -> [Source.ID: [Target]] where Target.ID: Codable {
+        guard !values.isEmpty else { return [:] }
+        let sources: [(place: Database.Place, relationships: Database.RelationshipProperties)] = try values.map { (value: Source) throws -> (place: Database.Place, relationships: Database.RelationshipProperties) in
+            try Linking.place { () -> Value in property(value) }
+        }
+        let targets: [[Target]] = try fetch(type, of: sources.map(\.place), in: sources[0].relationships)
+        return Dictionary(zip(values.map(\.id), targets)) { (first: [Target], _: [Target]) -> [Target] in first }
+    }
+
+    /// The values of `type` that each of `sources`, one property of values whose type has `relationships`, refers to, read from
+    /// one snapshot, each value once however many refer to it.
+    private func fetch<Target: Codable & Identifiable & SendableMetatype>(_ type: Target.Type, of sources: [Database.Place], in relationships: Database.RelationshipProperties) throws -> [[Target]] where Target.ID: Codable {
+        saved
+        try requireOpen()
+        return try drafts.connection.withLock { (drafts: inout Database.Connection) throws -> [[Target]] in
+            try drafts.snapshot { (drafts: inout Database.Connection) throws -> [[Target]] in
+                let schema: Database.Schema = try update(type, drafts: &drafts)
+                let inverse: Database.Side? = Database.inverse(of: sources[0].side, in: relationships, answeredBy: schema.relationships)
+                let targets: [[String]] = try sources.map { (source: Database.Place) throws -> [String] in try drafts.targets(of: source, inverse: inverse) }
+                let linking: Linking? = schema.relationships.isEmpty ? nil : Linking(value: (type: schema.table, id: "", relationships: schema.relationships), isDecoding: true)
+                // A value several refer to is read once.
+                var places: [String: Int] = [:]
+                var ids: [String] = targets[0]
+                if targets.count > 1 {
+                    ids = []
+                    for id: String in targets.joined() where places[id] == nil {
+                        places[id] = ids.count
+                        ids.append(id)
+                    }
+                }
+                var values: [Target?] = []
+                values.reserveCapacity(ids.count)
+                try Linking.$current.withValue(linking) { () throws -> Void in
+                    try drafts.forEachValue(of: type, ids: ids, in: schema.table) { (_: Int, value: Target?) -> Void in values.append(value) }
+                }
+                // Nothing else holds the values, as in `value(of:key:drafts:)`.
+                nonisolated(unsafe) let found: [[Target]] = targets.count == 1 ? [values.compactMap { $0 }] : targets.map { (ids: [String]) -> [Target] in
+                    ids.compactMap { (id: String) -> Target? in places[id].flatMap { (place: Int) -> Target? in values[place] } }
+                }
+                return found
+            }
+        }
     }
 }

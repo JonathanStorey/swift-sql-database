@@ -111,6 +111,59 @@ extension Benchmarks {
             Benchmark.check("\(name): replace from the other side and save, one per save", nanoseconds: swap / 100)
         }
 
+        /// One value's list, and the items that each refer back to their owner.
+        struct Owner: Codable, Identifiable, Sendable {
+            var id: UUID = UUID()
+            var name: String
+            @References var items: [Item] = []
+        }
+
+        struct Item: Codable, Identifiable, Sendable {
+            var id: UUID = UUID()
+            var title: String
+            var pages: Int
+            @Reference(from: \Owner.items) var owner: Owner? = nil
+        }
+
+        /// Lists of `size` values each, in a store of ten thousand links.
+        @Test(arguments: [10, 1_000, 10_000]) func listing(size: Int) throws {
+            let count: Int = 10_000
+            let database: Database = try Database()
+            let context: Database.Context = Database.Context(database)
+            let owners: [Owner] = (0..<count / size).map { Owner(name: "Owner \($0)") }
+            for owner: Owner in owners { context.insert(owner) }
+            let items: [Item] = (0..<count).map { Item(title: "Item \($0)", pages: $0) }
+            for item: Item in items { context.insert(item) }
+            try context.insert(items[0], into: owners[0].items)
+            try context.save()
+
+            let name: String = "Lists of \(size)"
+            let clock: ContinuousClock = ContinuousClock()
+            let add: Duration = try clock.measure { for (index, item) in items.enumerated() { try context.insert(item, into: owners[index / size].items) } }
+            Benchmark.check("\(name): add, per value", nanoseconds: Benchmark.nanoseconds(add) / Double(count))
+            let save: Duration = try clock.measure { try context.save() }
+            Benchmark.check("\(name): save, per value", nanoseconds: Benchmark.nanoseconds(save) / Double(count))
+
+            // About a thousand values a round, or one list when it is longer.
+            let sample: ArraySlice<Owner> = owners.prefix(max(1, 1_000 / size))
+            let each: Double = Double(sample.count * size)
+            var found: Int = 0
+            let fetch: Double = try Benchmark.nanoseconds(3) { for owner: Owner in sample { found += try context.fetch(owner.items).count } }
+            #expect(found == 5 * 3 * sample.count * size)
+            Benchmark.check("\(name): fetch(owner.items), per value", nanoseconds: fetch / each)
+            let together: Double = try Benchmark.nanoseconds(3) { found += try context.fetch(\.items, of: Array(sample)).count }
+            Benchmark.check("\(name): fetch(\\.items, of: owners), per value", nanoseconds: together / each)
+            let counted: Double = try Benchmark.nanoseconds(3) { for owner: Owner in sample { found += try context.fetchCount(owner.items) } }
+            Benchmark.check("\(name): fetchCount(owner.items), per value", nanoseconds: counted / each)
+
+            // The owners of a hundred rows on screen.
+            let rows: [Item] = stride(from: 0, to: count, by: count / 100).map { (index: Int) -> Item in items[index] }
+            let one: Double = try Benchmark.nanoseconds(10) { for row: Item in rows where try context.fetch(row.owner) != nil { found += 1 } }
+            Benchmark.check("\(name): 100 owners, fetch(item.owner) each", nanoseconds: one)
+            let all: Double = try Benchmark.nanoseconds(10) { found += try context.fetch(\.owner, of: rows).count }
+            Benchmark.check("\(name): 100 owners, fetch(\\.owner, of: items)", nanoseconds: all)
+        }
+
         /// Each operation on a store of `count` links, to a hundred authors, so each has a hundredth of them.
         @Test(arguments: [100, 10_000, 100_000]) func linking(count: Int) throws {
             let clock: ContinuousClock = ContinuousClock()

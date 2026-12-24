@@ -507,7 +507,7 @@ extension Database.Context {
 
     /// The schema of `type`, with the container's rows waiting to merge settled for a list fetch, again only when the
     /// container committed since: the drafts are read by the query itself, so they never call for settling.
-    private func update<T: Codable & SendableMetatype>(_ type: T.Type, drafts: inout Database.Connection) throws -> Database.Schema {
+    func update<T: Codable & SendableMetatype>(_ type: T.Type, drafts: inout Database.Connection) throws -> Database.Schema {
         let schema: Database.Schema = drafts.draftSchema(for: type)
         let table: String = schema.table
         let version: Int64 = try drafts.dataVersion(of: "container")

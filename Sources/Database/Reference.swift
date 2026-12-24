@@ -37,7 +37,8 @@
 ///     try context.insert(passport, into: person.passport)
 ///     let owner: Person? = try context.fetch(passport.owner)
 ///
-/// Each side holds one value, so giving a passport to another person takes it from the first.
+/// Each side holds one value, so giving a passport to another person takes it from the first. When the other side refers to
+/// many, it is a ``References``.
 ///
 /// It belongs on the stored value itself, not on a struct nested in one.
 @propertyWrapper
@@ -59,6 +60,15 @@ public struct Reference<Target: Codable & Identifiable & SendableMetatype> where
     /// Only one of the two sides names the other. The first use of the type traps when `inverse` is not a relationship, refers
     /// to another type, names another side itself, or is named twice.
     public init<Source: Codable & Identifiable & SendableMetatype>(wrappedValue: Target?, from inverse: KeyPath<Target, Source?>) where Source.ID: Codable {
+        self.init(origin: Self.origin(for: wrappedValue.map { (target: Target) -> [Target] in [target] } ?? [], inverse: { () throws -> Database.Inverse in try Self.inverse(inverse) }), property: nil)
+    }
+
+    /// The other side of `inverse`, the property of `Target` that refers to many of the type this is in.
+    ///
+    ///     @Reference(from: \Author.books) var author: Author? = nil
+    ///
+    /// Otherwise as ``init(wrappedValue:from:)`` with a property that refers to one.
+    public init<Source: Codable & Identifiable & SendableMetatype>(wrappedValue: Target?, from inverse: KeyPath<Target, [Source]>) where Source.ID: Codable {
         self.init(origin: Self.origin(for: wrappedValue.map { (target: Target) -> [Target] in [target] } ?? [], inverse: { () throws -> Database.Inverse in try Self.inverse(inverse) }), property: nil)
     }
 
