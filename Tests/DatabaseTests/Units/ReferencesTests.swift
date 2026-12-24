@@ -42,6 +42,89 @@ import Versioning
         try Database.Context(database).fetch(Database.Relationship.self)
     }
 
+    // MARK: Counting
+
+    /// SQLite counts by a relationship's text, so an id that looks like another kind of key is still found by its own.
+    @Test func countingFindsEveryKindOfID() throws {
+        let database: Database = try Database()
+        let context: Database.Context = Database.Context(database)
+        let book: Book = Book(title: "Emma")
+        let id: UUID = UUID()
+        // Stored as text, except one spelled as a `UUID` is, which is stored as its bytes.
+        let odd: [Tag] = ["7", "1.5", "[1]", "{}", "", "'", "é", id.uuidString, id.uuidString.lowercased()].map { (id: String) -> Tag in Tag(id: id) }
+        context.insert(book)
+        for tag: Tag in odd { try context.insert(tag, into: book.tags) }
+        #expect(try context.fetchCount(book.tags) == odd.count)
+        try context.save()
+        #expect(!context.hasChanges)
+        #expect(try context.fetchCount(book.tags) == odd.count)
+        #expect(try context.fetch(book.tags) == odd)
+        // With drafts of the values alone, which SQLite still counts: one edited, one deleted.
+        context.insert(odd[0])
+        context.delete(Tag.self, id: odd[1].id)
+        #expect(try context.fetchCount(book.tags) == odd.count - 1)
+        context.rollback()
+
+        // An `Int`, looked up one by one.
+        let people: [Person] = (0..<3).map { (id: Int) -> Person in Person(id: id) }
+        for person: Person in people { context.insert(person) }
+        for person: Person in people { try context.insert(person, into: people[0].follows) }
+        try context.save()
+        #expect(try context.fetchCount(people[0].follows) == 3)
+        #expect(try context.fetchCount(people[0].followers) == 1)
+    }
+
+    /// A relationship made from either end is one, and one whose value never arrived, or that is no relationship, is none.
+    @Test func countingAgreesWithFetching() throws {
+        let database: Database = try Database()
+        let context: Database.Context = Database.Context(database)
+        let book: Book = Book(title: "Emma")
+        context.insert(book)
+        context.insert(tags[0])
+        try context.save()
+        #expect(try context.fetchCount(book.tags) == 0)
+        typealias End = Database.Relationship.End
+        let holder: End = End(type: Database.tableName(for: Book.self), id: book.id.uuidString)
+        let kind: String = Database.tableName(for: Tag.self)
+        let server: Database.Context = Database.Context(database)
+        server.insert(Database.Relationship(source: holder, property: "tags", target: End(type: kind, id: tags[0].id)))
+        // As a device that knew only `Tag.books` would have made it.
+        server.insert(Database.Relationship(source: End(type: kind, id: tags[0].id), property: "books", target: holder))
+        try server.save()
+        #expect(try context.fetch(book.tags) == [tags[0]])
+        #expect(try context.fetchCount(book.tags) == 1)
+
+        let missing: Database.Relationship = Database.Relationship(source: holder, property: "tags", target: End(type: kind, id: "missing"))
+        let json: String = String(decoding: try JSONEncoder().encode(missing), as: UTF8.self)
+        try server.insert(json: json, id: .string(missing.id.uuidString), tag: Data([1]), type: Database.Relationship.table)
+        try server.insert(json: json, id: .string("no UUID"), tag: Data([1]), type: Database.Relationship.table)
+        try server.save()
+        #expect(try Self.relationships(database).count > 2)
+        #expect(try context.fetch(book.tags) == [tags[0]])
+        #expect(try context.fetchCount(book.tags) == 1)
+    }
+
+    /// A context remembers that the container has no table yet, until another context's save makes it.
+    @Test func aTableMadeByAnotherContextIsSeen() throws {
+        let database: Database = try Database()
+        let (one, two): (Database.Context, Database.Context) = (Database.Context(database), Database.Context(database))
+        let book: Book = Book(title: "Emma")
+        one.insert(book)
+        for _: Int in 0..<2 {
+            #expect(try one.fetch(book.tags).isEmpty)
+            #expect(try one.fetchCount(book.tags) == 0)
+            #expect(try one.fetch(Tag.self, id: tags[0].id) == nil)
+        }
+        try one.save()
+        #expect(try one.fetch(Tag.self, id: tags[0].id) == nil)
+        let same: Book = try #require(try two.fetch(Book.self, id: book.id))
+        try two.insert(tags[0], into: same.tags)
+        try two.save()
+        #expect(try one.fetch(Tag.self, id: tags[0].id) == tags[0])
+        #expect(try one.fetch(book.tags) == [tags[0]])
+        #expect(try one.fetchCount(book.tags) == 1)
+    }
+
     // MARK: One side
 
     @Test func aNewValueRefersToNone() throws {

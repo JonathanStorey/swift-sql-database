@@ -91,8 +91,10 @@ extension PredicateSQL {
     /// The one row whose id is bound to `?1`, by whoever steps the query.
     static var id: PredicateSQL { PredicateSQL(condition: "id = ?1") }
 
-    private init(condition: String) {
+    /// The rows `condition` selects, which binds `arguments`, for a test no `Predicate` spells.
+    init(condition: String, arguments: [String] = []) {
         self.condition = condition
+        self.arguments = arguments
         input = Database.Row.ID.self
         variable = nil
     }
@@ -634,6 +636,17 @@ extension PredicateSQL {
             }
         }, nil)
         guard order == SQLITE_OK else { return order }
+
+        // The key of the row whose id a relationship holds as text, as ``Database/Row/ID/reading(_:)`` reads it first.
+        let key: Int32 = sqlite3_create_function_v2(handle, "row_key", 1, SQLITE_UTF8 | SQLITE_DETERMINISTIC, nil, { context, _, arguments in
+            guard let arguments, let bytes: UnsafePointer<UInt8> = sqlite3_value_text(arguments[0]) else { return sqlite3_result_null(context) }
+            let text: UnsafeBufferPointer<UInt8> = UnsafeBufferPointer(start: bytes, count: Int(sqlite3_value_bytes(arguments[0])))
+            guard let id: UUID = UUID(utf8: text, isCaseSensitive: true) else { return sqlite3_result_value(context, arguments[0]) }
+            withUnsafeBytes(of: id.uuid) { (bytes: UnsafeRawBufferPointer) -> Void in
+                sqlite3_result_blob(context, bytes.baseAddress, 16, Database.Connection.transient)
+            }
+        }, nil, nil, nil)
+        guard key == SQLITE_OK else { return key }
 
         // `String.count`, which counts characters, where SQLite's `length()` counts scalars. `NULL` for anything else.
         return sqlite3_create_function_v2(handle, "character_count", 1, SQLITE_UTF8 | SQLITE_DETERMINISTIC, nil, { context, _, arguments in

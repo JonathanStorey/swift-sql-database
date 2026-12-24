@@ -521,22 +521,25 @@ extension Database.Context {
     /// Keeps `ours`, a value of `type` or a ``Database/Row/tombstone``, as the draft for `id`: the one write behind
     /// ``insert(_:)`` and ``delete(_:id:)``. The first touch of `id` keeps the container's value as `base`.
     private func insert<T: Codable & SendableMetatype>(ours: Data, id: Database.Row.ID, as type: T.Type) {
-        drafts.connection.withLock { (drafts: inout Database.Connection) -> Void in
-            do {
-                // As in `fetch(_:id:)`.
-                let schema: Database.Schema = drafts.draftSchema(for: type)
-                let now: Date = Date()
-                // A draft already kept: only its value changes, in one statement. A table with no drafts holds none.
-                if drafts.changed.contains(schema.table), try drafts.update(ours: ours, modified: now, id: id, in: schema.table) { return }
-                // Capture resolved bytes, including any fields the app's decoder did not consume.
-                let stored: Database.Row? = try drafts.fetch(id: id, in: schema.table, of: "container")?.resolved(using: schema)
-                let draft: Database.Row = Database.Row(id: id, schema: stored?.value == nil ? nil : stored?.schema, modified: now, ours: ours, base: stored?.value)
-                try drafts.insert(draft, into: schema.table)
-            } catch {
-                // The drafts live in memory, and the container is read without a lock to wait on: only a closed or
-                // failing database, or running out of memory, fails them.
-                preconditionFailure("A context could not keep a draft: \(error)")
-            }
+        drafts.connection.withLock { (drafts: inout Database.Connection) -> Void in Self.insert(ours: ours, id: id, as: type, drafts: &drafts) }
+    }
+
+    /// As ``insert(ours:id:as:)``, for a caller that holds the drafts already.
+    static func insert<T: Codable & SendableMetatype>(ours: Data, id: Database.Row.ID, as type: T.Type, drafts: inout Database.Connection) {
+        do {
+            // As in `fetch(_:id:)`.
+            let schema: Database.Schema = drafts.draftSchema(for: type)
+            let now: Date = Date()
+            // A draft already kept: only its value changes, in one statement. A table with no drafts holds none.
+            if drafts.changed.contains(schema.table), try drafts.update(ours: ours, modified: now, id: id, in: schema.table) { return }
+            // Capture resolved bytes, including any fields the app's decoder did not consume.
+            let stored: Database.Row? = try drafts.fetch(id: id, in: schema.table, of: "container")?.resolved(using: schema)
+            let draft: Database.Row = Database.Row(id: id, schema: stored?.value == nil ? nil : stored?.schema, modified: now, ours: ours, base: stored?.value)
+            try drafts.insert(draft, into: schema.table)
+        } catch {
+            // The drafts live in memory, and the container is read without a lock to wait on: only a closed or
+            // failing database, or running out of memory, fails them.
+            preconditionFailure("A context could not keep a draft: \(error)")
         }
     }
 
