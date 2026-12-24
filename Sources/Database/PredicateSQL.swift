@@ -65,6 +65,9 @@ struct PredicateSQL {
     fileprivate(set) var equalities: [String] = []
     /// The stored values the predicate orders against a constant at its top, with `<` and its kin, as ``equalities``.
     fileprivate(set) var orderings: [String] = []
+    /// For an `||` at the predicate's top, the columns of the index that serves each side, as ``equalities`` and an ordering spell
+    /// them, when every side has one, or finds its rows by id. Empty when a side has none, as SQLite then reads every row anyway.
+    private(set) var alternatives: [[String]] = []
     /// Each type the predicate reads through a relationship, once for each test it makes of it, with the columns of the index that
     /// serves the test.
     private(set) var related: [(type: any (Codable & SendableMetatype).Type, columns: [String])] = []
@@ -81,6 +84,8 @@ struct PredicateSQL {
     private var variable: PredicateExpressions.VariableID?
     /// Whether what is being written is a relationship's test, a subquery of its own.
     private var isRelated: Bool = false
+    /// Whether the query is sorted and limited: see ``init(_:on:isPage:)``.
+    private var isPage: Bool = false
     /// The outermost ``Scope/level`` read so far, by which a relationship's test learns whether it reads more than the related value.
     private var reach: Int = .max
     /// The last test written of a value's own id.
@@ -94,9 +99,13 @@ struct PredicateSQL {
     /// `predicate` as a condition on the JSONB that the SQL `document` holds, such as a column of each row. Its name
     /// must not be one of `json_each`'s columns, such as `value`, which a list's subquery would read instead.
     ///
+    /// `isPage` says that the query is sorted and limited. An `||` is then tested along the sort's index, which stops at the limit,
+    /// rather than searched for through ``alternatives``.
+    ///
     /// - Throws: A ``DatabaseError`` naming the first part SQLite cannot run as Swift does.
-    init<Input: Decodable>(_ predicate: Predicate<Input>, on document: String) throws {
+    init<Input: Decodable>(_ predicate: Predicate<Input>, on document: String, isPage: Bool = false) throws {
         input = Input.self
+        self.isPage = isPage
         variable = predicate.variable.key
         scopes[predicate.variable.key] = Scope(
             path: { (keyPath: AnyKeyPath) -> JSONRepresentation.Path? in
@@ -117,10 +126,16 @@ struct PredicateSQL {
             condition = condition.replacingOccurrences(of: choice.listed, with: choice.tested)
         }
         choices = zip(choices, isEach).filter { (_, isEach: Bool) -> Bool in !isEach }.map(\.0)
+        // What must hold beside an `||` is searched for instead, where it can be.
+        if isByID || !equalities.isEmpty || !orderings.isEmpty { alternatives = [] }
     }
 }
 
 extension PredicateSQL {
+    /// Whether a row whose JSONB is `document` holds a value, not a deletion. Every list and count tests it in these words, which lets
+    /// an index leave deletions out and a count read that index alone: see ``Database/index(_:on:)``.
+    static func isValue(_ document: String) -> String { "\(document) IS NOT NULL AND \(document) != x'00'" }
+
     /// The one row whose id is bound to `?1`, by whoever steps the query.
     static var id: PredicateSQL { PredicateSQL(condition: "id = ?1") }
 
@@ -218,6 +233,7 @@ extension PredicateSQL {
     fileprivate mutating func terms(of expression: Any) throws -> [String] {
         let expression: any SQLExpression = try part(expression)
         if let (lhs, rhs): (Any, Any) = expression.conjunction { return try terms(of: lhs) + terms(of: rhs) }
+        if !isRelated, !isPage, let sides: (lhs: Any, rhs: Any) = expression.disjunction { return [try either(sides)] }
         let term: String = try expression.term(in: &self)
         // A row is found by its id through the table's own index.
         if term == idTest {
@@ -225,12 +241,47 @@ extension PredicateSQL {
             return [term]
         }
         // Kept once translated, so only what the condition spells as it is, and only at the top, where SQLite can
-        // search an index for it: under `||` or `!` it cannot. A list or object compares as `json()` text, which no
+        // search an index for it: under `!` it cannot. A list or object compares as `json()` text, which no
         // index on the stored value serves.
         if !term.hasPrefix("(json("), let indexed: (column: String, isEquality: Bool) = expression.column(in: &self) {
             if indexed.isEquality { equalities.append(indexed.column) } else { orderings.append(indexed.column) }
         }
         return [term]
+    }
+
+    /// An `||` of `sides`, at the predicate's top, spelled so that SQLite can search an index for each side:
+    ///
+    ///     // $0.name == "Ann" || $0.age > 60, where … tests that the row holds a value:
+    ///     // ((… AND ((document ->> '$.name') IS ?1 COLLATE SWIFT)) OR (… AND ((document ->> '$.age') > ?2)))
+    ///
+    /// SQLite takes an index that leaves deletions out only where the side itself does, whatever is tested beside the `||`.
+    private mutating func either(_ sides: (lhs: Any, rhs: Any)) throws -> String {
+        let outside = (equalities: equalities, orderings: orderings, alternatives: alternatives, isByID: isByID)
+        var spelled: [String] = []
+        var columns: [[String]] = []
+        var isServed: Bool = true
+        /// Translates `side`, or each side of it when it is an `||` too.
+        func translate(_ side: Any, _ query: inout PredicateSQL) throws {
+            if let (lhs, rhs): (Any, Any) = (side as? any SQLExpression)?.disjunction {
+                // Swift tests the right only when the left is false, so only the left's false can select where Swift throws.
+                try query.withoutUnwrapping { (query: inout PredicateSQL) throws -> Void in try translate(lhs, &query) }
+                return try translate(rhs, &query)
+            }
+            (query.equalities, query.orderings, query.isByID) = ([], [], false)
+            spelled.append(try query.terms(of: side).joined(separator: " AND "))
+            let column: [String] = query.equalities + query.orderings.prefix(1)
+            // A row is found by its id through the table's own index.
+            guard !query.isByID else { return }
+            if column.isEmpty { isServed = false } else if !columns.contains(column) { columns.append(column) }
+        }
+        try withoutUnwrapping { (query: inout PredicateSQL) throws -> Void in try translate(sides.lhs, &query) }
+        try translate(sides.rhs, &self)
+        (equalities, orderings, alternatives, isByID) = outside
+        isServed = isServed && columns.count <= Database.indexesPerTable
+        if isServed, alternatives.isEmpty { alternatives = columns }
+        let document: String? = isServed ? variable.flatMap { (variable: PredicateExpressions.VariableID) -> String? in scopes[variable]?.document } : nil
+        let isValue: String = document.map { (document: String) -> String in Self.isValue(document) + " AND " } ?? ""
+        return "(" + spelled.map { (side: String) -> String in "(\(isValue)\(side))" }.joined(separator: " OR ") + ")"
     }
 
     /// `read` as an index column, when it is a stored value of the predicate's own value, of `type`, compared with
@@ -1081,6 +1132,8 @@ private protocol SQLExpression {
     func column(in query: inout PredicateSQL) -> (column: String, isEquality: Bool)?
     /// The sides of an `&&`, which the top of a `WHERE` takes as conditions of their own.
     var conjunction: (lhs: Any, rhs: Any)? { get }
+    /// The sides of an `||`, each of which an index can serve there.
+    var disjunction: (lhs: Any, rhs: Any)? { get }
     /// The sides of a `??`, which a comparison with a constant takes apart when the left is reached through a relationship.
     var coalesced: (base: any SQLExpression, fallback: any SQLExpression)? { get }
     /// What this counts, when it is a `count`.
@@ -1119,6 +1172,7 @@ extension SQLExpression {
     }
 
     var conjunction: (lhs: Any, rhs: Any)? { nil }
+    var disjunction: (lhs: Any, rhs: Any)? { nil }
     var coalesced: (base: any SQLExpression, fallback: any SQLExpression)? { nil }
     var counted: Any? { nil }
     var isStored: Bool { false }
@@ -1515,6 +1569,8 @@ extension PredicateExpressions.Conjunction: SQLExpression {
 }
 
 extension PredicateExpressions.Disjunction: SQLExpression {
+    fileprivate var disjunction: (lhs: Any, rhs: Any)? { (lhs, rhs) }
+
     /// Swift tests the right only when the left is false, so only the left's false can select where Swift throws.
     fileprivate func sql(in query: inout PredicateSQL) throws -> String {
         let left: String = try query.withoutUnwrapping { (query: inout PredicateSQL) throws -> String in try query.condition(of: lhs) }

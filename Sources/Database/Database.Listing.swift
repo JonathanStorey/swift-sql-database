@@ -150,7 +150,7 @@ extension Database.Connection {
         // Every arm's test: a value, not a deletion, that the predicate selects. Each source has `ours` and `theirs`,
         // so the same text serves them all.
         let document: String = Database.Connection.document
-        let isValue: String = "\(document) IS NOT NULL AND \(document) != x'00'"
+        let isValue: String = PredicateSQL.isValue(document)
         let test: String = isValue + (predicate.map { (predicate: PredicateSQL) -> String in " AND " + predicate.condition } ?? "")
         // Drafts and settled rows are few, so their relationships are tested one by one rather than listed once more.
         let eachTest: String = drafted || settled ? isValue + (predicate.map { (predicate: PredicateSQL) -> String in " AND " + predicate.testingEach.condition } ?? "") : test
@@ -266,7 +266,7 @@ extension Database.Connection {
             let isRelationship: Bool = table == Database.Relationship.table
             // Only one with both ends is a relationship.
             let columns: String = isRelationship ? #"id, "source.type", "source.id", property, "target.type", "target.id", added"# : "id, ours, theirs"
-            let test: String = isRelationship ? #"typeof("source.id") = 'text' AND typeof("target.id") = 'text'"# : "\(document) IS NOT NULL AND \(document) != x'00'"
+            let test: String = isRelationship ? #"typeof("source.id") = 'text' AND typeof("target.id") = 'text'"# : PredicateSQL.isValue(document)
             var hiding: [String] = []
             var arms: [String] = []
             for source: String in [changed.contains(table) ? #"main."\#(table)""# : nil, settled.contains(table) && !isRelationship ? #"temp."\#(table).settled""# : nil, #"container."\#(table)""#].compactMap({ $0 }) {

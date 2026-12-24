@@ -42,6 +42,46 @@ import Versioning
         try Database.Context(database).fetch(Database.Relationship.self)
     }
 
+    // MARK: Inserting many
+
+    @Test func insertingManyIsInsertingEach() throws {
+        /// What each way to insert leaves, before and after a save.
+        func inserted(_ insert: (Database.Context, [Book]) -> Void) throws -> [[String]] {
+            let database: Database = try Database()
+            let context: Database.Context = Database.Context(database)
+            let ids: [UUID] = (0..<4).map { (index: UInt8) -> UUID in UUID(uuid: (index, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0)) }
+            context.insert(Book(id: ids[0], title: "Old", author: Author(id: 2, name: "Bob"), tags: [Tag(id: "short")]))
+            try context.save()
+            // One saved before, new ones that share an author and a tag, and one given twice, whose last value stays.
+            insert(context, [
+                Book(id: ids[0], title: "New", author: Author(id: 1, name: "Ann")),
+                Book(id: ids[1], title: "First", author: Author(id: 1, name: "Ann"), tags: [Tag(id: "fiction"), Tag(id: "classic")]),
+                Book(id: ids[2], title: "Second", tags: [Tag(id: "fiction")]),
+                Book(id: ids[3], title: "Once"),
+                Book(id: ids[3], title: "Twice", author: Author(id: 2, name: "Bob")),
+            ])
+            func shown() throws -> [String] {
+                try ids.map { (id: UUID) -> String in
+                    let book: Book = try #require(try context.fetch(Book.self, id: id))
+                    return try "\(book.title) \(context.fetch(book.author)?.name ?? "-") \(context.fetch(book.tags).map(\.id))"
+                }
+            }
+            let drafted: [String] = try shown()
+            try context.save()
+            return try [drafted, shown()]
+        }
+        let each: [[String]] = try inserted { (context: Database.Context, books: [Book]) -> Void in for book: Book in books { context.insert(book) } }
+        #expect(each[0] == ["New Ann [\"short\"]", "First Ann [\"fiction\", \"classic\"]", "Second - [\"fiction\"]", "Twice Bob []"])
+        #expect(each[1] == each[0])
+        #expect(try inserted { (context: Database.Context, books: [Book]) -> Void in context.insert(books) } == each)
+    }
+
+    @Test func insertingNoneChangesNothing() throws {
+        let context: Database.Context = Database.Context(try Database())
+        context.insert([Tag]())
+        #expect(!context.hasChanges)
+    }
+
     // MARK: Counting
 
     /// SQLite counts by a relationship's text, so an id that looks like another kind of key is still found by its own.

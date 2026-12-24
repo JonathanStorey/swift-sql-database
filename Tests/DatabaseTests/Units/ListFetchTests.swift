@@ -203,6 +203,100 @@ import Versioning
         #expect(built().count == Database.indexesPerTable)
     }
 
+    /// The names of the indexes fetches built on the items' table.
+    static func built(on database: Database) -> Set<String> {
+        database.connection.withLock { (connection: inout Database.Connection) -> Set<String> in
+            var statement: OpaquePointer? = nil
+            sqlite3_prepare_v2(connection.handle, #"SELECT name FROM sqlite_schema WHERE tbl_name = 'Item' AND name LIKE 'Item(%'"#, -1, &statement, nil)
+            defer { sqlite3_finalize(statement) }
+            var names: Set<String> = []
+            while sqlite3_step(statement) == SQLITE_ROW { names.insert(String(cString: sqlite3_column_text(statement, 0))) }
+            return names
+        }
+    }
+
+    /// `column` of each row SQLite answers `EXPLAIN` and `query` with, for the container's items `predicate` selects.
+    static func explain(_ query: String, _ predicate: Predicate<Item>, in database: Database, column: Int32) throws -> [String] {
+        let document: String = Database.Connection.document
+        let condition: String = try PredicateSQL(predicate, on: document).condition
+        return database.connection.withLock { (connection: inout Database.Connection) -> [String] in
+            var statement: OpaquePointer? = nil
+            sqlite3_prepare_v2(connection.handle, #"EXPLAIN \#(query) FROM "Item" AS shown WHERE \#(PredicateSQL.isValue(document)) AND "# + condition, -1, &statement, nil)
+            defer { sqlite3_finalize(statement) }
+            var found: [String] = []
+            while sqlite3_step(statement) == SQLITE_ROW { found.append(String(cString: sqlite3_column_text(statement, column))) }
+            return found
+        }
+    }
+
+    @Test func aCountReadsItsIndexAlone() throws {
+        let database: Database = try PredicateTests.database()
+        let context: Database.Context = Database.Context(database)
+        let predicate: Predicate<Item> = #Predicate<Item> { $0.rank > 0 }
+        #expect(try ListFetchTests.explain("SELECT count(*)", predicate, in: database, column: 1).contains("Column"))
+        for _ in 0..<2 { #expect(try context.fetchCount(Item.self, where: predicate) == PredicateTests.items.count { (item: Item) -> Bool in item.rank > 0 }) }
+        try database.commit()
+        // Nothing reads a column of a row, which a deletion would need.
+        #expect(try !ListFetchTests.explain("SELECT count(*)", predicate, in: database, column: 1).contains("Column"))
+        // A row deleted leaves the index, though the row stays until the server has the deletion, and one made again returns.
+        context.delete(Item.self, id: 1)
+        try context.save()
+        #expect(try context.fetchCount(Item.self, where: predicate) == PredicateTests.items.dropFirst().count { (item: Item) -> Bool in item.rank > 0 })
+        context.insert(PredicateTests.items[0])
+        try context.save()
+        #expect(try context.fetchCount(Item.self, where: predicate) == PredicateTests.items.count { (item: Item) -> Bool in item.rank > 0 })
+    }
+
+    @Test func eachSideOfAnOrGetsAnIndex() throws {
+        let database: Database = try PredicateTests.database()
+        let context: Database.Context = Database.Context(database)
+        let twin: Database.Context = Database.Context(database)
+        let title: String = "Plan"
+        let day: Date = PredicateTests.day
+        /// Fetches by `predicate` twice and commits, checks that it lists what Swift does before, after, and under drafts, and gives
+        /// the indexes that built.
+        func twice(_ predicate: Predicate<Item>, sourceLocation: SourceLocation = #_sourceLocation) throws -> Set<String> {
+            let before: Set<String> = ListFetchTests.built(on: database)
+            for _ in 0..<2 { try ListFetchTests.check(context, against: twin, ids: 1...7, where: predicate, sourceLocation: sourceLocation) }
+            try database.commit()
+            try ListFetchTests.check(context, against: twin, ids: 1...7, where: predicate, sourceLocation: sourceLocation)
+            var edited: Item = PredicateTests.items[1]
+            edited.title = title
+            var added: Item = edited
+            added.id = 7
+            ListFetchTests.both(context, twin) { (context: Database.Context) -> Void in
+                context.insert([edited, added])
+                context.delete(Item.self, id: 1)
+            }
+            try ListFetchTests.check(context, against: twin, ids: 1...7, where: predicate, sourceLocation: sourceLocation)
+            context.rollback()
+            twin.rollback()
+            return ListFetchTests.built(on: database).subtracting(before)
+        }
+        func isSearched(_ predicate: Predicate<Item>) throws -> Bool {
+            try ListFetchTests.explain("QUERY PLAN SELECT id", predicate, in: database, column: 3).contains("MULTI-INDEX OR")
+        }
+
+        // One side that no index serves needs every row read, so the other gets none.
+        #expect(try twice(#Predicate<Item> { $0.title == title || $0.tags.contains("b") }).isEmpty)
+        // A sorted page walks its sort's index, and asks for that alone.
+        for _ in 0..<2 { try ListFetchTests.check(context, against: twin, ids: 1...5, where: #Predicate<Item> { $0.title == title || $0.rank > 2 }, sortedBy: [SortDescriptor(\Item.score)], limit: 2) }
+        // Counting it as well, as `check` does, asks for a side's each.
+        try database.commit()
+        #expect(ListFetchTests.built(on: database).count == 3)
+        #expect(try isSearched(#Predicate<Item> { $0.title == title || $0.rank > 2 }))
+        // Three sides, one with more to test and one already served.
+        #expect(try twice(#Predicate<Item> { $0.title == title || $0.isDone && $0.kind == $0.kind || $0.rank < 0 }).count == 1)
+        #expect(try isSearched(#Predicate<Item> { $0.title == title || $0.isDone || $0.rank < 0 }))
+        // Its own id needs none.
+        #expect(try twice(#Predicate<Item> { $0.id == 3 || $0.title == title }).isEmpty)
+        #expect(try isSearched(#Predicate<Item> { $0.id == 3 || $0.title == title }))
+        // Beside an equality, that is what is searched.
+        #expect(try twice(#Predicate<Item> { $0.isDone == false && ($0.score > 1 || $0.subtitle == title) }).isEmpty)
+        // A missing value is less than none, and one that Swift cannot unwrap selects nothing.
+        #expect(try twice(#Predicate<Item> { $0.rank < 0 || $0.due! > day }).count == 1)
+    }
+
     @Test func aFileOpenedUnderAnotherCollationVersionRebuildsItsTextIndexes() throws {
         let path: String = FileManager.default.temporaryDirectory.appending(path: "\(UUID().uuidString).sqlite").path(percentEncoded: false)
         defer {
