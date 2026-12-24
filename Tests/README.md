@@ -200,6 +200,7 @@ base branch as `Scenario <name>`. A test with arguments keeps one entry per argu
 - `linksSurviveARelaunch`: on a file.
 - `onePassportGivenToTwoPeopleGoesToTheLast`: a `LinkedPerson` and a `LinkedPassport` pair with `from:`, linked from either side. Both sides show the same everywhere, and deleting the winner leaves none.
 - `devicesPairingAtRandomConverge(seed:)`: three devices pair, part, delete and sync at random from either side, then agree.
+- `aRelationshipMergesInALaunchThatMadeNone`: one removed here and made again elsewhere, in a launch that has changed no relationship.
 - `devicesLinkingAtRandomConverge(seed:)`: three devices link, clear, delete and sync at random, then agree.
 
 ### Linking lists (`LinkedShelf` and `LinkedFilm`, one to many, and `LinkedFilm` and `LinkedGenre`, many to many, through `@References`)

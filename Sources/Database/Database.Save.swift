@@ -70,7 +70,9 @@ extension Database {
                     var removed: [(value: Data, isLocal: Bool)] = []
                     var added: [(id: Row.ID, isLocal: Bool)] = []
                     for (table, local): (String, Schema?) in received {
+                        // Relationships are this database's own type, which no app registers, so the first to arrive does.
                         let schema: Schema? = local ?? connection.schemas.values.first { (schema: Schema) -> Bool in schema.table == table }
+                            ?? (table == Relationship.table ? connection.schema(for: Relationship.self) : nil)
                         if let schema { try connection.register(schema) }
                         try drafts.forEachRow(in: table) { (draft: Row) throws -> Void in
                             let stored: Row? = try connection.fetch(id: draft.id, in: table)
