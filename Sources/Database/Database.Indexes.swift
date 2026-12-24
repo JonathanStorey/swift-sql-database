@@ -26,6 +26,9 @@ extension Database {
     ///     database.index(["(coalesce(ours, theirs) ->> '$.lastName') COLLATE SWIFT ASC", "id"], on: "Person")
     ///     // At the next commit: CREATE INDEX "Person((coalesce(ours, theirs) ->> '$.lastName') COLLATE SWIFT ASC, id)" ON "Person" (…)
     ///
+    /// It leaves deletions out, in the words of ``PredicateSQL/isValue(_:)``, so a count is read from the index alone, opening no row.
+    /// SQLite takes it only for a query that tests the same words, as every list and count does.
+    ///
     /// The index is named by its columns, so a fetch finds one an earlier launch built, and one whose columns start
     /// with these, which serves the same shape, as a page's index serves a lookup by its sort. A table keeps at most
     /// ``indexesPerTable`` such indexes: when it has that many, one that no fetch has asked for in this launch is
@@ -115,7 +118,7 @@ extension Database {
             replacement = #"DROP INDEX main."\#(unused.replacingOccurrences(of: "\"", with: "\"\""))""#
         }
         let quoted: String = name.replacingOccurrences(of: "\"", with: "\"\"")
-        let create: String = #"CREATE INDEX IF NOT EXISTS main."\#(quoted)" ON "\#(table)" (\#(columns.joined(separator: ", ")))"#
+        let create: String = #"CREATE INDEX IF NOT EXISTS main."\#(quoted)" ON "\#(table)" (\#(columns.joined(separator: ", "))) WHERE \#(PredicateSQL.isValue(Database.Connection.document))"#
         guard let drop: String = replacement else {
             return sqlite3_exec(handle, create, nil, nil, nil) == SQLITE_OK
         }

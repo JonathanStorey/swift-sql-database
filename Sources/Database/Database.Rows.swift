@@ -410,7 +410,7 @@ extension Database.Connection {
     mutating func statement(ifTablesExist sql: String) throws -> OpaquePointer? {
         if let kept: OpaquePointer = statements[sql] { return kept }
         // Only a query of the container reads its version, as a save holds the container while it reads the drafts' own tables.
-        let isAttached: Bool = isDrafts && sql.contains("container.")
+        let isAttached: Bool = isDrafts && (missing.queries.contains(sql) || sql.contains("container."))
         if isAttached {
             // Read before compiling, so a table made in between is asked for again.
             let version: Int64 = try pragma("container.schema_version")

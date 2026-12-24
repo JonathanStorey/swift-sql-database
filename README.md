@@ -49,6 +49,7 @@ try context.save()
 
 note.isDone = true
 context.insert(note)          // Inserting a value with the same id replaces it.
+context.insert([Note(title: "Plan"), Note(title: "Call Ann")])  // Many at once, which is faster than one by one.
 context.delete(Note.self, id: note.id)
 try context.save()
 ```
@@ -87,7 +88,8 @@ attachment, from the last commit.
 
 The second fetch of a shape in a launch asks for an index on what it filters and sorts by, and the next save builds it.
 From then on, in this launch and later ones, the fetch reads through that index. A table keeps at most six such
-indexes, and one no fetch has asked for in a launch gives way to a new one.
+indexes, and one no fetch has asked for in a launch gives way to a new one. An `||` gets one for each side, when every
+side can use one.
 
 ## Relationships
 

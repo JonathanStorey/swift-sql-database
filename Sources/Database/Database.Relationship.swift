@@ -586,12 +586,17 @@ extension Database.Connection {
             added.append((id: id, isLocal: false))
         }
 
+        // Whether each end is a value here, asked once, as many relationships often share one, such as an author or a tag.
+        var arrived: [End: Bool] = [:]
         for (id, isLocal): (Database.Row.ID, Bool) in added {
             // One deleted here, or that a server wrote and does not read as a relationship, is none.
             guard let relationship: Database.Relationship.Undated = try relationships(Database.Relationship.identified, bind: { (statement: OpaquePointer) throws -> Int32 in try Self.bind(id, to: statement, at: 1) }).first else { continue }
             // One from the server may arrive before its values do.
             let isWhole: Bool = try !isLocal || [relationship.source, relationship.target].allSatisfy { (end: End) throws -> Bool in
-                try Database.Row.ID.reading(end.id).contains { (key: Database.Row.ID) throws -> Bool in try hasValue(id: key, in: end.type) == true }
+                if let hasArrived: Bool = arrived[end] { return hasArrived }
+                let hasArrived: Bool = try Database.Row.ID.reading(end.id).contains { (key: Database.Row.ID) throws -> Bool in try hasValue(id: key, in: end.type) == true }
+                arrived[end] = hasArrived
+                return hasArrived
             }
             guard isWhole else {
                 ended.insert(relationship.id)
