@@ -344,6 +344,83 @@ import Versioning
         }
     }
 
+    /// A page sorted, limited and beside an `||` is the same before and after its indexes, over few drafts and many.
+    @Test func aPageOfAnOrIsTheSameThroughIndexes() throws {
+        let database: Database = try Database()
+        let items: [Item] = (1...200).map { (id: Int) -> Item in
+            var item: Item = PredicateTests.items[id % PredicateTests.items.count]
+            (item.id, item.rank) = (id, id * 37 % 50)
+            return item
+        }
+        database.mainContext.insert(items)
+        try database.mainContext.save()
+        let context: Database.Context = Database.Context(database)
+        let twin: Database.Context = Database.Context(database)
+        let title: String = "Plan"
+        let predicate: Predicate<Item> = #Predicate<Item> { $0.title == title || $0.rank > 40 }
+        let sort: [SortDescriptor<Item>] = [SortDescriptor(\Item.rank), SortDescriptor(\Item.score, order: .reverse)]
+        for drafted: Int in [0, 1, 60] {
+            ListFetchTests.both(context, twin) { (context: Database.Context) -> Void in
+                context.insert(items.prefix(drafted).map { (item: Item) -> Item in
+                    var edited: Item = item
+                    edited.rank = 90 - item.rank
+                    return edited
+                })
+                if drafted > 0 { context.delete(Item.self, id: 100 + drafted) }
+            }
+            for _ in 0..<3 {
+                for limit: Int? in [nil, 1, 7, 500] { try ListFetchTests.check(context, against: twin, ids: 1...200, where: predicate, sortedBy: sort, limit: limit) }
+                try database.commit()
+            }
+        }
+        // The title's and the sort's, which begins with the rank and serves that side too, unless the rank's own was built first.
+        #expect((2...3).contains(ListFetchTests.built(on: database).count))
+    }
+
+    /// The count of everything, and of what a predicate selects, as drafts add, edit, delete and take back, a step at a time.
+    @Test(arguments: [false, true]) func aCountFollowsEachDraft(isIndexed: Bool) throws {
+        let database: Database = try PredicateTests.database()
+        let context: Database.Context = Database.Context(database)
+        var twin: Database.Context = Database.Context(database)
+        let title: String = "Plan"
+        let predicates: [Predicate<Item>?] = [nil, #Predicate<Item> { $0.rank > 0 }, #Predicate<Item> { $0.title == title || $0.rank < 0 }, #Predicate<Item> { $0.tags.contains("b") }]
+        func check() throws { for predicate: Predicate<Item>? in predicates { try ListFetchTests.check(context, against: twin, ids: 1...7, where: predicate) } }
+        if isIndexed {
+            for _ in 0..<2 { try check() }
+            try database.commit()
+            #expect(!ListFetchTests.built(on: database).isEmpty)
+        }
+        var (edited, added): (Item, Item) = (PredicateTests.items[1], PredicateTests.items[0])
+        (edited.title, edited.rank) = (title, 9)
+        added.id = 7
+        let steps: [(Database.Context) -> Void] = [
+            { (context: Database.Context) -> Void in context.insert(added) },
+            { (context: Database.Context) -> Void in context.insert(edited) },
+            { (context: Database.Context) -> Void in context.delete(Item.self, id: 1) },
+            { (context: Database.Context) -> Void in context.delete(Item.self, id: 7) },
+            { (context: Database.Context) -> Void in context.delete(Item.self, id: 6) },
+            { (context: Database.Context) -> Void in context.insert(PredicateTests.items) },
+        ]
+        for step: (Database.Context) -> Void in steps {
+            ListFetchTests.both(context, twin, step)
+            try check()
+        }
+        // What another context saves is counted beside the drafts, and hidden by those of the same id.
+        var (hidden, other): (Item, Item) = (edited, added)
+        (hidden.id, other.id) = (5, 6)
+        database.mainContext.insert([hidden, other])
+        context.insert(PredicateTests.items[4])
+        twin.insert(PredicateTests.items[4])
+        try database.mainContext.save()
+        try check()
+        // Saved, they are the container's, as a context with no drafts reads it.
+        context.rollback()
+        context.insert(edited)
+        try context.save()
+        twin = Database.Context(database)
+        try check()
+    }
+
     @Test func aFileOpenedUnderAnotherCollationVersionRebuildsItsTextIndexes() throws {
         let path: String = FileManager.default.temporaryDirectory.appending(path: "\(UUID().uuidString).sqlite").path(percentEncoded: false)
         defer {
@@ -578,7 +655,8 @@ import Versioning
         let holding: DispatchSemaphore = DispatchSemaphore(value: 0)
         let release: DispatchSemaphore = DispatchSemaphore(value: 0)
         let finished: DispatchSemaphore = DispatchSemaphore(value: 0)
-        DispatchQueue.global().async {
+        // A thread of its own, as other tests can hold every thread of a shared queue.
+        Thread.detachNewThread {
             database.connection.withLock { (_: inout Database.Connection) -> Void in
                 holding.signal()
                 _ = release.wait(timeout: .now() + 5)

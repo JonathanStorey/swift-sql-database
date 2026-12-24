@@ -76,6 +76,39 @@ import Versioning
         #expect(try inserted { (context: Database.Context, books: [Book]) -> Void in context.insert(books) } == each)
     }
 
+    /// Hundreds at once, related from the other side, keep the order of their lists.
+    @Test func insertingManyKeepsTheirLists() throws {
+        let database: Database = try Database()
+        let context: Database.Context = Database.Context(database)
+        let books: [Book] = (0..<500).map { (index: Int) -> Book in Book(title: "Book \(index)") }
+        context.insert((0..<2).map { (index: Int) -> Author in Author(id: index, name: "Author \(index)", books: books.filter { $0.title.hasSuffix("\(index)") }) })
+        context.insert(books)
+        #expect(context.hasChanges)
+        try context.save()
+        #expect(try context.fetchCount(Book.self) == books.count)
+        for id: Int in 0..<2 {
+            let author: Author = try #require(try context.fetch(Author.self, id: id))
+            #expect(try context.fetch(author.books).map(\.title) == stride(from: id, to: books.count, by: 10).map { "Book \($0)" })
+        }
+        // Rolled back, they take their relationships with them.
+        context.insert((0..<2).map { (index: Int) -> Person in Person(id: index, follows: [Person(id: 9)]) })
+        #expect(try context.fetchCount(Person.self, where: #Predicate { $0.follows.count == 1 }) == 2)
+        context.rollback()
+        #expect(try !context.hasChanges && context.fetchCount(Person.self) == 0)
+        #expect(try Self.relationships(database).count == 100)
+    }
+
+    /// A relationship says nothing on its own, so a list of them is a list of nulls, and all are equal.
+    @Test func relationshipsAloneAreNull() throws {
+        let one: [Reference<Author>] = [Reference(wrappedValue: nil), Reference(wrappedValue: ann)]
+        let many: [References<Tag>] = [References(wrappedValue: tags)]
+        #expect(try JSONRepresentation(one) == .array([.null, .null]))
+        #expect(try JSONRepresentation(many) == .array([.null]))
+        #expect(try JSONDecoder().decode([Reference<Author>].self, from: Data("[null,null]".utf8)) == one)
+        #expect(try JSONDecoder().decode([References<Tag>].self, from: Data("[null]".utf8)) == many)
+        #expect(Set(one).count == 1 && Set(many + [References(wrappedValue: [])]).count == 1)
+    }
+
     @Test func insertingNoneChangesNothing() throws {
         let context: Database.Context = Database.Context(try Database())
         context.insert([Tag]())

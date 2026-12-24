@@ -142,6 +142,10 @@ struct Item: Codable, Equatable, Identifiable, Sendable {
         try PredicateTests.check(#Predicate<Item> { $0.price > big }, in: database)
         try PredicateTests.check(#Predicate<Item> { $0.price <= price }, in: database)
         try PredicateTests.check(#Predicate<Item> { $0.price < 0 }, in: database)
+        // Worked out rather than read, a price compares as exactly as a `Double` holds it: to 15 digits.
+        try PredicateTests.check(#Predicate<Item> { ($0.isDone ? price : $0.price) == price }, in: database)
+        try PredicateTests.check(#Predicate<Item> { ($0.isDone ? price : $0.price) < price }, in: database)
+        try PredicateTests.check(#Predicate<Item> { $0.price == big || $0.price == price }, in: database)
     }
 
     @Test func ordering() throws {
@@ -273,6 +277,15 @@ struct Item: Codable, Equatable, Identifiable, Sendable {
         PredicateTests.refuses(#Predicate<Item> { $0.tags.last == "b" })
         PredicateTests.refuses(#Predicate<Item> { $0.tags[$0.rank] == "b" })
         PredicateTests.refuses(#Predicate<Item> { $0.labels.first == "a" })
+        // A list and a range the query cannot read, and an order that is not its stored text's.
+        let kinds: ClosedRange<Item.Kind> = .note ... .task
+        let ranks: ClosedRange<Int> = 1...3
+        PredicateTests.refuses(#Predicate<Item> { ranks.contains($0.rank) })
+        PredicateTests.refuses(#Predicate<Item> { kinds.contains($0.kind) })
+        PredicateTests.refuses(#Predicate<Item> { ($0.isDone ? $0.tags : []).contains($0.title) })
+        PredicateTests.refuses(#Predicate<Item> { ($0.isDone ? $0.tags : []).contains { $0 == "a" } })
+        PredicateTests.refuses(#Predicate<Item> { ($0.isDone ? $0.scores : []).min() == 1 })
+        PredicateTests.refuses(#Predicate<Item> { $0.counts[$0.title] == 1 })
         // Where SQL's false could select a value whose `!` or subscript Swift's evaluate throws on.
         let day: Date = PredicateTests.day
         PredicateTests.refuses(#Predicate<Item> { !($0.due! > day) })

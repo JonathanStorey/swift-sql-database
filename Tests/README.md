@@ -71,6 +71,8 @@ BENCHMARK=1 BENCHMARK_BASELINE=/tmp/base.json swift test -c release -Xswiftc -en
 - `syncNotes`: Each step of a sync, per note: open a database, first use of a type, insert, fetch pending, `Row.json`, server save, confirm, download, first read, fetch every row.
 - `savePerson`: Context insert (first touch with and without a stored row, again with the draft kept), fetch through a draft and from the container, save new, save edits, insert and save one at a time, a save that changes nothing. Each in memory and on a file.
 - `listPerson`: On a 10,000-row file: translating a predicate, filtering and sorting per row (with and without 50 drafts), the first page of 50 (also after a commit and with drafts), a page by name scanning and through its index, its second fetch and the commit that builds its index, a lookup by name, an indexed count, and a single-row save with and without the page's index.
+- `insertPeople`: 1,000 rows inserted in one call against one call each: new, over stored rows, and again over their drafts.
+- `countPeople`: Among 20,000 rows in a file, indexed: counts of everyone and by an equality, a range, a rare and a common `||` and a text search, and a fetch and a sorted page by the rare `||`, each with 0, 1, 100 and 5,000 drafts.
 - `overheads`: An empty transaction, and making a key from a String, Int or UUID id.
 - `uuidKeys`: SQLite alone, UUID keys as text against 16 bytes. Printed for reference, not guarded.
 
@@ -78,7 +80,7 @@ BENCHMARK=1 BENCHMARK_BASELINE=/tmp/base.json swift test -c release -Xswiftc -en
 
 - `MergeBenchmarks.swift`: A three-way merge per document: an edit, a reinsert, unknown fields, arrays of 10, 100 and 1,000 identified elements, nested containers, and resolving a mixed-schema server merge.
 - `SaveMemoryBenchmarks.swift`: `streamingSaveMemory`: 2,500 downloaded notes of 100 KiB (about 250 MB) staged in a context and saved to a file. The peak resident memory may grow by less than a tenth of the payload during the save, and its growth is printed. A save that buffers the page again fails.
-- `ReferenceBenchmarks.swift`: What a `@Reference` and a `@References` cost. `holdingReferences`: insert, fetch by id and list, per value, of a type with none, one, one with `from:`, and three. `pairing(count:)`: relate, fetch and replace from either side of a pair. `linking(count:)`: relate, save, fetch, replace, and delete with and without relationships, in memory with 100, 10,000 and 100,000 of them, which should cost the same. `listing(size:)`: `@References` of 10, 1,000 and 10,000 values, per value: add, save, fetch and count, and the lists of many owners read one at a time and together. `ruling(size:)`: delete a value with 100, 1,000 and 10,000 it cascades to, per value, which should grow far slower than their number, and take out one that many share. `selecting(count:)`: predicates through a relationship among 1,000 and 20,000 notes, before and after their indexes.
+- `ReferenceBenchmarks.swift`: What a `@Reference` and a `@References` cost. `holdingReferences`: insert, fetch by id and list, per value, of a type with none, one, one with `from:`, and three. `insertingLinked(isTogether:)`: 1,000 values with an author, inserted in one call or one each, and saved. `pairing(count:)`: relate, fetch and replace from either side of a pair. `linking(count:)`: relate, save, fetch, replace, and delete with and without relationships, in memory with 100, 10,000 and 100,000 of them, which should cost the same. `listing(size:)`: `@References` of 10, 1,000 and 10,000 values, per value: add, save, fetch and count, and the lists of many owners read one at a time and together. `ruling(size:)`: delete a value with 100, 1,000 and 10,000 it cascades to, per value, which should grow far slower than their number, and take out one that many share. `selecting(count:)`: predicates through a relationship, and counts of them, among 1,000 and 20,000 notes, before and after their indexes.
 - `Benchmarking.swift`: `Benchmark`: the reference, recording, and the comparison.
 
 ## Scenarios
@@ -183,6 +185,8 @@ base branch as `Scenario <name>`. A test with arguments keeps one entry per argu
 ### Listing
 - `aListShowsDraftsOverTheLatestSync`
 - `aListShownTwiceReadsThroughAnIndexAfterTheNextSave`
+- `notesImportedTogetherMergeWithChangesElsewhere`: `insert(_ values:)` offline, over notes edited and deleted elsewhere.
+- `everyListAndCountIsWhatSwiftSelects(seed:)`: three devices import, edit, delete, save, sync and relaunch at random, and after each step ten predicates, `||`, `!=` and nested ones among them, list, page and count what Swift selects.
 - `aSecondTypeSyncsBesideNotes`: `Chore`, a second synced type.
 
 ### Linking (`LinkedBook` refers to a `LinkedAuthor` through `@Reference`)
@@ -201,13 +205,14 @@ base branch as `Scenario <name>`. A test with arguments keeps one entry per argu
 - `onePassportGivenToTwoPeopleGoesToTheLast`: a `LinkedPerson` and a `LinkedPassport` pair with `from:`, linked from either side. Both sides show the same everywhere, and deleting the winner leaves none.
 - `devicesPairingAtRandomConverge(seed:)`: three devices pair, part, delete and sync at random from either side, then agree.
 - `aRelationshipMergesInALaunchThatMadeNone`: one removed here and made again elsewhere, in a launch that has changed no relationship.
-- `predicatesSelectWhatFetchesShow(seed:)`: three devices change and sync at random, and every predicate through a relationship selects what its fetch shows, saved or not.
+- `predicatesSelectWhatFetchesShow(seed:)`: three devices change and sync at random, and every predicate through a relationship, `||` included, selects what its fetch shows, saved or not.
 - `devicesLinkingAtRandomConverge(seed:)`: three devices link, clear, delete and sync at random, then agree.
 
 ### Linking lists (`LinkedShelf` and `LinkedFilm`, one to many, and `LinkedFilm` and `LinkedGenre`, many to many, through `@References`)
 - `whatTwoDevicesAddToOneListAllStays`
 - `aValueAddedAgainOutlivesItsRemovalElsewhere(removalFirst:)`
 - `aRemovalAndAnAdditionToOneListBothHold`
+- `filmsImportedTogetherArriveWithTheirLists`: 30 films inserted in one call with their shelves and genres, then again, which sends nothing.
 - `oneFilmPutOnTwoShelvesIsOnTheLast`
 - `aListLeavesOutValuesNotHereYet`
 - `devicesFillingListsAtRandomConverge(seed:)`: three devices fill, move, empty, delete and sync at random from every side, then agree on every list and its order.
@@ -234,8 +239,9 @@ base branch as `Scenario <name>`. A test with arguments keeps one entry per argu
 - `anExtensionsSaveAndTheAppsSaveBothLand`
 - `aDownloadByTheExtensionCannotStrandTheAppsMerge`
 
-### At volume (1,000 notes, on files)
+### At volume (1,000 values, on files)
 - `aThousandNotesReachASecondDeviceOnFiles`: one save, upload and download of 1,000 notes.
+- `aThousandLinkedFilmsReachASecondDeviceOnFiles`: 1,000 films with 3,000 relationships, inserted in one call.
 - `theFirstPageAfterAThousandWaitingMergesShowsThemMerged`: 1,000 merges waiting on an unregistered type, settled in memory by the first page and on disk by registration.
 
 ### Converging (seeded random operations, then settling until quiet)

@@ -97,7 +97,8 @@ extension StreamingSaveTests {
             database.connection.withLock { (connection: inout Database.Connection) -> Void in _ = sqlite3_commit_hook(connection.handle, nil, nil) }
             withExtendedLifetime(gate) {}
         }
-        DispatchQueue.global().async {
+        // A thread of its own, as other tests can hold every thread of a shared queue.
+        Thread.detachNewThread {
             defer { gate.finished.signal() }
             guard gate.committing.wait(timeout: .now() + 3) == .success else {
                 Issue.record("The commit hook was not reached.")

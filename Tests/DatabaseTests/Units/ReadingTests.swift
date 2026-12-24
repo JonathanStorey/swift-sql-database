@@ -75,7 +75,8 @@ import Versioning
             let inside: DispatchSemaphore = DispatchSemaphore(value: 0)
             let release: DispatchSemaphore = DispatchSemaphore(value: 0)
             let finished: DispatchSemaphore = DispatchSemaphore(value: 0)
-            DispatchQueue.global().async {
+            // A thread of its own, as other tests can hold every thread of a shared queue.
+            Thread.detachNewThread {
                 try? database.transaction { (connection: inout Database.Connection) -> Void in
                     try connection.insert(try Database.Row(synced: Note(id: "n1", title: "Edited"), tag: Data([1])), into: "Note")
                     inside.signal()

@@ -81,6 +81,100 @@ extension Scenarios {
             }
         }
 
+        /// An app imports many notes together while offline, some of them saved before and changed elsewhere meanwhile.
+        @Test func notesImportedTogetherMergeWithChangesElsewhere() throws {
+            try Scenarios.play(iterations: 10) {
+                let server: TestServer = TestServer()
+                let phone: TestDevice = try TestDevice(server)
+                let mac: TestDevice = try TestDevice(server)
+                phone.app.insert((0..<20).map { (index: Int) -> Note in Note(id: "n\(index)", title: "Old") })
+                try phone.save()
+                try phone.sync()
+                try mac.sync()
+                // The mac writes to ten and deletes one, and the phone imports ten of the old and twenty new.
+                mac.app.insert((0..<10).map { (index: Int) -> Note in Note(id: "n\(index)", title: "Old", body: "Mac's", likes: 1) })
+                try mac.save()
+                try mac.delete(note: "n15")
+                try mac.sync()
+                phone.app.insert((5..<15).map { (index: Int) -> Note in Note(id: "n\(index)", title: "Imported", likes: 1) } + (20..<40).map { (index: Int) -> Note in Note(id: "n\(index)", title: "Imported") })
+                #expect(try phone.app.fetchCount(Note.self) == 40)
+                try phone.save()
+                for _ in 0..<2 { for device: TestDevice in [phone, mac] { try device.sync() } }
+                let title: String = "Imported"
+                for device: TestDevice in [phone, mac] {
+                    #expect(try device.app.fetchCount(Note.self) == 39)
+                    #expect(try device.app.fetchCount(Note.self, where: #Predicate { $0.title == title }) == 30)
+                    #expect(try device.app.fetchCount(Note.self, where: #Predicate { $0.title == title || $0.body != "" }) == 35)
+                    #expect(try device.note("n7") == Note(id: "n7", title: "Imported", body: "Mac's", likes: 2))
+                    #expect(try device.waiting().isEmpty)
+                }
+                #expect(try phone.notes() == mac.notes())
+            }
+        }
+
+        /// While three devices import, edit, delete, save, sync and relaunch at random, every list, page and count is what Swift
+        /// selects from the notes fetched one at a time, whatever is drafted, waits to merge, or has an index.
+        @Test(arguments: 1...12 as ClosedRange<UInt64>) func everyListAndCountIsWhatSwiftSelects(seed: UInt64) throws {
+            try Scenarios.play(variant: "seed \(seed)", iterations: 2) {
+                var random: SeededGenerator = SeededGenerator(state: seed)
+                let server: TestServer = TestServer()
+                let devices: [TestDevice] = try (0..<3).map { (_: Int) throws -> TestDevice in try TestDevice(server) }
+                let ids: [String] = (0..<8).map { (index: Int) -> String in "n\(index)" }
+                let (red, blue): (String, String) = ("Red", "Blue")
+                let predicates: [Predicate<Note>?] = [
+                    nil,
+                    #Predicate { $0.title == red },
+                    #Predicate { $0.title != red },
+                    #Predicate { $0.likes.rawValue > 2 },
+                    #Predicate { $0.title == red || $0.likes.rawValue > 2 },
+                    #Predicate { $0.title != red || $0.body == blue },
+                    #Predicate { $0.body == blue && ($0.title == red || $0.likes.rawValue < 2) },
+                    #Predicate { !($0.title == red || $0.body == blue) },
+                    #Predicate { ($0.likes.rawValue == 2 && ($0.title == red || $0.body == blue)) || $0.title != red },
+                    #Predicate { $0.title.contains("e") || $0.id == "n1" },
+                ]
+                let sort: [SortDescriptor<Note>] = [SortDescriptor(\.likes.rawValue, order: .reverse), SortDescriptor(\.id)]
+                for _ in 0..<80 {
+                    let device: TestDevice = devices.randomElement(using: &random)!
+                    func note() -> Note {
+                        Note(id: ids.randomElement(using: &random)!, title: [red, blue, "Green"].randomElement(using: &random)!, body: ["", blue].randomElement(using: &random)!, likes: Int.random(in: 0..<5, using: &random))
+                    }
+                    switch Int.random(in: 0..<12, using: &random) {
+                    case 0, 1: device.app.insert((0..<4).map { (_: Int) -> Note in note() })
+                    case 2, 3: device.draft(note())
+                    case 4, 5: device.draftDeletion(of: ids.randomElement(using: &random)!)
+                    case 6: try device.pull()
+                    case 7: try device.relaunch()
+                    default: try device.sync()
+                    }
+                    if Bool.random(using: &random) {
+                        // A deletion of a note edited elsewhere is let go.
+                        do { try device.save() } catch Database.Failure.localMergeConflict { device.app.rollback() }
+                    }
+
+                    let shown: [Note] = try ids.compactMap { (id: String) throws -> Note? in try device.note(id) }
+                    for predicate: Predicate<Note>? in predicates {
+                        let expected: [Note] = try shown.filter { (note: Note) throws -> Bool in try predicate?.evaluate(note) ?? true }.sorted(using: sort)
+                        let context: Comment = "\(predicate.map { "\($0)" } ?? "every note")"
+                        #expect(try device.app.fetchCount(Note.self, where: predicate) == expected.count, context)
+                        #expect(try device.app.fetch(Note.self, where: predicate).sorted(using: sort) == expected, context)
+                        #expect(try device.app.fetch(Note.self, where: predicate, sortedBy: sort, limit: 3) == Array(expected.prefix(3)), context)
+                    }
+                }
+                // A relaunch forgot the type, so what waits to merge does until an app registers it, as at launch.
+                for device: TestDevice in devices {
+                    device.app.rollback()
+                    try device.register()
+                }
+                for _ in 0..<8 { for device: TestDevice in devices { try device.sync(); try device.resolve() } }
+                for _ in 0..<3 { for device: TestDevice in devices { try device.sync() } }
+                for device: TestDevice in devices {
+                    #expect(try device.notes() == devices[0].notes())
+                    #expect(try device.waiting().isEmpty)
+                }
+            }
+        }
+
         @Test func aSecondTypeSyncsBesideNotes() throws {
             try Scenarios.play {
                 let (server, phone, mac): (TestServer, TestDevice, TestDevice) = try Editing.synced()

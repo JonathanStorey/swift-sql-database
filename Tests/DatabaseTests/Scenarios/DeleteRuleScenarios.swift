@@ -25,7 +25,7 @@ struct RuledTag: Codable, Equatable, Identifiable, Sendable {
 }
 
 extension TestDevice {
-    /// All the app sees: `["ann: b1 b2", "b1: fiction", "fiction"]`, a book with no author being `"- b3"` too.
+    /// All the app sees, having checked that predicates select the same: `["ann: b1 b2", "b1: fiction", "fiction"]`, a book with no author being `"- b3"` too.
     func library() throws -> Set<String> {
         var seen: Set<String> = []
         for author: RuledAuthor in try app.fetch(RuledAuthor.self) { seen.insert("\(author.id): \(try app.fetch(author.books).map(\.id).sorted().joined(separator: " "))") }
@@ -34,6 +34,10 @@ extension TestDevice {
             if try app.fetch(book.author) == nil { seen.insert("- \(book.id)") }
         }
         for tag: RuledTag in try app.fetch(RuledTag.self) { seen.insert(tag.id) }
+        // Predicates and counts read the same, after rules deleted and gave back.
+        #expect(try Set(app.fetch(RuledBook.self, where: #Predicate { $0.author == nil }).map { "- \($0.id)" }) == seen.filter { $0.hasPrefix("- ") })
+        #expect(try Set(app.fetch(RuledAuthor.self, where: #Predicate { $0.books.isEmpty }).map(\.id)) == Set(app.fetch(RuledAuthor.self).filter { try app.fetchCount($0.books) == 0 }.map(\.id)))
+        #expect(try app.fetchCount(RuledTag.self, where: #Predicate { !$0.books.isEmpty }) == app.fetch(RuledTag.self).count { try app.fetchCount($0.books) > 0 })
         return seen
     }
 }

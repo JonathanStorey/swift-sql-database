@@ -29,6 +29,34 @@ extension Scenarios {
             }
         }
 
+        /// A thousand films with a shelf and two genres each, imported in one call: three thousand relationships.
+        @Test func aThousandLinkedFilmsReachASecondDeviceOnFiles() throws {
+            try Scenarios.play(iterations: 1) {
+                try Scenarios.onFile { (url: URL) throws -> Void in
+                    let server: TestServer = TestServer()
+                    let phone: TestDevice = try TestDevice(server, at: url)
+                    let mac: TestDevice = try TestDevice(server, at: url.deletingLastPathComponent().appending(path: "Mac.sqlite"))
+                    let shelves: [LinkedShelf] = (0..<10).map { (index: Int) -> LinkedShelf in LinkedShelf(id: "s\(index)") }
+                    let genres: [LinkedGenre] = (0..<20).map { (index: Int) -> LinkedGenre in LinkedGenre(id: "g\(index)") }
+                    phone.app.insert((0..<AtVolume.count).map { (index: Int) -> LinkedFilm in
+                        LinkedFilm(id: "f\(index)", shelf: shelves[index % 10], genres: [genres[index % 20], genres[(index + 1) % 20]])
+                    })
+                    try phone.save()
+                    try phone.sync()
+                    try mac.sync()
+                    let (shelf, genre): (LinkedShelf, LinkedGenre) = (shelves[3], genres[7])
+                    for device: TestDevice in [phone, mac] {
+                        #expect(try device.app.fetchCount(LinkedFilm.self) == AtVolume.count)
+                        #expect(try device.app.fetchCount(shelf.films) == 100)
+                        #expect(try device.app.fetchCount(genre.films) == 100)
+                        // Fifty films with the genre are not on the shelf.
+                        #expect(try device.app.fetchCount(LinkedFilm.self, where: #Predicate { $0.shelf == shelf || $0.genres.contains(genre) }) == 200)
+                        #expect(try device.relationships().count == 3 * AtVolume.count)
+                    }
+                }
+            }
+        }
+
         @Test func theFirstPageAfterAThousandWaitingMergesShowsThemMerged() throws {
             try Scenarios.play(iterations: 3) {
                 try Scenarios.onFile { (url: URL) throws -> Void in
