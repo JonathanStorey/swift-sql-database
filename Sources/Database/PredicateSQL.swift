@@ -61,8 +61,8 @@ struct PredicateSQL {
     private(set) var equalities: [String] = []
     /// The stored values the predicate orders against a constant at its top, with `<` and its kin, as ``equalities``.
     private(set) var orderings: [String] = []
-    /// The predicate's own variable, whose stored values an index can keep.
-    private let variable: PredicateExpressions.VariableID
+    /// The predicate's own variable, whose stored values an index can keep, or nil without a predicate.
+    private let variable: PredicateExpressions.VariableID?
     /// The SQL of each stored value of the predicate's own value read so far, by key path: finding a key path's place
     /// in the JSON costs microseconds, and an index column reads the same value its test does.
     private var values: [AnyKeyPath: String] = [:]
@@ -84,6 +84,17 @@ struct PredicateSQL {
             document: document
         )
         condition = try terms(of: predicate.expression).joined(separator: " AND ")
+    }
+}
+
+extension PredicateSQL {
+    /// The one row whose id is bound to `?1`, by whoever steps the query.
+    static var id: PredicateSQL { PredicateSQL(condition: "id = ?1") }
+
+    private init(condition: String) {
+        self.condition = condition
+        input = Database.Row.ID.self
+        variable = nil
     }
 }
 

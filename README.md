@@ -91,8 +91,8 @@ indexes, and one no fetch has asked for in a launch gives way to a new one.
 
 ## Relationships
 
-`@Reference` relates a value to one other. The relationship is a property like any other, and the context reads and
-changes it:
+`@Reference` relates a value to one other, and `@References` to any number. The relationship is a property like any other,
+and the context reads and changes it:
 
 ```swift
 struct Author: Codable, Identifiable {
@@ -104,6 +104,11 @@ struct Book: Codable, Identifiable {
     var id: UUID = UUID()
     var title: String
     @Reference var author: Author?
+    @References var tags: [Tag] = []
+}
+
+struct Tag: Codable, Identifiable {
+    var id: String
 }
 
 let jane: Author = Author(name: "Jane")
@@ -113,13 +118,25 @@ context.insert(book)                                          // Relates the two
 let author: Author? = try context.fetch(book.author)
 try context.insert(ann, into: book.author)                    // Ann takes Jane's place.
 try context.remove(ann, from: book.author)                    // The book has no author. Ann is not deleted.
+
+try context.insert(fiction, into: book.tags)                  // Adds the tag, after the others.
+let tags: [Tag] = try context.fetch(book.tags)                // In the order they were added.
+let count: Int = try context.fetchCount(book.tags)            // Decodes none of them.
+try context.remove(fiction, from: book.tags)
 try context.save()
 ```
 
-The property itself always reads nil: `book.author` names the relationship, and `fetch` reads it. A relationship is
-saved and synced as an object of its own, so changing it never changes the book or the author, and never conflicts with
-an edit to either. When two devices give a book different authors, both end with the one given last. Deleting an author, here or on
-another device, leaves their books with none.
+The property itself always reads nil, or an empty array: `book.author` names the relationship, and `fetch` reads it. A
+relationship is saved and synced as an object of its own, so changing it never changes the book or the author, and never
+conflicts with an edit to either. When two devices give a book different authors, both end with the one given last. When they add different
+tags, the book has them all. Deleting an author, here or on another device, leaves their books with none.
+
+A list that shows the author of every book fetches them together, which is faster than one at a time:
+
+```swift
+let authors: [Book.ID: Author] = try context.fetch(\.author, of: books)
+let tags: [Book.ID: [Tag]] = try context.fetch(\.tags, of: books)
+```
 
 When both types refer to each other, one side names the other with `from:`, and the two are one relationship:
 
@@ -138,12 +155,23 @@ try context.insert(passport, into: person.passport)           // Or: insert(pers
 let owner: Person? = try context.fetch(passport.owner)        // The person, before any save.
 ```
 
-Each side holds one value, so giving a passport to another person takes it from the first. Only one side has a `from:`, and
-a side whose `from:` does not match traps on the type's first use. Without one, two references are two relationships. Adding
+Each side holds one value, so giving a passport to another person takes it from the first. Either side can be a
+`@References` instead, for one author with many books, or many books with many tags:
+
+```swift
+struct Author: Codable, Identifiable {
+    var id: UUID = UUID()
+    @References(from: \Book.author) var books: [Book] = []
+}
+
+try context.insert(emma, into: jane.books)                    // Emma's author is Jane, and no longer anyone else.
+```
+
+Only one side has a `from:`, and a side whose `from:` does not match traps on the type's first use. Without one, two references are two relationships. Adding
 `from:` to a type in a later version keeps the relationships already saved.
 
 A relationship works on a value a context has inserted or fetched, and throws on any other. After giving a copy a new
-id, insert the copy and fetch it again before using its relationships. `@Reference` belongs on the stored type itself, not
+id, insert the copy and fetch it again before using its relationships. Both wrappers belong on the stored type itself, not
 on a type nested in it, and a predicate cannot read one yet.
 
 ## Contexts

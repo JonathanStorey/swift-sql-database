@@ -247,6 +247,59 @@ extension Database.Connection {
         }
     }
 
+    /// Runs `body` on each value of `type` a context shows in `table` whose id is one of `ids`, as a relationship holds them, in their
+    /// order and with the id's place, or on nil for one it does not show.
+    ///
+    ///     try drafts.forEachValue(of: Tag.self, ids: ["fiction", "classic"], in: "Tag") { (_: Int, tag: Tag?) in … }
+    ///
+    /// One statement, bound and stepped once for each: faster than one query for all of them, which would keep their order and
+    /// find each again by its id.
+    mutating func forEachValue<T: Decodable & Identifiable & SendableMetatype>(of type: T.Type, ids: [String], in table: String, _ body: (Int, T?) -> Void) throws where T.ID: Encodable {
+        let decoder: JSONBDecoder = JSONBDecoder()
+        let linking: Linking? = Linking.current
+        try forEachRow(ids: ids, in: table, selecting: Database.Connection.document) { (index: Int, row: (key: Database.Row.ID, statement: OpaquePointer)?) -> Void in
+            linking?.value?.id = ids[index]
+            // As in `forEachValue(of:in:where:orderedBy:limit:_:)`.
+            guard let row, let bytes: UnsafeRawPointer = UnsafeRawPointer(bitPattern: Int(bitPattern: sqlite3_column_blob(row.statement, 0))),
+                  let value: T = try? decoder.decode(type, from: UnsafeRawBufferPointer(start: bytes, count: Int(sqlite3_column_bytes(row.statement, 0)))),
+                  (try? Database.Row.ID(id: value.id)) == row.key else { return body(index, nil) }
+            body(index, value)
+        }
+    }
+
+    /// How many of `ids`, as a relationship holds them, a context shows a value for in `table`. Nothing is decoded.
+    mutating func count(ids: [String], in table: String) throws -> Int {
+        var count: Int = 0
+        try forEachRow(ids: ids, in: table, selecting: "1") { (_: Int, row: (key: Database.Row.ID, statement: OpaquePointer)?) -> Void in if row != nil { count += 1 } }
+        return count
+    }
+
+    /// Runs `body` on the row of each of `ids`, as a relationship holds them, that a context shows in `table`, or on nil for none: the
+    /// key it was found by, and the statement ``list(_:where:orderedBy:limit:selecting:)`` makes, on that row.
+    private mutating func forEachRow(ids: [String], in table: String, selecting: String, _ body: (Int, (key: Database.Row.ID, statement: OpaquePointer)?) -> Void) throws {
+        guard let handle: OpaquePointer = handle else { throw DatabaseError.closed }
+        guard let statement: OpaquePointer = try list(table, where: .id, orderedBy: [], limit: nil, selecting: selecting) else {
+            for index: Int in ids.indices { body(index, nil) }
+            return
+        }
+        defer { sqlite3_reset(statement); sqlite3_clear_bindings(statement) }
+        for (index, id): (Int, String) in ids.enumerated() {
+            var found: Bool = false
+            for key: Database.Row.ID in Database.Row.ID.reading(id) where !found {
+                sqlite3_reset(statement)
+                let code: Int32 = try Self.bind(key, to: statement, at: 1)
+                guard code == SQLITE_OK else { throw DatabaseError(code: code, handle: handle) }
+                let stepped: Int32 = sqlite3_step(statement)
+                guard stepped == SQLITE_ROW || stepped == SQLITE_DONE else { throw DatabaseError(code: stepped, handle: handle) }
+                if stepped == SQLITE_ROW {
+                    body(index, (key: key, statement: statement))
+                    found = true
+                }
+            }
+            if !found { body(index, nil) }
+        }
+    }
+
     /// How many values a context shows in `table`, those `predicate` selects or all, as
     /// ``list(_:where:orderedBy:limit:selecting:)`` counts them: SQLite counts, through an index where one serves, and
     /// nothing is decoded. A value that would not decode counts, as SQLite cannot tell.

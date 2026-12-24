@@ -7,7 +7,7 @@ extension Database {
     ///
     /// The id is kept beside the schema because `JSONSchema.id` writes and hashes the whole schema on every access.
     /// The merge records the type's `Mergeable` values and `Identifiable` elements once, so each merge of its rows
-    /// follows them at no extra cost. `relationships` are the type's `@Reference` properties, so that a type with none
+    /// follows them at no extra cost. `relationships` are the type's `@Reference` and `@References` properties, so that a type with none
     /// reads and writes as if there were no such thing.
     typealias Schema = (id: JSONSchema.ID, table: String, schema: JSONSchema, type: any (Codable & SendableMetatype).Type, merge: DefaultMerge<JSONRepresentation>, relationships: RelationshipProperties)
 

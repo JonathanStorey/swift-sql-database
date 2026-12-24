@@ -34,7 +34,7 @@ extension Database {
         // Any heard after these are of structs nested in the value, whose relationships no context knows.
         for (index, relationship): (Int, any RelationshipProperty) in held.enumerated() {
             guard let property: String = relationship.property, index < declared.count, declared[index].target == relationship.target, declared[index].isToOne == relationship.isToOne else {
-                throw DatabaseError(code: SQLITE_MISUSE, message: "\(type) must declare its relationships before any property whose default value has one.")
+                throw DatabaseError(code: SQLITE_MISUSE, message: "\(type) must give each @References property a default where it is declared, = [], and declare its relationships before any property whose default value has one.")
             }
             properties[property] = declared[index]
         }
@@ -72,7 +72,7 @@ extension Database {
     /// Where a lookup starts: a value's id as text, and the property of it that names the relationship.
     typealias Place = (id: String, side: Side)
 
-    /// One relationship between two values, made through a `@Reference` property: a row of its own, saved
+    /// One relationship between two values, made through a `@Reference` or `@References` property: a row of its own, saved
     /// and synced as any value is.
     ///
     ///     {"id": "6C0C…", "source": {"type": "Book", "id": "E621…"}, "property": "author",
@@ -102,7 +102,7 @@ extension Database {
         let property: String
         /// The value the property refers to.
         let target: End
-        /// When it was made, which decides between values two devices gave one `@Reference`.
+        /// When it was made, which orders a `@References` and decides between values two devices gave one `@Reference`.
         let added: Date
 
         init(source: End, property: String, target: End, added: Date = Date()) {
@@ -327,7 +327,7 @@ final class Linking: @unchecked Sendable {
         _ = try $current.withValue(linking) { () throws -> Value in try property() }
         guard linking.read.count == 1 else {
             throw DatabaseError(code: SQLITE_MISUSE, message: linking.read.isEmpty
-                ? "The \(Value.self) given is not a @Reference property of a value, such as book.author."
+                ? "The \(Value.self) given is not a @Reference or @References property of a value, such as book.author."
                 : "The \(Value.self) given reads \(linking.read.count) relationships. Name one, such as book.author.")
         }
         return try linking.read[0].origin.place(at: linking.read[0].property)

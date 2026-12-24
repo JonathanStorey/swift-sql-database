@@ -28,7 +28,47 @@ struct LinkedPassport: Codable, Equatable, Identifiable, Sendable {
     @Reference(from: \LinkedPerson.passport) var owner: LinkedPerson? = nil
 }
 
+/// A shelf holds many films, each on one shelf, and a film has many genres, each of many films.
+struct LinkedShelf: Codable, Equatable, Identifiable, Sendable {
+    var id: String
+    @References var films: [LinkedFilm] = []
+}
+
+struct LinkedFilm: Codable, Equatable, Identifiable, Sendable {
+    var id: String
+    @Reference(from: \LinkedShelf.films) var shelf: LinkedShelf? = nil
+    @References var genres: [LinkedGenre] = []
+}
+
+struct LinkedGenre: Codable, Equatable, Identifiable, Sendable {
+    var id: String
+    @References(from: \LinkedFilm.genres) var films: [LinkedFilm] = []
+}
+
 extension TestDevice {
+    /// What the app sees of every film: `"f1": "shelf: genre genre"`, having checked that the shelves and the genres show the
+    /// same from their side, one at a time and all at once.
+    func films() throws -> [String: String] {
+        let films: [LinkedFilm] = try app.fetch(LinkedFilm.self)
+        let shelves: [String: LinkedShelf] = try app.fetch(\.shelf, of: films)
+        let genres: [String: [LinkedGenre]] = try app.fetch(\.genres, of: films)
+        var onShelves: Set<String> = []
+        for shelf: LinkedShelf in try app.fetch(LinkedShelf.self) {
+            let held: [LinkedFilm] = try app.fetch(shelf.films)
+            #expect(try app.fetchCount(shelf.films) == held.count)
+            for film: LinkedFilm in held { onShelves.insert("\(film.id) \(shelf.id)") }
+        }
+        #expect(onShelves == Set(shelves.map { (film: String, shelf: LinkedShelf) -> String in "\(film) \(shelf.id)" }))
+        var ofGenres: Set<String> = []
+        for genre: LinkedGenre in try app.fetch(LinkedGenre.self) {
+            for film: LinkedFilm in try app.fetch(genre.films) { ofGenres.insert("\(film.id) \(genre.id)") }
+        }
+        #expect(ofGenres == Set(genres.flatMap { (film: String, genres: [LinkedGenre]) -> [String] in genres.map { (genre: LinkedGenre) -> String in "\(film) \(genre.id)" } }))
+        return Dictionary(uniqueKeysWithValues: films.map { (film: LinkedFilm) -> (String, String) in
+            (film.id, "\(shelves[film.id]?.id ?? "none"): \((genres[film.id] ?? []).map(\.id).joined(separator: " "))")
+        })
+    }
+
     /// Each person who shows a passport, with its id, having checked that every passport shows the same from its side.
     func passports() throws -> [String: String] {
         var held: [String: String] = [:]
@@ -319,6 +359,175 @@ extension Scenarios {
                 for _ in 0..<3 { for device: TestDevice in [phone, mac] { try device.sync() } }
                 for device: TestDevice in [phone, mac] { #expect(try device.passports().isEmpty) }
                 #expect(try mac.relationships().isEmpty)
+            }
+        }
+
+        /// Two devices that both hold the film "f1" on no shelf, the shelves "s1" and "s2", and the genres "a" to "d".
+        static func films() throws -> (server: TestServer, phone: TestDevice, mac: TestDevice) {
+            let server: TestServer = TestServer()
+            let phone: TestDevice = try TestDevice(server)
+            let mac: TestDevice = try TestDevice(server)
+            phone.app.insert(LinkedFilm(id: "f1"))
+            for id: String in ["s1", "s2"] { phone.app.insert(LinkedShelf(id: id)) }
+            for id: String in ["a", "b", "c", "d"] { phone.app.insert(LinkedGenre(id: id)) }
+            try phone.save()
+            try phone.sync()
+            try mac.sync()
+            return (server: server, phone: phone, mac: mac)
+        }
+
+        /// Both add to one list: every value is there on both, one both added once, where the later put it.
+        @Test func whatTwoDevicesAddToOneListAllStays() throws {
+            try Scenarios.play {
+                let (_, phone, mac): (TestServer, TestDevice, TestDevice) = try Self.films()
+                for (device, ids): (TestDevice, [String]) in [(phone, ["a", "b"]), (mac, ["c", "a", "d"])] {
+                    let film: LinkedFilm = try #require(try device.app.fetch(LinkedFilm.self, id: "f1"))
+                    for id: String in ids { try device.app.insert(LinkedGenre(id: id), into: film.genres) }
+                    try device.save()
+                }
+                for _ in 0..<3 { for device: TestDevice in [phone, mac] { try device.sync() } }
+                for device: TestDevice in [phone, mac] {
+                    #expect(try device.films() == ["f1": "none: b c a d"])
+                    #expect(try device.relationships().count == 4)
+                    #expect(try device.waiting().isEmpty)
+                }
+                // Removing the one both added removes it everywhere.
+                let film: LinkedFilm = try #require(try mac.app.fetch(LinkedFilm.self, id: "f1"))
+                try mac.app.remove(LinkedGenre(id: "a"), from: film.genres)
+                try mac.save()
+                for _ in 0..<2 { for device: TestDevice in [mac, phone] { try device.sync() } }
+                for device: TestDevice in [phone, mac] { #expect(try device.films() == ["f1": "none: b c d"]) }
+            }
+        }
+
+        /// One device removes a value from a list while the other removes it and adds it again. The two touch one
+        /// relationship, and the one made again stays, last, with nothing left waiting for the app.
+        @Test(arguments: [true, false]) func aValueAddedAgainOutlivesItsRemovalElsewhere(removalFirst: Bool) throws {
+            try Scenarios.play {
+                let (_, phone, mac): (TestServer, TestDevice, TestDevice) = try Self.films()
+                let film: LinkedFilm = try #require(try phone.app.fetch(LinkedFilm.self, id: "f1"))
+                for id: String in ["a", "b"] { try phone.app.insert(LinkedGenre(id: id), into: film.genres) }
+                try phone.save()
+                try phone.sync()
+                try mac.sync()
+                try phone.app.remove(LinkedGenre(id: "a"), from: film.genres)
+                try phone.save()
+                let same: LinkedFilm = try #require(try mac.app.fetch(LinkedFilm.self, id: "f1"))
+                try mac.app.remove(LinkedGenre(id: "a"), from: same.genres)
+                try mac.save()
+                try mac.app.insert(LinkedGenre(id: "a"), into: same.genres)
+                try mac.save()
+                for _ in 0..<4 { for device: TestDevice in removalFirst ? [phone, mac] : [mac, phone] { try device.sync() } }
+                for device: TestDevice in [phone, mac] {
+                    #expect(try device.films() == ["f1": "none: b a"])
+                    #expect(try device.relationships().count == 2)
+                    #expect(try device.waiting().isEmpty)
+                    #expect(try device.app.failures(of: Database.Relationship.self).isEmpty)
+                }
+            }
+        }
+
+        /// One device removes a value from a list while the other adds another: both hold.
+        @Test func aRemovalAndAnAdditionToOneListBothHold() throws {
+            try Scenarios.play {
+                let (_, phone, mac): (TestServer, TestDevice, TestDevice) = try Self.films()
+                let film: LinkedFilm = try #require(try phone.app.fetch(LinkedFilm.self, id: "f1"))
+                for id: String in ["a", "b"] { try phone.app.insert(LinkedGenre(id: id), into: film.genres) }
+                try phone.save()
+                try phone.sync()
+                try mac.sync()
+                try phone.app.remove(LinkedGenre(id: "a"), from: film.genres)
+                try phone.save()
+                let same: LinkedFilm = try #require(try mac.app.fetch(LinkedFilm.self, id: "f1"))
+                try mac.app.insert(LinkedGenre(id: "c"), into: same.genres)
+                try mac.save()
+                for _ in 0..<3 { for device: TestDevice in [phone, mac] { try device.sync() } }
+                for device: TestDevice in [phone, mac] { #expect(try device.films() == ["f1": "none: b c"]) }
+            }
+        }
+
+        /// Each device puts one film on another shelf. The later has it, and the link that lost is deleted everywhere.
+        @Test func oneFilmPutOnTwoShelvesIsOnTheLast() throws {
+            try Scenarios.play {
+                let (server, phone, mac): (TestServer, TestDevice, TestDevice) = try Self.films()
+                for (device, id): (TestDevice, String) in [(phone, "s1"), (mac, "s2")] {
+                    let shelf: LinkedShelf = try #require(try device.app.fetch(LinkedShelf.self, id: id))
+                    try device.app.insert(LinkedFilm(id: "f1"), into: shelf.films)
+                    try device.save()
+                }
+                for _ in 0..<3 { for device: TestDevice in [mac, phone] { try device.sync() } }
+                for device: TestDevice in [phone, mac] {
+                    #expect(try device.films() == ["f1": "s2: "])
+                    #expect(try device.relationships().count == 1)
+                }
+                let live: Int = server.state.withLock { (state: inout TestServer.State) -> Int in
+                    state.records.count { $0.key.type == Database.Relationship.table && $0.value.json != nil }
+                }
+                #expect(live == 1)
+            }
+        }
+
+        /// A list counts only the values that are here, as a link can arrive in an earlier page than its value.
+        @Test func aListLeavesOutValuesNotHereYet() throws {
+            try Scenarios.play {
+                let (server, phone, _): (TestServer, TestDevice, TestDevice) = try Self.films()
+                let film: LinkedFilm = try #require(try phone.app.fetch(LinkedFilm.self, id: "f1"))
+                for id: String in ["a", "b"] { try phone.app.insert(LinkedGenre(id: id), into: film.genres) }
+                try phone.save()
+                try phone.sync()
+                let changes: [(key: TestServer.Key, record: TestServer.Record)] = server.changes(since: 0).changes
+                let late: TestDevice = try TestDevice(server)
+                for isGenre: Bool in [false, true] {
+                    for (key, record): (TestServer.Key, TestServer.Record) in changes where (key.type == Database.tableName(for: LinkedGenre.self)) == isGenre {
+                        try late.inbox.insert(json: #require(record.json), id: key.id, tag: TestServer.tag(record.version), type: key.type)
+                    }
+                    try late.inbox.save()
+                    let film: LinkedFilm = try #require(try late.app.fetch(LinkedFilm.self, id: "f1"))
+                    #expect(try late.app.fetch(film.genres).map(\.id) == (isGenre ? ["a", "b"] : []))
+                    #expect(try late.app.fetchCount(film.genres) == (isGenre ? 2 : 0))
+                }
+            }
+        }
+
+        /// Three devices fill, move, empty, delete and sync at random from every side, then agree on every list and its order.
+        @Test(arguments: 1...12 as ClosedRange<UInt64>) func devicesFillingListsAtRandomConverge(seed: UInt64) throws {
+            try Scenarios.play(variant: "seed \(seed)", iterations: 4) {
+                var random: SeededGenerator = SeededGenerator(state: seed)
+                let (server, phone, mac): (TestServer, TestDevice, TestDevice) = try Self.films()
+                let devices: [TestDevice] = [phone, mac, try TestDevice(server)]
+                for _ in 0..<150 {
+                    let device: TestDevice = devices.randomElement(using: &random)!
+                    let shelf: LinkedShelf = LinkedShelf(id: ["s1", "s2"].randomElement(using: &random)!)
+                    let film: LinkedFilm = LinkedFilm(id: ["f1", "f2", "f3"].randomElement(using: &random)!)
+                    let genre: LinkedGenre = LinkedGenre(id: ["a", "b", "c", "d"].randomElement(using: &random)!)
+                    let shown: (shelf: LinkedShelf?, film: LinkedFilm?, genre: LinkedGenre?) = (
+                        try device.app.fetch(LinkedShelf.self, id: shelf.id), try device.app.fetch(LinkedFilm.self, id: film.id), try device.app.fetch(LinkedGenre.self, id: genre.id)
+                    )
+                    switch Int.random(in: 0..<14, using: &random) {
+                    case 0, 1: if let shown: LinkedShelf = shown.shelf { try device.app.insert(film, into: shown.films) }
+                    case 2: if let shown: LinkedFilm = shown.film { try device.app.insert(shelf, into: shown.shelf) }
+                    case 3, 4: if let shown: LinkedFilm = shown.film { try device.app.insert(genre, into: shown.genres) }
+                    case 5: if let shown: LinkedGenre = shown.genre { try device.app.insert(film, into: shown.films) }
+                    case 6: if let shown: LinkedShelf = shown.shelf { try device.app.remove(film, from: shown.films) }
+                    case 7: if let shown: LinkedFilm = shown.film { try device.app.remove(genre, from: shown.genres) }
+                    case 8:
+                        if Bool.random(using: &random) { device.app.delete(LinkedGenre.self, id: genre.id) } else { device.app.delete(LinkedShelf.self, id: shelf.id) }
+                    case 9: device.app.delete(LinkedFilm.self, id: film.id)
+                    default: try device.sync()
+                    }
+                    try device.save()
+                    _ = try device.films()
+                }
+                for _ in 0..<5 { for device: TestDevice in devices { try device.sync() } }
+                let seen: Set<[String: String]> = Set(try devices.map { (device: TestDevice) throws -> [String: String] in try device.films() })
+                #expect(seen.count == 1, "devices show \(seen)")
+                let held: [Set<UUID>] = try devices.map { (device: TestDevice) throws -> Set<UUID> in Set(try device.relationships().map(\.id)) }
+                #expect(held.allSatisfy { (ids: Set<UUID>) -> Bool in ids == held[0] })
+                // One link for each value a list shows, at most: none that lost, and none twice.
+                let shown: Int = seen.first?.values.reduce(0) { (count: Int, film: String) -> Int in
+                    count + (film.hasPrefix("none") ? 0 : 1) + film.split(separator: ": ").dropFirst().flatMap { $0.split(separator: " ") }.count
+                } ?? 0
+                #expect(held[0].count == shown)
             }
         }
 

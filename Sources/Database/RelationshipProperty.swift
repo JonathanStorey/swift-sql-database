@@ -5,7 +5,7 @@ import CSQLite
 #endif
 import Versioning
 
-/// What every relationship wrapper, such as ``Reference``, has: which property of which value each is, learned as a context encodes and decodes
+/// What ``Reference`` and ``References`` share: which property of which value each is, learned as a context encodes and decodes
 /// the value.
 protocol RelationshipProperty<Target> {
     associatedtype Target: Codable & Identifiable & SendableMetatype where Target.ID: Codable
@@ -36,7 +36,7 @@ extension RelationshipProperty {
         let linking: Linking = Linking()
         _ = Linking.$current.withValue(linking) { () -> Value in value[keyPath: keyPath] }
         guard linking.read.count == 1, let property: String = linking.read[0].property, let declaration: Database.Declaration = declared[property] else {
-            throw DatabaseError(code: SQLITE_MISUSE, message: "\(keyPath) is not a @Reference property of \(Target.self).")
+            throw DatabaseError(code: SQLITE_MISUSE, message: "\(keyPath) is not a @Reference or @References property of \(Target.self).")
         }
         return (property: property, target: declaration.target, isAnswer: declaration.inverse != nil)
     }
