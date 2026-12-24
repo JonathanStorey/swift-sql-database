@@ -68,6 +68,9 @@ struct PredicateSQL {
     /// For an `||` at the predicate's top, the columns of the index that serves each side, as ``equalities`` and an ordering spell
     /// them, when every side has one, or finds its rows by id. Empty when a side has none, as SQLite then reads every row anyway.
     private(set) var alternatives: [[String]] = []
+    /// Whether `condition` itself tests that a row holds a value, as each side of an `||` an index serves does. A query that tests it
+    /// again opens every row to do so.
+    private(set) var testsValue: Bool = false
     /// Each type the predicate reads through a relationship, once for each test it makes of it, with the columns of the index that
     /// serves the test.
     private(set) var related: [(type: any (Codable & SendableMetatype).Type, columns: [String])] = []
@@ -278,7 +281,10 @@ extension PredicateSQL {
         try translate(sides.rhs, &self)
         (equalities, orderings, alternatives, isByID) = outside
         isServed = isServed && columns.count <= Database.indexesPerTable
-        if isServed, alternatives.isEmpty { alternatives = columns }
+        if isServed {
+            testsValue = true
+            if alternatives.isEmpty { alternatives = columns }
+        }
         let document: String? = isServed ? variable.flatMap { (variable: PredicateExpressions.VariableID) -> String? in scopes[variable]?.document } : nil
         let isValue: String = document.map { (document: String) -> String in Self.isValue(document) + " AND " } ?? ""
         return "(" + spelled.map { (side: String) -> String in "(\(isValue)\(side))" }.joined(separator: " OR ") + ")"

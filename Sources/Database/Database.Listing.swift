@@ -149,11 +149,9 @@ extension Database.Connection {
 
         // Every arm's test: a value, not a deletion, that the predicate selects. Each source has `ours` and `theirs`,
         // so the same text serves them all.
-        let document: String = Database.Connection.document
-        let isValue: String = PredicateSQL.isValue(document)
-        let test: String = isValue + (predicate.map { (predicate: PredicateSQL) -> String in " AND " + predicate.condition } ?? "")
+        let test: String = Self.test(predicate)
         // Drafts and settled rows are few, so their relationships are tested one by one rather than listed once more.
-        let eachTest: String = drafted || settled ? isValue + (predicate.map { (predicate: PredicateSQL) -> String in " AND " + predicate.testingEach.condition } ?? "") : test
+        let eachTest: String = drafted || settled ? Self.test(predicate?.testingEach) : test
         let sorted: String = order.isEmpty ? "" : " ORDER BY " + order.joined(separator: ", ") + ", id"
         // The limit's parameter follows the predicate's constants, the same one wherever it is spelled.
         let limited: String = limit == nil ? "" : " LIMIT ?\(arguments.count + 1)"
@@ -190,6 +188,13 @@ extension Database.Connection {
             throw error
         }
         return statement
+    }
+
+    /// What a row a context shows meets: it holds a value, not a deletion, that `predicate` selects.
+    private static func test(_ predicate: PredicateSQL?) -> String {
+        let isValue: String = PredicateSQL.isValue(document)
+        guard let predicate else { return isValue }
+        return predicate.testsValue ? predicate.condition : isValue + " AND " + predicate.condition
     }
 
     /// Binds each of a predicate's `arguments` in its numbered place. Each bind runs only while the ones before it succeeded, so the
@@ -393,10 +398,36 @@ extension Database.Connection {
     /// ``list(_:where:orderedBy:limit:selecting:)`` counts them: SQLite counts, through an index where one serves, and
     /// nothing is decoded. A value that would not decode counts, as SQLite cannot tell.
     ///
+    /// Beside drafts or settled rows, the container's rows are counted as if there were none, which an index does alone. Then
+    /// each row one of those takes the place of is found by its id, and not counted, and they are counted themselves.
+    ///
     ///     let open: Int = try drafts.count(in: "Note", where: query)
     mutating func count(in table: String, where predicate: PredicateSQL?) throws -> Int {
         guard let handle: OpaquePointer = handle else { throw DatabaseError.closed }
-        guard let statement: OpaquePointer = try list(table, where: predicate, orderedBy: [], limit: nil, selecting: "count(*)") else { return 0 }
+        let drafted: String? = changed.contains(table) ? #"main."\#(table)""# : nil
+        let settled: String? = self.settled.contains(table) ? #"temp."\#(table).settled""# : nil
+        let saved: String = #"container."\#(table)""#
+        let sources: [String] = [drafted, settled].compactMap { $0 }
+        let statement: OpaquePointer
+        if !sources.isEmpty, try self.statement(ifTablesExist: "SELECT 1 FROM \(saved)") != nil {
+            let eachTest: String = Self.test(predicate?.testingEach)
+            func count(_ rows: String, _ test: String) -> String { "(SELECT count(*) FROM \(rows) AS shown WHERE \(test))" }
+            // `CROSS JOIN` keeps the order: from the few ids to their rows.
+            let hidden: String = "(" + sources.map { (source: String) -> String in "SELECT id AS hidden FROM \(source)" }.joined(separator: " UNION ") + ") CROSS JOIN \(saved)"
+            var sql: String = "SELECT \(count(saved, Self.test(predicate))) - \(count(hidden, "shown.id = hidden AND " + eachTest))"
+            if let drafted { sql += " + " + count(drafted, eachTest) }
+            // A draft takes the place of a settled row too.
+            if let settled { sql += " + " + count(settled, (drafted.map { (drafted: String) -> String in "NOT EXISTS (SELECT 1 FROM \(drafted) AS draft WHERE draft.id = shown.id) AND " } ?? "") + eachTest) }
+            statement = try self.statement(listing: related(to: predicate) + sql)
+            let code: Int32 = try Self.bind(predicate?.arguments ?? [], to: statement)
+            guard code == SQLITE_OK else {
+                sqlite3_clear_bindings(statement)
+                throw DatabaseError(code: code, handle: handle)
+            }
+        } else {
+            guard let listed: OpaquePointer = try list(table, where: predicate, orderedBy: [], limit: nil, selecting: "count(*)") else { return 0 }
+            statement = listed
+        }
         defer { sqlite3_reset(statement); sqlite3_clear_bindings(statement) }
         let stepped: Int32 = sqlite3_step(statement)
         guard stepped == SQLITE_ROW else { throw DatabaseError(code: stepped, handle: handle) }
