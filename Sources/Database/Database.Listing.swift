@@ -45,8 +45,13 @@ extension Database.Connection {
     /// connection, in this process or another, commits to it, so a context learns its container moved without
     /// reading a row.
     mutating func dataVersion(of database: String) throws -> Int64 {
+        try pragma("\(database).data_version")
+    }
+
+    /// The number the pragma `name` reads, such as `container.schema_version`.
+    mutating func pragma(_ name: String) throws -> Int64 {
         guard let handle: OpaquePointer = handle else { throw DatabaseError.closed }
-        let statement: OpaquePointer = try statement("PRAGMA \(database).data_version")
+        let statement: OpaquePointer = try statement("PRAGMA \(name)")
         defer { sqlite3_reset(statement) }
         let stepped: Int32 = sqlite3_step(statement)
         guard stepped == SQLITE_ROW else { throw DatabaseError(code: stepped, handle: handle) }

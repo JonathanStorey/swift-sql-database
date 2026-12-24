@@ -48,9 +48,8 @@ extension Database.Context {
         return try drafts.connection.withLock { (drafts: inout Database.Connection) throws -> Int in
             try drafts.snapshot { (drafts: inout Database.Connection) throws -> Int in
                 let schema: Database.Schema = try update(Target.self, drafts: &drafts)
-                let ids: [String] = try drafts.targets(of: place, inverse: Database.inverse(of: place.side, in: relationships, answeredBy: schema.relationships))
-                // A relationship may arrive before the value it refers to, which does not count until it is here.
-                return try drafts.count(ids: ids, in: schema.table)
+                let inverse: Database.Side? = Database.inverse(of: place.side, in: relationships, answeredBy: schema.relationships)
+                return try drafts.count(of: place, inverse: inverse, in: schema.table, isText: Target.ID.self is any StringProtocol.Type || Target.ID.self == UUID.self)
             }
         }
     }
@@ -128,23 +127,31 @@ extension Database.Context {
     func relate<Target: Codable & Identifiable & SendableMetatype>(_ place: Database.Place, of relationships: Database.RelationshipProperties, to target: Target) throws where Target.ID: Codable {
         try requireOpen()
         let key: Database.Row.ID = Database.Row.ID(key: target.id, of: Target.self)
-        // The relationships to end, or nil when the two are related already.
-        let (ended, isShown): (Set<UUID>?, Bool) = try drafts.connection.withLock { (drafts: inout Database.Connection) throws -> (Set<UUID>?, Bool) in
-            let schema: Database.Schema = drafts.draftSchema(for: Target.self)
-            let inverse: Database.Side? = Database.inverse(of: place.side, in: relationships, answeredBy: schema.relationships)
-            let draft: Database.Row? = drafts.changed.contains(schema.table) ? try drafts.fetch(id: key, in: schema.table) : nil
-            let shown: Database.Row? = try draft ?? drafts.fetch(id: key, in: schema.table, of: "container")
-            let found: (isRelated: Bool, ids: Set<UUID>) = try Self.relationships(of: place, to: key.text, inverse: inverse, drafts: &drafts)
-            return (found.isRelated ? nil : found.ids, shown?.value != nil)
+        let isShown: Bool = try drafts.connection.withLock { (drafts: inout Database.Connection) throws -> Bool in
+            // One transaction for all it reads and writes, which costs as much as several reads. Nothing throws once it writes, as
+            // `snapshot(_:)` asks.
+            try drafts.snapshot { (drafts: inout Database.Connection) throws -> Bool in
+                let schema: Database.Schema = drafts.draftSchema(for: Target.self)
+                let draft: Bool? = drafts.changed.contains(schema.table) ? try drafts.hasValue(id: key, in: schema.table) : nil
+                guard try draft ?? drafts.hasValue(id: key, in: schema.table, of: "container") ?? false else { return false }
+                let inverse: Database.Side? = Database.inverse(of: place.side, in: relationships, answeredBy: schema.relationships)
+                let found: (isRelated: Bool, ids: Set<UUID>) = try Self.relationships(of: place, to: key.text, inverse: inverse, drafts: &drafts)
+                if found.isRelated { return true }
+                let holder: Database.Relationship.End = Database.Relationship.End(type: place.side.type, id: place.id)
+                let other: Database.Relationship.End = Database.Relationship.End(type: schema.table, id: key.text)
+                // The source is the side without `from:`.
+                let relationship: Database.Relationship = relationships[place.side.property]?.inverse.map { (property: String) -> Database.Relationship in Database.Relationship(source: other, property: property, target: holder) }
+                    ?? Database.Relationship(source: holder, property: place.side.property, target: other)
+                let ours: Data = try JSONBEncoder().encode(relationship)
+                for id: UUID in found.ids { Self.insert(ours: Database.Row.tombstone, id: .string(id.text), as: Database.Relationship.self, drafts: &drafts) }
+                Self.insert(ours: ours, id: .string(relationship.id.text), as: Database.Relationship.self, drafts: &drafts)
+                return true
+            }
         }
-        if !isShown { insert(target) }
-        guard let ended else { return }
-        for id: UUID in ended { delete(Database.Relationship.self, id: id) }
-        let holder: Database.Relationship.End = Database.Relationship.End(type: place.side.type, id: place.id)
-        let other: Database.Relationship.End = Database.Relationship.End(type: Database.tableName(for: Target.self), id: key.text)
-        // The source is the side without `from:`.
-        insert(relationships[place.side.property]?.inverse.map { (property: String) -> Database.Relationship in Database.Relationship(source: other, property: property, target: holder) }
-            ?? Database.Relationship(source: holder, property: place.side.property, target: other))
+        guard !isShown else { return }
+        // Inserting it takes the drafts itself.
+        insert(target)
+        try relate(place, of: relationships, to: target)
     }
 
     /// Ends the relationship of the value and property at `place`, of a type with `relationships`, to `target`, as
@@ -152,12 +159,15 @@ extension Database.Context {
     private func unrelate<Target: Codable & Identifiable & SendableMetatype>(_ place: Database.Place, of relationships: Database.RelationshipProperties, from target: Target) throws where Target.ID: Codable {
         try requireOpen()
         let id: String = Database.Row.ID(key: target.id, of: Target.self).text
-        let ended: Set<UUID> = try drafts.connection.withLock { (drafts: inout Database.Connection) throws -> Set<UUID> in
-            let inverse: Database.Side? = Database.inverse(of: place.side, in: relationships, answeredBy: drafts.draftSchema(for: Target.self).relationships)
-            let found: (isRelated: Bool, ids: Set<UUID>) = try Self.relationships(of: place, to: id, inverse: inverse, drafts: &drafts)
-            return found.isRelated ? found.ids : []
+        try drafts.connection.withLock { (drafts: inout Database.Connection) throws -> Void in
+            // One transaction, as in `relate(_:of:to:)`.
+            try drafts.snapshot { (drafts: inout Database.Connection) throws -> Void in
+                let inverse: Database.Side? = Database.inverse(of: place.side, in: relationships, answeredBy: drafts.draftSchema(for: Target.self).relationships)
+                let found: (isRelated: Bool, ids: Set<UUID>) = try Self.relationships(of: place, to: id, inverse: inverse, drafts: &drafts)
+                guard found.isRelated else { return }
+                for id: UUID in found.ids { Self.insert(ours: Database.Row.tombstone, id: .string(id.text), as: Database.Relationship.self, drafts: &drafts) }
+            }
         }
-        for id: UUID in ended { delete(Database.Relationship.self, id: id) }
     }
 
     /// Whether the property at `source` refers to the value with id `target`, and every relationship that ends when that

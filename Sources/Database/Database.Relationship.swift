@@ -147,6 +147,10 @@ extension Database {
         /// The queries behind ``Connection/relationships(of:with:inverse:)``, for those a value is the source of and those it
         /// is the target of: a connection's own, the container's beside a context's drafts, those of the container with no
         /// draft over them, and the container's again, each with whether it is the newest at its other end.
+        ///
+        /// Those a value is the source of bind the source's property and type to `?3` and `?4`, and those it is the target of to `?5`
+        /// and `?6`, so that one statement can hold both. Each binds the value's id and type, `?1` and `?2`, the other value's id, `?7`,
+        /// and its type, `?8`, where it spells them.
         typealias Queries = (own: String, saved: String, undrafted: String, newest: String)
 
         static let queries: [Queries] = queries(isPair: false)
@@ -155,21 +159,21 @@ extension Database {
         static let pairs: [Queries] = queries(isPair: true)
 
         private static func queries(isPair: Bool) -> [Queries] {
-            [("source", "target"), ("target", "source")].map { (near: String, far: String) -> Queries in
+            [("source", "target", 3), ("target", "source", 5)].map { (near: String, far: String, first: Int) -> Queries in
                 let fields: [String] = fields(near: near, far: far).map { (field: String) -> String in field.sql(of: "shown") }
-                let columns: String = "SELECT shown.id, \(fields[5]), \(fields[4])"
-                let test: String = "WHERE \(fields[0]) = ?1 AND \(fields[1]) = ?2 AND \(fields[2]) = ?3 AND \(fields[3]) = ?4" + (isPair ? " AND \(fields[4]) = ?5" : "")
+                let columns: String = "SELECT shown.id, \(fields[5]), \(fields[4]) AS other"
+                let test: String = "WHERE \(fields[0]) = ?1 AND \(fields[1]) = ?2 AND \(fields[2]) = ?\(first) AND \(fields[3]) = ?\(first + 1)" + (isPair ? " AND \(fields[4]) = ?7" : "")
                 let container: String = #"FROM container."\#(table)" AS"#
                 let undrafted: String = #"\#(columns), 1 \#(container) shown \#(test) AND NOT EXISTS (SELECT 1 FROM main."\#(table)" AS draft WHERE draft.id = shown.id)"#
-                // One of the same property added later to the other value, of type ?6. One made from the other side competes only until a
+                // One of the same property added later to the other value, of type ?8. One made from the other side competes only until a
                 // save settles it, and is not looked for here.
                 let rival: String = #"""
-                    NOT EXISTS (SELECT 1 \#(container) rival WHERE \#("\(far).id".sql(of: "rival")) = \#(fields[4]) AND \#("\(far).type".sql(of: "rival")) = ?6
+                    NOT EXISTS (SELECT 1 \#(container) rival WHERE \#("\(far).id".sql(of: "rival")) = \#(fields[4]) AND \#("\(far).type".sql(of: "rival")) = ?8
                         AND \#("property".sql(of: "rival")) = \#(fields[2]) AND \#("source.type".sql(of: "rival")) = \#(fields[3])
                         AND (\#("added".sql(of: "rival")), rival.id) > (\#(fields[5]), shown.id))
                     """#
                 return (own: #"\#(columns), 1 FROM main."\#(table)" AS shown \#(test)"#, saved: "\(columns), 1 \(container) shown \(test)", undrafted: undrafted,
-                        newest: "\(columns), \(rival) \(container) shown \(test)")
+                        newest: "\(columns), \(rival) AS isNewest \(container) shown \(test)")
             }
         }
 
@@ -377,9 +381,9 @@ extension Database.Connection {
                 if isMissing && sql != queries.own { continue }
                 guard let statement: OpaquePointer = try self.statement(ifTablesExist: sql) else { isMissing = true; continue }
                 defer { sqlite3_reset(statement); sqlite3_clear_bindings(statement) }
-                for (index, text): (Int, String?) in [place.id, place.side.type, source.property, source.type, other, sql == queries.newest ? inverse?.type : nil].enumerated() {
+                for (parameter, text): (Int32, String?) in [(1, place.id), (2, place.side.type), (index == 0 ? 3 : 5, source.property), (index == 0 ? 4 : 6, source.type), (7, other), (8, sql == queries.newest ? inverse?.type : nil)] {
                     guard let text else { continue }
-                    let code: Int32 = sqlite3_bind_text(statement, Int32(index + 1), text, Int32(text.utf8.count), Self.transient)
+                    let code: Int32 = sqlite3_bind_text(statement, parameter, text, Int32(text.utf8.count), Self.transient)
                     guard code == SQLITE_OK else { throw DatabaseError(code: code, handle: handle) }
                 }
                 var stepped: Int32 = sqlite3_step(statement)
@@ -424,6 +428,24 @@ extension Database.Connection {
         return targets
     }
 
+    /// How many values in `table` a property that refers to many shows, as ``targets(of:inverse:)`` finds them. One whose value has not
+    /// arrived does not count.
+    ///
+    /// SQLite counts them in one query, unless a draft changes the relationships, or the ids are not `isText`, as a `String` and a
+    /// `UUID` are: then a relationship's text does not say which key it is of.
+    mutating func count(of place: Database.Place, inverse: Database.Side?, in table: String, isText: Bool) throws -> Int {
+        guard isText, isDrafts, !changed.contains(Database.Relationship.table) else { return try count(ids: targets(of: place, inverse: inverse), in: table) }
+        guard try statement(ifTablesExist: Database.Relationship.queries[0].saved) != nil else { return 0 }
+        let isRanked: Bool = inverse?.isToOne == true
+        let found: String = Database.Relationship.queries.prefix(inverse == nil ? 1 : 2).map { (queries: Database.Relationship.Queries) -> String in
+            "SELECT row_key(other) FROM (\(isRanked ? queries.newest : queries.saved)) WHERE typeof(id) = 'blob' AND length(id) = 16" + (isRanked ? " AND isNewest" : "")
+        }.joined(separator: " UNION ALL ")
+        var arguments: [String] = [place.id, place.side.type, place.side.property, place.side.type]
+        if let inverse { arguments += [inverse.property, inverse.type] }
+        if let inverse, isRanked { arguments += ["", inverse.type] }
+        return try count(in: table, where: PredicateSQL(condition: "id IN (\(found))", arguments: arguments))
+    }
+
     /// Keeps relationships true to the values, in the transaction of a save, once every value has merged: each one of a value in
     /// `deleted` is deleted with it. Of those `added`, one made by this save whose value was deleted before it is dropped, and
     /// where any shares a property that refers to one value, only the newest stays.
@@ -451,7 +473,7 @@ extension Database.Connection {
         var ended: Set<UUID> = []
         for (type, id): (String, Database.Row.ID) in deleted where type != table {
             // An edit made here since keeps a value the server deleted.
-            guard try !hasValue(id: id, in: type) else { continue }
+            guard try hasValue(id: id, in: type) != true else { continue }
             let touching: [Database.Relationship.Undated] = try relationships(Database.Relationship.touching) { (statement: OpaquePointer) -> Int32 in
                 // As text, which a relationship holds, whatever the id's own column does.
                 let text: String = id.text
@@ -471,7 +493,7 @@ extension Database.Connection {
             guard let relationship: Database.Relationship.Undated = try relationships(Database.Relationship.identified, bind: { (statement: OpaquePointer) throws -> Int32 in try Self.bind(id, to: statement, at: 1) }).first else { continue }
             // One from the server may arrive before its values do.
             let isWhole: Bool = try !isLocal || [relationship.source, relationship.target].allSatisfy { (end: Database.Relationship.End) throws -> Bool in
-                try Database.Row.ID.reading(end.id).contains { (key: Database.Row.ID) throws -> Bool in try hasValue(id: key, in: end.type) }
+                try Database.Row.ID.reading(end.id).contains { (key: Database.Row.ID) throws -> Bool in try hasValue(id: key, in: end.type) == true }
             }
             guard isWhole else {
                 ended.insert(relationship.id)
@@ -489,13 +511,13 @@ extension Database.Connection {
         }
     }
 
-    /// Whether `table` holds a value with `id`, without reading it.
-    private mutating func hasValue(id: Database.Row.ID, in table: String) throws -> Bool {
-        try withRow(id: id, in: table) { (row: OpaquePointer) -> Bool in
+    /// Whether the row with `id` in `table` of `database` holds a value, which is not read, or nil when there is no row.
+    mutating func hasValue(id: Database.Row.ID, in table: String, of database: String = "main") throws -> Bool? {
+        try withRow(id: id, in: table, of: database) { (row: OpaquePointer) -> Bool in
             // `ours`, then `theirs`. A tombstone is one byte, and no value's JSONB in `ours` is that byte.
             guard sqlite3_column_type(row, 3) != SQLITE_NULL else { return sqlite3_column_type(row, 4) != SQLITE_NULL }
             return sqlite3_column_bytes(row, 3) != 1 || sqlite3_column_blob(row, 3)?.load(as: UInt8.self) != Database.Row.tombstone[0]
-        } ?? false
+        }
     }
 
     /// The relationships of this database that `sql`, one of the queries for ``Database/Relationship/Undated`` ones, selects

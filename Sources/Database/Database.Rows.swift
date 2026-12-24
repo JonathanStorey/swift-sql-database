@@ -397,9 +397,26 @@ extension Database.Connection {
 
     /// The compiled statement for `sql`, as ``statement(_:)`` keeps it, or nil when a table it names is not made yet:
     /// a table is made by the first write of its type, so a missing one holds no rows rather than being an error.
+    ///
+    /// Compiling to find a table missing costs more than most queries, and a context asks for one table's rows with every
+    /// value it inserts before the first save. So a query of a table the container lacks is remembered until the container
+    /// makes any table or index.
     mutating func statement(ifTablesExist sql: String) throws -> OpaquePointer? {
+        if let kept: OpaquePointer = statements[sql] { return kept }
+        // Only a query of the container reads its version, as a save holds the container while it reads the drafts' own tables.
+        let isAttached: Bool = isDrafts && sql.contains("container.")
+        if isAttached {
+            // Read before compiling, so a table made in between is asked for again.
+            let version: Int64 = try pragma("container.schema_version")
+            if version != missing.version { missing = (version: version, queries: []) }
+            if missing.queries.contains(sql) { return nil }
+        }
         do { return try statement(sql) }
-        catch let error as DatabaseError where error.message.hasPrefix("no such table") { return nil }
+        catch let error as DatabaseError where error.message.hasPrefix("no such table") {
+            // The drafts' own tables are made without the container's version moving.
+            if isAttached, error.message.hasPrefix("no such table: container.") { missing.queries.insert(sql) }
+            return nil
+        }
     }
 
     /// The compiled statement for `sql`, a list fetch's or a count's, kept as ``statement(_:)`` keeps one, but for SQL
