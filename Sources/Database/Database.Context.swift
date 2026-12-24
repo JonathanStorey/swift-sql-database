@@ -307,6 +307,8 @@ extension Database.Context {
     ///
     ///     context.delete(Note.self, id: note.id)
     ///
+    /// The save ends the value's relationships too, and deletes what the ``DeleteRule`` of each says.
+    ///
     /// Deleting what the container does not have saves as nothing, as does deleting a value inserted here and never
     /// saved. It never throws, as ``insert(_:)`` does not, and traps as it does.
     public func delete<T: Codable & Identifiable & SendableMetatype>(_ type: T.Type, id: T.ID) where T.ID: Encodable {

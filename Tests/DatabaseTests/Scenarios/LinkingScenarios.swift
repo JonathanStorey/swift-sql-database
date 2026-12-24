@@ -327,6 +327,33 @@ extension Scenarios {
             }
         }
 
+        /// A launch that has changed no relationship merges those that arrive, as no app can register their type.
+        @Test func aRelationshipMergesInALaunchThatMadeNone() throws {
+            try Scenarios.play(iterations: 10) {
+                try Scenarios.onFile { (url: URL) throws -> Void in
+                    let server: TestServer = TestServer()
+                    let (phone, mac): (TestDevice, TestDevice) = (try TestDevice(server, at: url), try TestDevice(server))
+                    let ann: LinkedAuthor = LinkedAuthor(id: "ann", name: "ann")
+                    phone.app.insert(LinkedBook(id: "b1", title: "Emma", author: ann))
+                    try phone.save()
+                    try phone.sync()
+                    try mac.sync()
+                    // Both remove the author, and the mac gives the same one again.
+                    for device: TestDevice in [phone, mac] {
+                        let book: LinkedBook = try #require(try device.app.fetch(LinkedBook.self, id: "b1"))
+                        try device.app.remove(ann, from: book.author)
+                        try device.save()
+                    }
+                    try mac.link(book: "b1", to: "ann")
+                    try mac.sync()
+                    try phone.relaunch()
+                    try phone.sync()
+                    #expect(try phone.author(ofBook: "b1") == "ann")
+                    try Self.settle(server, phone, mac)
+                }
+            }
+        }
+
         /// Two devices that both hold the people "ann" and "bob" and the passports "p1" and "p2", none linked.
         static func owners() throws -> (server: TestServer, phone: TestDevice, mac: TestDevice) {
             let server: TestServer = TestServer()

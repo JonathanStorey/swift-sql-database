@@ -50,7 +50,16 @@ public struct Reference<Target: Codable & Identifiable & SendableMetatype> where
 
     /// A relationship to `wrappedValue`, made when the value holding it is first inserted.
     public init(wrappedValue: Target?) {
-        self.init(origin: Self.origin(for: wrappedValue.map { (target: Target) -> [Target] in [target] } ?? [], inverse: nil), property: nil)
+        self.init(origin: Self.origin(for: wrappedValue.map { (target: Target) -> [Target] in [target] } ?? []), property: nil)
+    }
+
+    /// A relationship to `wrappedValue`, which `deleteRule` may delete when the value holding it is deleted.
+    ///
+    ///     @Reference(deleteRule: .deleteOrphans) var cover: Cover? = nil
+    ///
+    /// Of two sides that name each other, the one without `from:` has the rule.
+    public init(wrappedValue: Target?, deleteRule: DeleteRule) {
+        self.init(origin: Self.origin(for: wrappedValue.map { (target: Target) -> [Target] in [target] } ?? [], deleteRule: deleteRule), property: nil)
     }
 
     /// The other side of `inverse`, the property of `Target` that refers to the type this is in.

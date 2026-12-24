@@ -129,7 +129,8 @@ try context.save()
 The property itself always reads nil, or an empty array: `book.author` names the relationship, and `fetch` reads it. A
 relationship is saved and synced as an object of its own, so changing it never changes the book or the author, and never
 conflicts with an edit to either. When two devices give a book different authors, both end with the one given last. When they add different
-tags, the book has them all. Deleting an author, here or on another device, leaves their books with none.
+tags, the book has them all. Deleting an author, here or on another device, leaves their books with none, unless a
+[delete rule](#delete-rules) says more.
 
 A list that shows the author of every book fetches them together, which is faster than one at a time:
 
@@ -169,6 +170,47 @@ try context.insert(emma, into: jane.books)                    // Emma's author i
 
 Only one side has a `from:`, and a side whose `from:` does not match traps on the type's first use. Without one, two references are two relationships. Adding
 `from:` to a type in a later version keeps the relationships already saved.
+
+### Delete rules
+
+What deleting a value does to those it refers to is up to the property, on the side without a `from:`:
+
+```swift
+struct Author: Codable, Identifiable {
+    var id: UUID = UUID()
+    @References(deleteRule: .cascade) var books: [Book] = []
+}
+
+struct Book: Codable, Identifiable {
+    var id: UUID = UUID()
+    @Reference(from: \Author.books) var author: Author? = nil
+    @References(deleteRule: .deleteOrphans) var tags: [Tag] = []
+}
+
+context.delete(Author.self, id: ann.id)
+try context.save()                                            // Her books are gone, and each tag that only they had.
+```
+
+| Rule | Deleting the value | Taking another out of the property |
+|---|---|---|
+| `.nullify`, the default | The others stay. | Both stay. |
+| `.cascade` | The others are deleted too, each by its own rules. | Both stay. |
+| `.deleteOrphans` | Each that nothing else refers to is deleted, by its own rules. | It is deleted if nothing else refers to it. |
+
+Use `.cascade` for what belongs to one value, such as the notes in a folder, and `.deleteOrphans` for what several share, such
+as tags. A type whose property cascades traps on its first use unless the other type has a matching `@Reference(from:)`, as
+a value with two owners would be deleted with the first.
+
+The rules run as the context saves, all or nothing, and an orphan is looked for when all else is done, so a tag moved from one book
+to another in one save stays. Only the device that deletes a value runs its rules, and what they delete syncs. A book
+that another device gave the author meanwhile stays, with no author, while one that device moved to another author is deleted, as
+the rule deleted the book itself.
+
+When one device deletes an author that another edits, the app is asked which it is: see
+`Database.Failure.deletedOnServer` and `localMergeConflict`. An author it keeps has their relationships again. Books
+that a rule deleted with the author stay deleted.
+
+### Limits
 
 A relationship works on a value a context has inserted or fetched, and throws on any other. After giving a copy a new
 id, insert the copy and fetch it again before using its relationships. Both wrappers belong on the stored type itself, not

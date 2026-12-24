@@ -78,7 +78,7 @@ BENCHMARK=1 BENCHMARK_BASELINE=/tmp/base.json swift test -c release -Xswiftc -en
 
 - `MergeBenchmarks.swift`: A three-way merge per document: an edit, a reinsert, unknown fields, arrays of 10, 100 and 1,000 identified elements, nested containers, and resolving a mixed-schema server merge.
 - `SaveMemoryBenchmarks.swift`: `streamingSaveMemory`: 2,500 downloaded notes of 100 KiB (about 250 MB) staged in a context and saved to a file. The peak resident memory may grow by less than a tenth of the payload during the save, and its growth is printed. A save that buffers the page again fails.
-- `ReferenceBenchmarks.swift`: What a `@Reference` and a `@References` cost. `holdingReferences`: insert, fetch by id and list, per value, of a type with none, one, one with `from:`, and three. `pairing(count:)`: relate, fetch and replace from either side of a pair. `linking(count:)`: relate, save, fetch, replace, and delete with and without relationships, in memory with 100, 10,000 and 100,000 of them, which should cost the same. `listing(size:)`: `@References` of 10, 1,000 and 10,000 values, per value: add, save, fetch and count, and the lists of many owners read one at a time and together.
+- `ReferenceBenchmarks.swift`: What a `@Reference` and a `@References` cost. `holdingReferences`: insert, fetch by id and list, per value, of a type with none, one, one with `from:`, and three. `pairing(count:)`: relate, fetch and replace from either side of a pair. `linking(count:)`: relate, save, fetch, replace, and delete with and without relationships, in memory with 100, 10,000 and 100,000 of them, which should cost the same. `listing(size:)`: `@References` of 10, 1,000 and 10,000 values, per value: add, save, fetch and count, and the lists of many owners read one at a time and together. `ruling(size:)`: delete a value with 100, 1,000 and 10,000 it cascades to, per value, which should grow far slower than their number, and take out one that many share.
 - `Benchmarking.swift`: `Benchmark`: the reference, recording, and the comparison.
 
 ## Scenarios
@@ -200,6 +200,7 @@ base branch as `Scenario <name>`. A test with arguments keeps one entry per argu
 - `linksSurviveARelaunch`: on a file.
 - `onePassportGivenToTwoPeopleGoesToTheLast`: a `LinkedPerson` and a `LinkedPassport` pair with `from:`, linked from either side. Both sides show the same everywhere, and deleting the winner leaves none.
 - `devicesPairingAtRandomConverge(seed:)`: three devices pair, part, delete and sync at random from either side, then agree.
+- `aRelationshipMergesInALaunchThatMadeNone`: one removed here and made again elsewhere, in a launch that has changed no relationship.
 - `devicesLinkingAtRandomConverge(seed:)`: three devices link, clear, delete and sync at random, then agree.
 
 ### Linking lists (`LinkedShelf` and `LinkedFilm`, one to many, and `LinkedFilm` and `LinkedGenre`, many to many, through `@References`)
@@ -209,6 +210,18 @@ base branch as `Scenario <name>`. A test with arguments keeps one entry per argu
 - `oneFilmPutOnTwoShelvesIsOnTheLast`
 - `aListLeavesOutValuesNotHereYet`
 - `devicesFillingListsAtRandomConverge(seed:)`: three devices fill, move, empty, delete and sync at random from every side, then agree on every list and its order.
+
+### Delete rules (`RuledAuthor` cascades to `RuledBook`, which has `RuledTag`s that go as orphans)
+
+- `aDeletionAndAllItTakesReachesTheOtherDevice`: and the other device runs no rule and sends nothing.
+- `aBookGivenToADeletedAuthorStays(phoneFirst:)`: written elsewhere meanwhile, it stays with no author.
+- `aBookMovedElsewhereGoesWithItsDeletion(phoneFirst:)`: the rule deleted the book itself, whichever device syncs first.
+- `aBookMovedBeforeTheDeletionStays`: the move had arrived, so the author no longer had it.
+- `aTagUsedWhileItWasAnOrphanGoes(phoneFirst:)`: and leaves no relationship to nothing.
+- `aBookEditedElsewhereWaitsForTheApp(phoneFirst:)`: an edit against a rule's deletion waits as any does.
+- `anAuthorKeptHasTheirBooks(phoneFirst:isKept:)`: a deletion in doubt gives the relationships back if the app keeps the author, and not one it took away before.
+- `aBookGivenAwayMeanwhileDoesNotComeBack(phoneFirst:)`: it stays with its new author.
+- `devicesDeletingAtRandomConverge(seed:)`: three devices relate, move, edit, delete, resolve and sync at random, then agree.
 
 ### Quarantining (a record whose JSON names another id, or cannot be read)
 - `aRecordNamingAnotherIDIsQuarantinedUntilCorrected(registeredFirst:)`
@@ -257,6 +270,7 @@ later or in reverse, relaunch, a newer app saving a field this one lacks), then 
 - `RegistrationTests`: Registering a type, and its recovery after a failed commit.
 - `MainContextTests`: What a save from any context does to the main one: its drafts merge, and its observers are told.
 - `ViewTests`: On macOS, SwiftUI views and a property wrapper that read the main context from the environment.
+- `DeleteRuleTests`: `deleteRule:`: each rule, what keeps a value, moves within a save, rings, values never saved, types a launch has not used, relationships older than `from:`, what `.cascade` needs, and random changes against a model.
 - `ReferenceTests`: `@Reference`: which value a relationship belongs to, its id, relating, replacing, removing, deletions, ids of every kind, both sides of a pair with `from:`, misuse, and random changes against a model.
 - `ReferencesTests`: `@References`: order, removing, one to many and many to many from both sides, counting, reading many values' relationships together, competing relationships, those older than `from:`, a relaunch, a long list, many threads, and random changes against a model.
 - `RefreshTests`: `Context.refresh()`, the merge behind it: each of its rules, held copies, and random refreshes.
