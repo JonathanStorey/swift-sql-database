@@ -621,6 +621,113 @@ struct Benchmarks {
         #expect(sink > 0)
     }
 
+    // MARK: Inserting many
+
+    /// Times 1,000 Person rows inserted in one call against one call each, per row, in memory: new, over the same rows stored, and
+    /// again over their drafts. With relationships, see `ReferenceBenchmarks`.
+    @Test func insertPeople() throws {
+        let people: [Person] = (0..<1_000).map { (index: Int) -> Person in
+            var person: Person = DatabaseTests.person
+            person.id = UUID()
+            person.age = index
+            return person
+        }
+        for isStored: Bool in [false, true] {
+            let context: Database.Context = Database.Context(try stored(isStored ? people : [DatabaseTests.person]))
+            for isTogether: Bool in [true, false] {
+                func insert() { if isTogether { context.insert(people) } else { for person: Person in people { context.insert(person) } } }
+                let name: String = "Insert 1,000 Person \(isTogether ? "together" : "one by one"), \(isStored ? "stored" : "new")"
+                // Only the inserts are timed, not the rollback that takes their drafts away.
+                var best: Double = .infinity
+                for _ in 0..<20 {
+                    best = min(best, Benchmark.nanoseconds(ContinuousClock().measure(insert)))
+                    context.rollback()
+                }
+                Benchmark.check("\(name), per row", nanoseconds: best / Double(people.count))
+                insert()
+                Benchmark.check("\(name), again over their drafts, per row", nanoseconds: nanoseconds(4, insert) / Double(people.count))
+                #expect(try context.fetchCount(Person.self) == people.count + (isStored ? 0 : 1))
+                context.rollback()
+            }
+        }
+    }
+
+    /// A database in memory that holds `people`.
+    private func stored(_ people: [Person]) throws -> Database {
+        let database: Database = try Database()
+        database.mainContext.insert(people)
+        try database.mainContext.save()
+        return database
+    }
+
+    // MARK: Counting and finding
+
+    /// Times counts, and fetches by an `||`, among 20,000 Person rows in a file whose indexes are built: with none, one, a hundred and
+    /// 5,000 of them drafted. Each finds as many as Swift does.
+    @Test func countPeople() throws {
+        let path: String = FileManager.default.temporaryDirectory.appending(path: "\(UUID().uuidString).sqlite").path(percentEncoded: false)
+        defer {
+            for suffix: String in ["", "-wal", "-shm"] { try? FileManager.default.removeItem(atPath: path + suffix) }
+        }
+        let database: Database = try Database(at: URL(filePath: path))
+        let people: [Person] = (0..<20_000).map { (index: Int) -> Person in
+            var person: Person = DatabaseTests.person
+            person.id = UUID()
+            person.age = index % 100
+            person.lastName = "Hopper \(index % 2_000)"
+            return person
+        }
+        database.mainContext.insert(people)
+        try database.mainContext.save()
+
+        let name: String = "Hopper 7"
+        let byAge: [SortDescriptor<Person>] = [SortDescriptor(\Person.age)]
+        let predicates: [(title: String, predicate: Predicate<Person>?)] = [
+            ("everyone", nil),
+            ("lastName == name", #Predicate { $0.lastName == name }),
+            ("age > 90", #Predicate { $0.age > 90 }),
+            ("lastName == name || age > 98", #Predicate { $0.lastName == name || $0.age > 98 }),
+            ("lastName == name || age > 10", #Predicate { $0.lastName == name || $0.age > 10 }),
+            ("lastName.contains", #Predicate { $0.lastName.contains("199") }),
+        ]
+        let few: Predicate<Person> = #Predicate { $0.lastName == name || $0.age > 98 }
+        // Each shape's second time asks for its indexes, which the next commit builds.
+        let context: Database.Context = Database.Context(database)
+        for _ in 0..<2 {
+            for (_, predicate): (String, Predicate<Person>?) in predicates { _ = try context.fetchCount(Person.self, where: predicate) }
+            _ = try context.fetch(Person.self, where: few, sortedBy: byAge, limit: 50)
+        }
+        try database.commit()
+
+        for drafted: Int in [0, 1, 100, 5_000] {
+            context.rollback()
+            // One in four with 5,000: a year older, and so found by other tests.
+            let edited: [Person] = stride(from: 0, to: drafted, by: 1).map { (index: Int) -> Person in
+                var person: Person = people[index * (people.count / drafted)]
+                person.age += 1
+                return person
+            }
+            context.insert(edited)
+            var shown: [UUID: Person] = Dictionary(uniqueKeysWithValues: people.map { (person: Person) -> (UUID, Person) in (person.id, person) })
+            for person: Person in edited { shown[person.id] = person }
+            let suffix: String = ", \(drafted) drafts"
+            var sink: Int = 0
+            for (title, predicate): (String, Predicate<Person>?) in predicates {
+                let expected: Int = try shown.values.count { (person: Person) throws -> Bool in try predicate?.evaluate(person) ?? true }
+                #expect(try context.fetchCount(Person.self, where: predicate) == expected, "\(title)")
+                let time: Double = try nanoseconds(10) { sink &+= try context.fetchCount(Person.self, where: predicate) }
+                Benchmark.check("Count \(title) of 20,000\(suffix)", nanoseconds: time)
+            }
+            let expected: Int = try shown.values.count { (person: Person) throws -> Bool in try few.evaluate(person) }
+            #expect(try context.fetch(Person.self, where: few).count == expected)
+            let fetch: Double = try nanoseconds(3) { sink &+= try context.fetch(Person.self, where: few).count }
+            Benchmark.check("Fetch lastName == name || age > 98 of 20,000\(suffix)", nanoseconds: fetch)
+            let page: Double = try nanoseconds(3) { sink &+= try context.fetch(Person.self, where: few, sortedBy: byAge, limit: 50).count }
+            Benchmark.check("First 50 by age, lastName == name || age > 98 of 20,000\(suffix)", nanoseconds: page)
+            #expect(sink > 0)
+        }
+    }
+
     // MARK: Overheads
 
     /// Times what every operation pays around its own work:

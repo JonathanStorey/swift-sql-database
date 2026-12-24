@@ -69,6 +69,51 @@ import Testing
         #expect(try context.fetchCount(Person.self) == 2)
     }
 
+    struct Album: Codable, Equatable, Identifiable {
+        var id: Int
+        var title: String
+        @References(deleteRule: .cascade) var songs: [Song] = []
+    }
+
+    struct Song: Codable, Equatable, Identifiable {
+        var id: Int
+        var title: String
+        @Reference(from: \Album.songs) var album: Album? = nil
+        @References(deleteRule: .deleteOrphans) var moods: [Mood] = []
+    }
+
+    struct Mood: Codable, Equatable, Identifiable {
+        var id: String
+        @References(from: \Song.moods) var songs: [Song] = []
+    }
+
+    @Test func anAppInsertsFindsAndDeletesManyTogether() throws {
+        let database: Database = try Database()
+        let context: Database.Context = database.mainContext
+        let (calm, loud): (Mood, Mood) = (Mood(id: "calm"), Mood(id: "loud"))
+        let songs: [Song] = [Song(id: 1, title: "Dawn", moods: [calm]), Song(id: 2, title: "Noon", moods: [calm, loud]), Song(id: 3, title: "Dusk", moods: [calm])]
+        let album: Album = Album(id: 1, title: "Day", songs: Array(songs.prefix(2)))
+        context.insert(songs)
+        context.insert([album, Album(id: 2, title: "Night")])
+        try context.save()
+
+        let byTitle: [SortDescriptor<Song>] = [SortDescriptor(\.title)]
+        #expect(try context.fetch(album.songs) == Array(songs.prefix(2)))
+        #expect(try context.fetchCount(album.songs) == 2)
+        #expect(try context.fetch(\.album, of: songs) == [1: album, 2: album])
+        #expect(try context.fetch(\.moods, of: songs)[2] == [calm, loud])
+        #expect(try context.fetch(Song.self, where: #Predicate { $0.album == album }, sortedBy: byTitle) == Array(songs.prefix(2)))
+        #expect(try context.fetch(Song.self, where: #Predicate { $0.album?.title == "Day" && $0.moods.contains(loud) }) == [songs[1]])
+        #expect(try context.fetchCount(Song.self, where: #Predicate { $0.title == "Dawn" || $0.album == nil }) == 2)
+        #expect(try context.fetch(Album.self, where: #Predicate { $0.songs.isEmpty }).map(\.title) == ["Night"])
+
+        // Its songs go with the album, and a mood with the last song that has it.
+        context.delete(Album.self, id: 1)
+        try context.save()
+        #expect(try context.fetch(Song.self) == [songs[2]])
+        #expect(try context.fetch(Mood.self) == [calm])
+    }
+
     /// How values are stored is the library's business, so its own errors never name it.
     @Test func errorsDoNotNameTheStorage() throws {
         let database: Database = try Database()

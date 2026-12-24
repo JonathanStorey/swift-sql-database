@@ -403,6 +403,35 @@ extension Scenarios {
             return (server: server, phone: phone, mac: mac)
         }
 
+        /// Many films imported together bring the shelves and genres they were made with, each once, to the other device.
+        @Test func filmsImportedTogetherArriveWithTheirLists() throws {
+            try Scenarios.play(iterations: 10) {
+                let (server, phone, mac): (TestServer, TestDevice, TestDevice) = try Self.films()
+                let genres: [LinkedGenre] = ["a", "b", "new"].map { (id: String) -> LinkedGenre in LinkedGenre(id: id) }
+                let films: [LinkedFilm] = (1...30).map { (index: Int) -> LinkedFilm in
+                    LinkedFilm(id: "f\(index)", shelf: index.isMultiple(of: 3) ? nil : LinkedShelf(id: "s\(index % 3)"), genres: Array(genres.prefix(index % 4)))
+                }
+                phone.app.insert(films)
+                let imported: [String: String] = try phone.films()
+                #expect(imported.count == 30 && imported["f3"] == "none: a b new" && imported["f4"] == "s1: " && imported["f5"] == "s2: a")
+                try phone.save()
+                // The same import again changes nothing.
+                phone.app.insert(films)
+                try phone.save()
+                try phone.sync()
+                let saves: Int = server.saves
+                try mac.sync()
+                for device: TestDevice in [phone, mac] { try device.sync() }
+                #expect(server.saves == saves)
+                let new: LinkedGenre = genres[2]
+                for device: TestDevice in [phone, mac] {
+                    #expect(try device.films() == imported)
+                    #expect(try device.app.fetchCount(LinkedFilm.self, where: #Predicate { $0.genres.contains(new) || $0.shelf == nil }) == 14)
+                    #expect(try device.waiting().isEmpty)
+                }
+            }
+        }
+
         /// Both add to one list: every value is there on both, one both added once, where the later put it.
         @Test func whatTwoDevicesAddToOneListAllStays() throws {
             try Scenarios.play {
@@ -617,7 +646,10 @@ extension Scenarios {
                     case 6, 7: if let shown: LinkedPerson = try app.fetch(LinkedPerson.self, id: person.id) { try app.insert(passport, into: shown.passport) }
                     case 8: if let shown: LinkedPassport = try app.fetch(LinkedPassport.self, id: passport.id) { try app.insert(person, into: shown.owner) }
                     case 9: if Bool.random(using: &random) { app.delete(LinkedGenre.self, id: genre.id) } else { app.delete(LinkedShelf.self, id: shelf.id) }
-                    case 10: app.delete(LinkedPerson.self, id: person.id)
+                    case 10:
+                        app.delete(LinkedPerson.self, id: person.id)
+                        // Several at once, one of them with values of its own.
+                        app.insert([film, LinkedFilm(id: "f\(Int.random(in: 1...3, using: &random))", shelf: shelf, genres: [genre])])
                     default: try device.sync()
                     }
                     if Bool.random(using: &random) { try device.save() }
@@ -639,6 +671,11 @@ extension Scenarios {
                     #expect(try ids(#Predicate { $0.genres.isEmpty }) == Set(films.filter { try app.fetch($0.genres).isEmpty }.map(\.id)))
                     #expect(try ids(#Predicate { $0.genres.count >= 2 }) == Set(films.filter { try app.fetch($0.genres).count >= 2 }.map(\.id)))
                     #expect(try ids(#Predicate { $0.shelf == shelf }) == Set(films.filter { try app.fetch($0.shelf)?.id == shelf.id }.map(\.id)))
+                    let other: LinkedGenre = LinkedGenre(id: "a")
+                    let either: Set<String> = Set(try films.filter { try app.fetch($0.shelf)?.id == shelf.id || app.fetch($0.genres).contains { $0.id == other.id } }.map(\.id))
+                    #expect(try ids(#Predicate { $0.shelf == shelf || $0.genres.contains(other) }) == either)
+                    #expect(try app.fetchCount(LinkedFilm.self, where: #Predicate { $0.shelf == shelf || $0.genres.contains(other) }) == either.count)
+                    #expect(try app.fetchCount(LinkedFilm.self, where: #Predicate { !($0.shelf == shelf || $0.genres.contains(other)) }) == films.count - either.count)
                     #expect(try ids(#Predicate { $0.shelf == nil }) == Set(films.filter { try app.fetch($0.shelf) == nil }.map(\.id)))
                     #expect(try Set(app.fetch(LinkedShelf.self, where: #Predicate { $0.films.count < 2 }).map(\.id)) == Set(app.fetch(LinkedShelf.self).filter { try app.fetch($0.films).count < 2 }.map(\.id)))
                     #expect(try Set(app.fetch(LinkedPassport.self, where: #Predicate { $0.owner == person }).map(\.id)) == Set(app.fetch(LinkedPassport.self).filter { try app.fetch($0.owner)?.id == person.id }.map(\.id)))

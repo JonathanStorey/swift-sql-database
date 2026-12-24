@@ -523,6 +523,25 @@ import Versioning
         #expect(!context.hasChanges)
     }
 
+    /// As one inserted alone is, each value inserted with others is the app's answer to a failure on its draft.
+    @Test func insertingManyAnswersTheirFailures() throws {
+        let database: Database = try Database()
+        let (app, sync): (Database.Context, Database.Context) = (Database.Context(database), Database.Context(database))
+        let notes: [Note] = (0..<3).map { (index: Int) -> Note in Note(id: "n\(index)", title: "Title") }
+        app.insert(notes)
+        try app.save()
+        app.delete(Note.self, id: "n0")
+        app.delete(Note.self, id: "n1")
+        sync.insert(notes.map { (note: Note) -> Note in Note(id: note.id, title: "Theirs") })
+        try sync.save()
+        #expect(throws: Database.Failure.localMergeConflict) { try app.save() }
+        #expect(try !app.failures(of: Note.self).isEmpty)
+        app.insert(notes.map { (note: Note) -> Note in Note(id: note.id, title: "Kept") } + [Note(id: "n3", title: "New")])
+        #expect(try app.failures(of: Note.self).isEmpty)
+        try app.save()
+        #expect(try sync.fetch(Note.self, sortedBy: [SortDescriptor(\.id)]).map(\.title) == ["Kept", "Kept", "Kept", "New"])
+    }
+
     @Test func failuresNameTheDraftASaveCouldNotMerge() throws {
         let database: Database = try Database()
         let context: Database.Context = database.mainContext

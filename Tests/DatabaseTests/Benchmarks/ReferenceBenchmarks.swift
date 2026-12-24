@@ -5,7 +5,7 @@ import Testing
 /// What a `@Reference` costs: on a type that has one, and on the one lookup behind each read, as links grow.
 extension Benchmarks {
     @Suite struct Relationships {
-        struct Author: Codable, Identifiable, Sendable {
+        struct Author: Codable, Equatable, Identifiable, Sendable {
             var id: UUID = UUID()
             var name: String
         }
@@ -71,6 +71,23 @@ extension Benchmarks {
             try Self.values("One @Reference") { One(title: "Book \($0)", pages: $0) }
             try Self.values("One @Reference(from:)") { Second(title: "Book \($0)", pages: $0) }
             try Self.values("Three @References") { Three(title: "Book \($0)", pages: $0) }
+        }
+
+        /// A thousand values inserted in one call, against one call each, that share ten authors: per value, with a save.
+        @Test(arguments: [true, false]) func insertingLinked(isTogether: Bool) throws {
+            let authors: [Author] = (0..<10).map { Author(name: "Author \($0)") }
+            let clock: ContinuousClock = ContinuousClock()
+            var (insert, save): (Double, Double) = (.infinity, .infinity)
+            for _ in 0..<5 {
+                let context: Database.Context = Database.Context(try Database())
+                let books: [One] = (0..<1_000).map { One(title: "Book \($0)", pages: $0, author: authors[$0 % 10]) }
+                insert = min(insert, Benchmark.nanoseconds(clock.measure { if isTogether { context.insert(books) } else { for book: One in books { context.insert(book) } } }))
+                save = min(save, Benchmark.nanoseconds(try clock.measure { try context.save() }))
+                #expect(try context.fetchCount(One.self, where: #Predicate { $0.author != nil }) == books.count)
+            }
+            let name: String = "1,000 with an author \(isTogether ? "together" : "one by one")"
+            Benchmark.check("\(name): insert, per value", nanoseconds: insert / 1_000)
+            Benchmark.check("\(name): save, per value", nanoseconds: save / 1_000)
         }
 
         /// A pair read and changed from either side, on a store of `count` links.
@@ -236,7 +253,7 @@ extension Benchmarks {
         }
 
         /// What selects among `count` notes through what they refer to: five notes to a writer, a label on a quarter of them, one on
-        /// a hundredth, and one of two hundred others on each. Milliseconds, except where it says so.
+        /// a hundredth, and one of two hundred others on each. A fiftieth have no writer, and as many have two labels more. Milliseconds, except where it says so.
         @Test(arguments: [1_000, 20_000]) func selecting(count: Int) throws {
             let database: Database = try Database()
             let context: Database.Context = Database.Context(database)
@@ -245,8 +262,8 @@ extension Benchmarks {
             for writer: Writer in writers { context.insert(writer) }
             for label: Label in labels { context.insert(label) }
             for index: Int in 0..<count {
-                let others: [Label] = (index % 4 == 0 ? [labels[0]] : []) + (index % 100 == 1 ? [labels[1]] : [])
-                context.insert(Note(title: "Note \(index)", date: Double(index &* 7_919 % count), writer: writers[index % writers.count], labels: others + [labels[2 + index % 200]]))
+                let others: [Label] = (index % 4 == 0 ? [labels[0]] : []) + (index % 100 == 1 ? [labels[1]] : []) + (index % 50 == 4 ? [labels[2 + (index + 1) % 200], labels[2 + (index + 2) % 200]] : [])
+                context.insert(Note(title: "Note \(index)", date: Double(index &* 7_919 % count), writer: index % 50 == 3 ? nil : writers[index % writers.count], labels: others + [labels[2 + index % 200]]))
             }
             try context.save()
 
@@ -261,6 +278,11 @@ extension Benchmarks {
                 #expect(first == expected, "\(title)")
                 let time: Double = try Benchmark.nanoseconds(times) { found += try context.fetch(Note.self, where: predicate, sortedBy: limit == nil ? [] : newest, limit: limit).count }
                 Benchmark.check("\(count) notes: \(title)", nanoseconds: time)
+            }
+            func measureCount(_ title: String, _ predicate: Predicate<Note>, expecting expected: Int) throws {
+                #expect(try context.fetchCount(Note.self, where: predicate) == expected, "count \(title)")
+                let time: Double = try Benchmark.nanoseconds(1) { found += try context.fetchCount(Note.self, where: predicate) }
+                Benchmark.check("\(count) notes: count \(title)", nanoseconds: time)
             }
             let translate: Double = try Benchmark.nanoseconds(1_000) { found += try PredicateSQL(#Predicate<Note> { $0.writer?.name == name }, on: Database.Connection.document).arguments.count }
             Benchmark.check("\(count) notes: translate writer?.name == name", nanoseconds: translate)
@@ -277,8 +299,11 @@ extension Benchmarks {
                 try measure("50 newest, labels.contains(rare)" + suffix, #Predicate { $0.labels.contains(rare) }, expecting: min(50, count / 100), limit: 50)
                 try measure("50 newest, labels.contains(common)" + suffix, #Predicate { $0.labels.contains(common) }, expecting: 50, limit: 50)
                 try measure("50 newest, no labels.isEmpty" + suffix, #Predicate { !$0.labels.isEmpty }, expecting: 50, limit: 50, times: 1)
-                try measure("writer == nil" + suffix, #Predicate { $0.writer == nil }, expecting: 0, times: 1)
-                try measure("labels.count > 2" + suffix, #Predicate { $0.labels.count > 2 }, expecting: 0, times: 1)
+                try measure("writer == nil" + suffix, #Predicate { $0.writer == nil }, expecting: count / 50, times: 1)
+                try measure("labels.count > 2" + suffix, #Predicate { $0.labels.count > 2 }, expecting: count / 50, times: 1)
+                try measure("writer == writer || labels.contains(rare)" + suffix, #Predicate { $0.writer == writer || $0.labels.contains(rare) }, expecting: 5 + count / 100)
+                try measureCount("labels.contains(common)" + suffix, #Predicate { $0.labels.contains(common) }, expecting: count / 4)
+                try measureCount("writer == nil" + suffix, #Predicate { $0.writer == nil }, expecting: count / 50)
                 // The indexes asked for by then.
                 context.insert(writer)
                 context.insert(Writer(name: "New", age: 0))
