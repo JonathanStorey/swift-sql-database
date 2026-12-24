@@ -440,12 +440,16 @@ import Versioning
             })
         }
         for limit: Int in [0, 1, 4, 5, 600, 1_000] { for isRare: Bool in [true, false] { _ = try page(isRare: isRare, limit: limit) } }
+        // An `||` inside a side that no index serves is not weighed: the page tests each value.
+        let nested: Predicate<Item> = #Predicate<Item> { $0.isDone == false && ($0.title == title || $0.rank >= 5) || $0.tags.contains("z") }
+        #expect(try PredicateSQL(nested, on: Database.Connection.document, isPage: true).walking == nil)
         // Beside an equality, or by ids, there is nothing to weigh.
         for selected: Predicate<Item> in [
             #Predicate<Item> { $0.isDone == false && ($0.title == title || $0.rank >= 597) },
             #Predicate<Item> { ($0.title == title || $0.rank >= 597) && ($0.score > 5 || $0.rank < 9) },
             #Predicate<Item> { $0.id == 3 || $0.id == 500 },
             #Predicate<Item> { !($0.title == title || $0.rank >= 5) || $0.title != title },
+            #Predicate<Item> { $0.isDone == false && ($0.title == title || $0.rank >= 597) || $0.score == 7 },
         ] {
             for _ in 0..<3 {
                 try ListFetchTests.check(context, against: twin, ids: 1...600, where: selected, sortedBy: byScore, limit: 4)

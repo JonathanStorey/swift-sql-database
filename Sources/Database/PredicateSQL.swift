@@ -275,7 +275,9 @@ extension PredicateSQL {
     ///
     /// SQLite takes an index that leaves deletions out only where the side itself does, whatever is tested beside the `||`.
     private mutating func either(_ sides: (lhs: Any, rhs: Any)) throws -> String {
-        let outside = (equalities: equalities, orderings: orderings, alternatives: alternatives, testsValue: testsValue, isByID: isByID)
+        let outside = (equalities: equalities, orderings: orderings, alternatives: alternatives, testsValue: testsValue, page: page, isByID: isByID)
+        // One inside a side is part of it, not one a page weighs.
+        if isPage { page = page ?? (searched: "", walked: "") }
         var spelled: [String] = []
         var columns: [[String]] = []
         var isServed: Bool = true
@@ -296,7 +298,7 @@ extension PredicateSQL {
         try withoutUnwrapping { (query: inout PredicateSQL) throws -> Void in try translate(sides.lhs, &query) }
         try translate(sides.rhs, &self)
         // What an `||` inside a side found says nothing of this one.
-        (equalities, orderings, alternatives, testsValue, isByID) = outside
+        (equalities, orderings, alternatives, testsValue, page, isByID) = outside
         // A page weighs searching for one `||` against walking its sort, and tests any other as it goes.
         isServed = isServed && columns.count <= Database.indexesPerTable && (!isPage || page == nil)
         if isServed {
