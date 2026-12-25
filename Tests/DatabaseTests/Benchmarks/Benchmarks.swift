@@ -731,6 +731,43 @@ struct Benchmarks {
         }
     }
 
+    /// Times what reads every one of 20,000 Person rows in a file, whose order no field follows, with no index and beside one on the age,
+    /// which serves none of it.
+    @Test func readPeople() throws {
+        let path: String = FileManager.default.temporaryDirectory.appending(path: "\(UUID().uuidString).sqlite").path(percentEncoded: false)
+        defer {
+            for suffix: String in ["", "-wal", "-shm"] { try? FileManager.default.removeItem(atPath: path + suffix) }
+        }
+        let database: Database = try Database(at: URL(filePath: path))
+        let context: Database.Context = Database.Context(database)
+        database.mainContext.insert((0..<20_000).map { (index: Int) -> Person in
+            var person: Person = DatabaseTests.person
+            (person.id, person.age, person.lastName) = (UUID(), index &* 7_919 % 20_000, "Hopper \(index)")
+            person.firstName = person.lastName
+            return person
+        })
+        try database.mainContext.save()
+        var sink: Int = 0
+        for isIndexed: Bool in [false, true] {
+            if isIndexed {
+                for _ in 0..<2 { sink &+= try context.fetch(Person.self, where: #Predicate { $0.age > 19_990 }).count }
+                try database.commit()
+            }
+            let suffix: String = isIndexed ? ", beside an index" : ""
+            let search: Double = try nanoseconds(3) { sink &+= try context.fetch(Person.self, where: #Predicate { $0.lastName.contains("zz") }).count }
+            Benchmark.check("Read 20,000: fetch lastName.contains, none found\(suffix)", nanoseconds: search)
+            let count: Double = try nanoseconds(3) { sink &+= try context.fetchCount(Person.self, where: #Predicate { $0.lastName.contains("99") }) }
+            Benchmark.check("Read 20,000: count lastName.contains\(suffix)", nanoseconds: count)
+            let everyone: Double = try nanoseconds(1) { sink &+= try context.fetch(Person.self).count }
+            Benchmark.check("Read 20,000: fetch everyone\(suffix)", nanoseconds: everyone)
+            // Another name each time, whose index no save after it builds.
+            let byName: SortDescriptor<Person> = SortDescriptor(isIndexed ? \Person.firstName : \Person.lastName, comparator: .lexical)
+            let page: Double = try nanoseconds(3) { sink &+= try context.fetch(Person.self, sortedBy: [byName], limit: 50).count }
+            Benchmark.check("Read 20,000: first 50 by name\(suffix)", nanoseconds: page)
+        }
+        #expect(sink > 0)
+    }
+
     // MARK: Overheads
 
     /// Times what every operation pays around its own work:

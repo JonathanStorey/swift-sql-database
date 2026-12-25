@@ -148,8 +148,9 @@ extension Database.Connection {
         let arguments: [any Sendable] = predicate?.arguments ?? []
 
         // Every arm's test: a value, not a deletion, that the predicate selects. Each source has `ours` and `theirs`,
-        // so the same text serves them all.
-        let test: String = Self.test(predicate)
+        // so the same text serves them all. A count of everything reads any index alone.
+        let source: (sql: String, isIndexed: Bool) = try self.source(of: table, where: predicate, orderedBy: order, isCount: selecting == "count(*)")
+        let test: String = Self.test(predicate, isIndexed: source.isIndexed)
         // Drafts and settled rows are few, so their relationships are tested one by one rather than listed once more.
         let eachTest: String = drafted || settled ? Self.test(predicate?.testingEach) : test
         let sorted: String = order.isEmpty ? "" : " ORDER BY " + order.joined(separator: ", ") + ", id"
@@ -163,7 +164,7 @@ extension Database.Connection {
         if drafted { arms.append(#"SELECT id, ours, theirs FROM main."\#(table)" AS shown WHERE "# + eachTest) }
         if settled { arms.append(#"SELECT id, ours, theirs FROM temp."\#(table).settled" AS shown WHERE "# + (drafted ? notDrafted + " AND " : "") + eachTest) }
         // The container's rows, from `FROM` on.
-        let saving: String = #"FROM container."\#(table)" AS shown WHERE "# + (drafted ? notDrafted + " AND " : "") + (settled ? notSettled + " AND " : "") + test
+        let saving: String = "FROM " + source.sql + " WHERE " + (drafted ? notDrafted + " AND " : "") + (settled ? notSettled + " AND " : "") + test
         // The container alone is one table, sorted and limited as it is read. Beside other arms, only its first
         // `limit` rows can make the page, so its arm stops there, in a subquery of its own, as an arm of a compound
         // cannot sort alone.
@@ -191,10 +192,61 @@ extension Database.Connection {
     }
 
     /// What a row a context shows meets: it holds a value, not a deletion, that `predicate` selects.
-    private static func test(_ predicate: PredicateSQL?) -> String {
-        let isValue: String = PredicateSQL.isValue(document)
+    /// With `isIndexed` false, no index of the container that leaves deletions out is read for it.
+    private static func test(_ predicate: PredicateSQL?, isIndexed: Bool = true) -> String {
+        let isValue: String = PredicateSQL.isValue(isIndexed ? document : "+" + document)
         guard let predicate else { return isValue }
         return predicate.testsValue ? predicate.condition : isValue + " AND " + predicate.condition
+    }
+
+    /// The names of the indexes fetches built on `table` of the container.
+    private mutating func builtIndexes(on table: String) throws -> [String] {
+        if let names: [String] = built[table] { return names }
+        guard let handle: OpaquePointer = handle else { throw DatabaseError.closed }
+        var names: [String] = []
+        let statement: OpaquePointer = try self.statement("SELECT name FROM container.sqlite_schema WHERE tbl_name = ?1 AND type = 'index'")
+        defer { sqlite3_reset(statement); sqlite3_clear_bindings(statement) }
+        let code: Int32 = try Self.bind([table], to: statement)
+        guard code == SQLITE_OK else { throw DatabaseError(code: code, handle: handle) }
+        var stepped: Int32 = sqlite3_step(statement)
+        while stepped == SQLITE_ROW {
+            let name: String = String(cString: sqlite3_column_text(statement, 0))
+            if name.hasPrefix(table + "(") { names.append(name) }
+            stepped = sqlite3_step(statement)
+        }
+        guard stepped == SQLITE_DONE else { throw DatabaseError(code: stepped, handle: handle) }
+        built[table] = names
+        return names
+    }
+
+    /// Whether the container has an index that begins with `columns` of `table`.
+    private mutating func isIndexed(_ columns: [String], of table: String) throws -> Bool {
+        let names: [String] = try builtIndexes(on: table)
+        guard !names.isEmpty else { return false }
+        // A `String`, not a `Substring`, whose characters would be compared one by one.
+        let name: String = String(Database.indexName(columns, on: table).dropLast())
+        return names.contains { (built: String) -> Bool in built.hasPrefix(name) }
+    }
+
+    /// The container's `table` as a list or count by `predicate` and `order` reads it, `shown`, and whether through an index fetches
+    /// built: one that begins with a value they search or sort by, which SQLite finds, or one that holds every value `predicate`
+    /// reads, as an index on the title does for `$0.title.contains("plan")`. SQLite would take any for that, so it is named.
+    private mutating func source(of table: String, where predicate: PredicateSQL?, orderedBy order: [String], isCount: Bool = false) throws -> (sql: String, isIndexed: Bool) {
+        let shown: String = #"container."\#(table)" AS shown"#
+        if predicate == nil, order.isEmpty { return (shown, isCount) }
+        // The few rows asked for by their ids are found by the table's own index.
+        if let predicate, predicate.isByID { return (shown, true) }
+        for column: String in predicate?.equalities ?? [] where try isIndexed([column], of: table) { return (shown, true) }
+        for column: String in predicate?.orderings ?? [] where try isIndexed([column], of: table) { return (shown, true) }
+        if !order.isEmpty, try isIndexed([Database.indexColumns(sortedBy: order)[0]], of: table) { return (shown, true) }
+        guard let predicate, predicate.condition.contains(Self.document) else { return (shown, predicate != nil) }
+        let covering: String? = try builtIndexes(on: table).first { (name: String) -> Bool in
+            var rest: String = predicate.condition
+            for value: String in predicate.values.values where name.contains(value) { rest = rest.replacingOccurrences(of: value, with: "") }
+            return !rest.contains(Self.document)
+        }
+        guard let covering else { return (shown, false) }
+        return (shown + " INDEXED BY \"" + covering.replacingOccurrences(of: "\"", with: "\"\"") + "\"", true)
     }
 
     /// Binds each of a predicate's `arguments` in its numbered place. Each bind runs only while the ones before it succeeded, so the
@@ -231,16 +283,8 @@ extension Database.Connection {
     /// `||` that finds many reads every row, which costs less than opening those one by one.
     private mutating func fastest(_ predicate: PredicateSQL?, in table: String, orderedBy order: [String], limit: Int?) throws -> (predicate: PredicateSQL?, most: Int64?) {
         guard var predicate, let limit, let handle: OpaquePointer = handle, !predicate.choices.isEmpty || predicate.walking != nil else { return (predicate, nil) }
-        /// Whether the container has an index that begins with `columns`.
-        func isIndexed(_ columns: [String], _ connection: inout Database.Connection) throws -> Bool {
-            guard let index: OpaquePointer = try connection.statement(ifTablesExist: "SELECT 1 FROM container.sqlite_schema WHERE tbl_name = ?1 AND type = 'index' AND substr(name, 1, length(?2)) = ?2") else { return false }
-            defer { sqlite3_reset(index); sqlite3_clear_bindings(index) }
-            let code: Int32 = try Self.bind([table, String(Database.indexName(columns, on: table).dropLast())], to: index)
-            guard code == SQLITE_OK else { throw DatabaseError(code: code, handle: handle) }
-            return sqlite3_step(index) == SQLITE_ROW
-        }
         let walking: PredicateSQL? = predicate.walking
-        let isWalkable: Bool = try order.isEmpty || isIndexed(predicate.equalities + Database.indexColumns(sortedBy: order), &self)
+        let isWalkable: Bool = try order.isEmpty || isIndexed(predicate.equalities + Database.indexColumns(sortedBy: order), of: table)
         guard isWalkable || walking != nil else { return (predicate, nil) }
         // Rows are numbered as they are added, so the last number is about how many there are.
         guard let rows: OpaquePointer = try statement(ifTablesExist: #"SELECT max(rowid) FROM container."\#(table)""#) else { return (predicate, nil) }
@@ -261,7 +305,7 @@ extension Database.Connection {
             return sqlite3_column_int64(count, 0) <= most
         }
         if let walking {
-            if try predicate.alternatives.allSatisfy({ (columns: [String]) throws -> Bool in try isIndexed(columns, &self) }),
+            if try predicate.alternatives.allSatisfy({ (columns: [String]) throws -> Bool in try isIndexed(columns, of: table) }),
                try isShort(#"SELECT 1 FROM container."\#(table)" AS shown WHERE \#(predicate.condition)"#, &self) { return (predicate, nil) }
             predicate = walking
         }
@@ -288,9 +332,12 @@ extension Database.Connection {
         }
         let shown: [String] = try tables.map { (table: String) throws -> String in
             let isRelationship: Bool = table == Database.Relationship.table
+            let isServed: Bool = try !isRelationship && predicate.related.contains { (type: any (Codable & SendableMetatype).Type, columns: [String]) throws -> Bool in
+                try Database.tableName(for: type) == table && !columns.isEmpty && isIndexed([columns[0]], of: table)
+            }
             // Only one with both ends is a relationship.
             let columns: String = isRelationship ? #"id, "source.type", "source.id", property, "target.type", "target.id", added"# : "id, ours, theirs"
-            let test: String = isRelationship ? #"typeof("source.id") = 'text' AND typeof("target.id") = 'text'"# : PredicateSQL.isValue(document)
+            let test: String = isRelationship ? #"typeof("source.id") = 'text' AND typeof("target.id") = 'text'"# : PredicateSQL.isValue(isServed ? document : "+" + document)
             var hiding: [String] = []
             var arms: [String] = []
             for source: String in [changed.contains(table) ? #"main."\#(table)""# : nil, settled.contains(table) && !isRelationship ? #"temp."\#(table).settled""# : nil, #"container."\#(table)""#].compactMap({ $0 }) {
@@ -439,7 +486,8 @@ extension Database.Connection {
             func count(_ rows: String, _ test: String) -> String { "(SELECT count(*) FROM \(rows) AS shown WHERE \(test))" }
             // `CROSS JOIN` keeps the order: from the few ids to their rows.
             let hidden: String = "(" + sources.map { (source: String) -> String in "SELECT id AS hidden FROM \(source)" }.joined(separator: " UNION ") + ") CROSS JOIN \(saved)"
-            var sql: String = "SELECT \(count(saved, Self.test(predicate))) - \(count(hidden, "shown.id = hidden AND " + eachTest))"
+            let source: (sql: String, isIndexed: Bool) = try self.source(of: table, where: predicate, orderedBy: [], isCount: true)
+            var sql: String = "SELECT (SELECT count(*) FROM \(source.sql) WHERE \(Self.test(predicate, isIndexed: source.isIndexed))) - \(count(hidden, "shown.id = hidden AND " + eachTest))"
             if let drafted { sql += " + " + count(drafted, eachTest) }
             // A draft takes the place of a settled row too.
             if let settled { sql += " + " + count(settled, (drafted.map { (drafted: String) -> String in "NOT EXISTS (SELECT 1 FROM \(drafted) AS draft WHERE draft.id = shown.id) AND " } ?? "") + eachTest) }

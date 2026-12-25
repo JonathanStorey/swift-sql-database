@@ -248,6 +248,70 @@ import Versioning
         #expect(try context.fetchCount(Item.self, where: predicate) == PredicateTests.items.count { (item: Item) -> Bool in item.rank > 0 })
     }
 
+    /// A fetch reads the container through an index only when that searches, sorts or answers its test: through any other, SQLite would
+    /// open every row out of order.
+    @Test func aWholeTableIsReadInItsOwnOrder() throws {
+        let database: Database = try PredicateTests.database()
+        let context: Database.Context = Database.Context(database)
+        /// The indexes on the items' columns that `read` goes through, as SQLite plans each statement it leaves.
+        func indexes(_ read: () throws -> Void) throws -> Set<String> {
+            context.drafts.connection.withLock { (drafts: inout Database.Connection) -> Void in
+                for statement: OpaquePointer in drafts.statements.values { sqlite3_stmt_status(statement, SQLITE_STMTSTATUS_RUN, 1) }
+            }
+            try read()
+            return context.drafts.connection.withLock { (drafts: inout Database.Connection) -> Set<String> in
+                var names: Set<String> = []
+                for (sql, kept): (String, OpaquePointer) in drafts.statements where sqlite3_stmt_status(kept, SQLITE_STMTSTATUS_RUN, 0) > 0 && !sql.contains("sqlite_schema") {
+                    var statement: OpaquePointer? = nil
+                    sqlite3_prepare_v2(drafts.handle, "EXPLAIN QUERY PLAN " + sql, -1, &statement, nil)
+                    defer { sqlite3_finalize(statement) }
+                    while sqlite3_step(statement) == SQLITE_ROW {
+                        let step: String = String(cString: sqlite3_column_text(statement, 3))
+                        for column: String in ["rank", "title"] where step.contains("INDEX Item(") && step.contains("'$.\(column)'") { names.insert(column) }
+                    }
+                }
+                return names
+            }
+        }
+        let byScore: [SortDescriptor<Item>] = [SortDescriptor(\Item.score)]
+        let whole: [Predicate<Item>?] = [
+            nil,
+            #Predicate<Item> { $0.tags.contains("a") },
+            #Predicate<Item> { $0.subtitle == nil },
+            #Predicate<Item> { $0.rank != 0 && $0.tags.contains("a") },
+            #Predicate<Item> { $0.rank > 0 || $0.tags.contains("a") },
+        ]
+        func check() throws {
+            for predicate: Predicate<Item>? in whole {
+                #expect(try indexes { _ = try context.fetch(Item.self, where: predicate) }.isEmpty)
+                #expect(try indexes { _ = try context.fetch(Item.self, where: predicate, sortedBy: byScore, limit: 2) }.isEmpty)
+                if predicate != nil { #expect(try indexes { _ = try context.fetchCount(Item.self, where: predicate) }.isEmpty) }
+            }
+        }
+        try check()
+        // An index on the rank, and one on the title.
+        let title: String = "Plan"
+        for _ in 0..<2 {
+            _ = try context.fetch(Item.self, where: #Predicate { $0.rank > 2 })
+            _ = try context.fetch(Item.self, where: #Predicate { $0.title == title })
+        }
+        try database.commit()
+        // Whichever of the shapes above asked for one of their own, too.
+        #expect(ListFetchTests.built(on: database).count >= 2)
+        for isDrafted: Bool in [false, true] {
+            if isDrafted { context.insert(PredicateTests.items[1]) }
+            try check()
+            #expect(try !indexes { _ = try context.fetchCount(Item.self) }.isEmpty)
+            #expect(try indexes { _ = try context.fetch(Item.self, where: #Predicate { $0.rank > 2 }) } == ["rank"])
+            #expect(try indexes { _ = try context.fetch(Item.self, where: #Predicate { $0.title == title }) } == ["title"])
+            #expect(try indexes { _ = try context.fetch(Item.self, where: #Predicate { $0.title == title || $0.rank > 2 }) } == ["rank", "title"])
+            #expect(try indexes { _ = try context.fetch(Item.self, sortedBy: [SortDescriptor(\Item.rank)], limit: 2) } == ["rank"])
+            // Each is tested in the index, and only those found are opened.
+            #expect(try indexes { _ = try context.fetch(Item.self, where: #Predicate { $0.title.contains("la") }) } == ["title"])
+            #expect(try indexes { _ = try context.fetchCount(Item.self, where: #Predicate { $0.title.contains("la") }) } == ["title"])
+        }
+    }
+
     @Test func eachSideOfAnOrGetsAnIndex() throws {
         let database: Database = try PredicateTests.database()
         let context: Database.Context = Database.Context(database)

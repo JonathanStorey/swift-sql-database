@@ -566,6 +566,7 @@ extension Database.Context {
         if drafts.checked[table] != version {
             try drafts.settle(schema)
             drafts.checked[table] = version
+            drafts.built[table] = nil
         }
         return schema
     }
