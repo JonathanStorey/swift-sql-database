@@ -17,12 +17,12 @@ extension Database {
     ///
     /// `assetsDirectory` is where the files of its `@Asset` properties are kept, by a database that stores the type.
     /// - Throws: `DecodingError` when the type has no schema, such as an enum with associated values.
-    static func schema<T: Codable & SendableMetatype>(for type: T.Type, assetsDirectory: URL? = nil) throws -> Schema {
+    static func schema<T: Codable & SendableMetatype>(for type: T.Type, assetsDirectory: @autoclosure () -> URL? = nil) throws -> Schema {
         let table: String = tableName(for: type)
         // Inferring it decodes the type, so its relationships are heard as they are when it is read.
         let linking: Linking = Linking(isDecoding: true, isLearning: true)
         let schema: JSONSchema = try Linking.$current.withValue(linking) { () throws -> JSONSchema in try JSONSchema(for: type) }
-        return (id: schema.id, table: table, schema: schema, type: type, merge: DefaultMerge(favoring: .ours, for: type), relationships: linking.declared?.isEmpty ?? true ? [:] : try relationships(of: type), assets: try Assets(schema, directory: assetsDirectory))
+        return (id: schema.id, table: table, schema: schema, type: type, merge: DefaultMerge(favoring: .ours, for: type), relationships: linking.declared?.isEmpty ?? true ? [:] : try relationships(of: type), assets: try Assets(schema, directory: assetsDirectory()))
     }
 
     /// Makes `types` known to the database ahead of their first use, as an app may at launch: optional, and

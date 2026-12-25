@@ -34,7 +34,11 @@ extension Database {
         public let id: String
         /// What the server is to do.
         public let change: Change
-        /// The files of the value's assets, by property. Empty until the database stores assets.
+        /// The files of the value's `@Asset` properties that the server does not have yet, by property. Read or copy them before you answer.
+        ///
+        /// The JSON holds the name of each file, `"<value>/<checksum>.asset"`, also of those left out here, as the server has them: keep
+        /// a file under its name, or beside the record until another takes its place. The same name always means the same bytes, so a file sent
+        /// again may be skipped.
         public let assets: [String: URL]
         /// The relationship this saves or deletes, or nil for a value of the app's.
         ///
@@ -49,9 +53,9 @@ extension Database {
         let pending: (id: Row.ID, upload: Row.Upload)
 
         /// What `row`, of the table `type`, has in flight, as ``Context/fetchPending(type:limit:)`` hands it out: what was sent,
-        /// which the row's value may have moved past since. Nil when there is nothing to send.
+        /// which the row's value may have moved past since, with its files in `assetsDirectory`. Nil when there is nothing to send.
         /// - Throws: `DecodingError` when what is stored is not valid.
-        init?(type: String, row: Row) throws {
+        init?(type: String, row: Row, assetsDirectory: @autoclosure () -> URL? = nil) throws {
             guard let upload: Row.Upload = row.upload else { return nil }
             switch (try upload.json, upload.expected) {
             case (let json?, nil): change = .insert(json: json)
@@ -67,7 +71,7 @@ extension Database {
             key = upload.key
             self.type = type
             id = row.id.text
-            assets = [:]
+            assets = row.unsentAssets(in: assetsDirectory())
             pending = (id: row.id, upload: upload)
         }
     }

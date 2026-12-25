@@ -31,8 +31,12 @@ public final class Database: Sendable {
     /// methods compile and keep statements, so they are `mutating`.
     struct Connection {
         var handle: OpaquePointer?
-        /// Where the files of `@Asset` properties are kept: see ``Database/Assets``.
-        var assetsDirectory: URL?
+        /// Where the files of `@Asset` properties are kept, as text until a type has one: see ``Database/Assets``.
+        var assetsPath: String?
+        var assetsDirectory: URL? { assetsPath.map { (path: String) -> URL in URL(filePath: path, directoryHint: .isDirectory) } }
+        /// For a table whose type is not known, which may have files too: that folder, with no properties. Made once, as building a URL
+        /// costs more than the rest of a small save's work for files.
+        lazy var assets: Assets? = assetsDirectory.map { (directory: URL) -> Assets in Assets(directory: directory, properties: [:]) }
         var isDrafts: Bool = false
         var statements: [String: OpaquePointer] = [:]
         /// The schema of each type registered on this connection, keyed by the type: see ``register(_:)``.
@@ -44,6 +48,8 @@ public final class Database: Sendable {
         /// under way wrote, whose change counts move when it commits. On a context's drafts, the tables holding
         /// drafts, emptied when the drafts are cleared, so saving and listing read no table that holds none.
         var changed: Set<String> = []
+        /// On a server's drafts, the files that came with its versions of values, by table, id and property, copied as they are saved.
+        var received: [String: [Row.ID: [String: URL]]] = [:]
         /// On a context's drafts, in what order the app changed values since it first deleted one, emptied with the drafts.
         var history: Database.History = Database.History()
         /// On a context's drafts, the tables whose rows waiting to merge in the container are settled for a list
@@ -87,7 +93,10 @@ public final class Database: Sendable {
     /// The URI a context attaches this database by, read-only: its file's, or its shared database in memory's.
     let readOnlyURI: String
     /// Where the files of `@Asset` properties are kept, or nil for a context's drafts: see ``Assets``.
-    let assetsDirectory: URL?
+    let assetsPath: String?
+    var assetsDirectory: URL? { assetsPath.map { (path: String) -> URL in URL(filePath: path, directoryHint: .isDirectory) } }
+    /// Where a database in memory keeps its files, found once, as opening one takes little more than finding it.
+    private static let temporaryPath: String = URL.temporaryDirectory.path(percentEncoded: false)
 
     /// Opens the database file at `url`, creating it if it does not exist, to sync with `server`, if any, by ``sync()``.
     ///
@@ -97,7 +106,7 @@ public final class Database: Sendable {
         let path: String = url.path(percentEncoded: false)
         // A URI's path is percent-encoded, so a `?` or `#` in a file's name stays part of it.
         let encoded: String = path.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? path
-        try self.init(path: path, readOnlyURI: "file:\(encoded)?mode=ro", assetsDirectory: URL(filePath: path + ".assets", directoryHint: .isDirectory))
+        try self.init(path: path, readOnlyURI: "file:\(encoded)?mode=ro", assetsPath: path + ".assets")
         connection.withLock { (connection: inout Connection) -> Void in connection.removeUnusedAssets(notedBefore: Date(timeIntervalSinceNow: -Assets.age)) }
         if let server { open(server) }
     }
@@ -112,7 +121,7 @@ public final class Database: Sendable {
         let id: String = UUID().uuidString
         let name: String = "/\(id)"
         // Its files are temporary, and go with it.
-        try self.init(path: "file:\(name)?vfs=memdb", readOnlyURI: "file:\(name)?vfs=memdb&mode=ro", assetsDirectory: URL.temporaryDirectory.appending(path: id + ".assets", directoryHint: .isDirectory))
+        try self.init(path: "file:\(name)?vfs=memdb", readOnlyURI: "file:\(name)?vfs=memdb&mode=ro", assetsPath: Self.temporaryPath + (Self.temporaryPath.hasSuffix("/") ? "" : "/") + id + ".assets")
         if let server { open(server) }
     }
 
@@ -126,9 +135,9 @@ public final class Database: Sendable {
 
     /// Opens the database at `path`, a file's path or a `file:` URI, which a context attaches by `readOnlyURI`; a
     /// context's own drafts open at `":memory:"`, private to their connection, with no URI to attach them by.
-    init(path: String, readOnlyURI: String, assetsDirectory: URL? = nil) throws {
+    init(path: String, readOnlyURI: String, assetsPath: String? = nil) throws {
         self.readOnlyURI = readOnlyURI
-        self.assetsDirectory = assetsDirectory
+        self.assetsPath = assetsPath
         var handle: OpaquePointer? = nil
         // URIs so a database in memory can be shared and a context can attach its container read-only; a plain path,
         // as every `init(at:)` passes, never begins with `file:`, so it opens as a path.
@@ -183,7 +192,7 @@ public final class Database: Sendable {
             sqlite3_close(handle)
             throw DatabaseError(code: tuned, message: "\(message) (\(path))")
         }
-        connection = Mutex(Connection(handle: handle, assetsDirectory: assetsDirectory))
+        connection = Mutex(Connection(handle: handle, assetsPath: assetsPath))
     }
 
     /// The version of the order the text collations give, which ``init(path:readOnlyURI:)`` keeps in a file's
@@ -209,7 +218,7 @@ public final class Database: Sendable {
 
     deinit {
         connection.withLock { (connection: inout Connection) -> Void in connection.close() }
-        if let assetsDirectory, readOnlyURI.contains("?vfs=memdb") { try? FileManager.default.removeItem(at: assetsDirectory) }
+        if let assetsPath, readOnlyURI.hasSuffix("?vfs=memdb&mode=ro"), FileManager.default.fileExists(atPath: assetsPath) { try? FileManager.default.removeItem(atPath: assetsPath) }
     }
 
     /// Whether ``close()`` closed the connection, read without its lock, as a context checks it before every read

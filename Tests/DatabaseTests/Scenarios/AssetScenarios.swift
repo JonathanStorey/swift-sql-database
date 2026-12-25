@@ -349,6 +349,7 @@ extension Scenarios {
                 for _ in 0..<2 {
                     #expect(try context.fetch(Page.self, where: #Predicate { $0.$scan == nil }).map(\.id) == ["p2"])
                     #expect(try context.fetch(Page.self, where: #Predicate { $0.$scan != nil }).map(\.id) == ["p1"])
+                    #expect(try context.fetch(Page.self, where: #Predicate { $0.$scan != nil }).map(\.scan) == [Data([1])])
                     let bytes: Data = Data([1])
                     #expect(throws: DatabaseError.self) { try context.fetch(Page.self, where: #Predicate { $0.scan == bytes }) }
                     try context.save()
@@ -519,6 +520,8 @@ extension Scenarios {
                     try database.mainContext.save()
                     #expect(try isKept(Data([1]), in: database))
                 }
+                // The save tells the main context on the main queue, which holds the database while it does.
+                for _ in 0..<500 where FileManager.default.fileExists(atPath: directory.path()) { try await Task.sleep(for: .milliseconds(10)) }
                 #expect(!FileManager.default.fileExists(atPath: directory.path()))
             }
         }

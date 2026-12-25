@@ -64,19 +64,21 @@ extension Database.Row {
     /// - Throws: An error decoding a version as JSON, or merging or encoding the result.
     private func merge(_ ours: Data, _ theirs: Data, from base: Data?, using entry: Database.Schema) throws -> Data {
         let decoder: JSONBDecoder = JSONBDecoder()
-        let versions: [JSONRepresentation] = try [theirs, base, ours].compactMap { (version: Data?) throws -> JSONRepresentation? in try version.map { (version: Data) throws -> JSONRepresentation in try decoder.decode(JSONRepresentation.self, from: version) } }
-        let files: [JSONRepresentation] = entry.assets.map { (assets: Database.Assets) -> [JSONRepresentation] in versions.map(assets.resolving) } ?? versions
-        var merged: JSONRepresentation = if files.count == 3 {
-            try entry.merge.merge(base: entry.assets?.emptying(files[1], where: files[2], files[0]) ?? files[1], ours: files[2], theirs: files[0])
+        let mine: JSONRepresentation = try decoder.decode(JSONRepresentation.self, from: ours)
+        let yours: JSONRepresentation = try decoder.decode(JSONRepresentation.self, from: theirs)
+        let original: JSONRepresentation? = if let base { try decoder.decode(JSONRepresentation.self, from: base) } else { nil }
+        guard let assets: Database.Assets = entry.assets else {
+            let merged: JSONRepresentation = if let original { try entry.merge.merge(base: original, ours: mine, theirs: yours) } else { try entry.merge.merge(ours: mine, theirs: yours) }
+            return try JSONBEncoder().encode(merged)
+        }
+        let merged: JSONRepresentation = if let original {
+            try entry.merge.merge(base: assets.emptying(assets.resolving(original), where: mine, yours), ours: assets.resolving(mine), theirs: assets.resolving(yours))
         } else {
-            try entry.merge.merge(ours: files[1], theirs: files[0])
+            try entry.merge.merge(ours: assets.resolving(mine), theirs: assets.resolving(yours))
         }
-        if let assets: Database.Assets = entry.assets {
-            let adopted: (document: JSONRepresentation, isMissing: Bool) = try assets.adopting(merged, of: id, in: entry.table, keeping: versions)
-            guard !adopted.isMissing else { throw Database.Failure.missingFile }
-            merged = adopted.document
-        }
-        return try JSONBEncoder().encode(merged)
+        let adopted: (document: JSONRepresentation, isMissing: Bool) = try assets.adopting(merged, of: id, in: entry.table, keeping: [yours] + (original.map { [$0] } ?? []) + [mine])
+        guard !adopted.isMissing else { throw Database.Failure.missingFile }
+        return try JSONBEncoder().encode(adopted.document)
     }
 
     /// How the row differs from its own ancestor, worked out from its fields alone.
@@ -174,12 +176,14 @@ extension Database.Row {
         // The value to write, and whether it is anything but the draft exactly as the app encoded it.
         let value: Data?
         var merged: Bool = false
+        // What the server's version was before it changed a file that is not here yet, for the draft's own to merge with later.
+        var awaiting: Data?
         switch Outcome(ours: draft.status, theirs: theirChange) {
         case .theirs:
             // Nothing new, unless a merge with the server failed under this row: the app writing its version again,
             // such as deleting again over a local merge conflict, settles that merge as the app chose. So does writing it over a
             // server's version that could not be read, which it replaces.
-            guard failure != nil, base != nil || failure == .invalidData else { return nil }
+            guard failure != nil, failure != .missingFile, base != nil || failure == .invalidData else { return nil }
             value = draft.value
         case .ours, .editedOverDeletion:
             // The app's edit over a deletion restores the value, so an edit is not lost to a delete.
@@ -196,6 +200,10 @@ extension Database.Row {
             // adding one like each, adds up. A draft is never an echo of the row it saves over. Favoring ours settles
             // every conflict with the draft's side instead of throwing.
             value = try merge(ours, stored, from: ancestor, using: entry)
+            if let assets: Database.Assets = entry.assets, let theirs, base == nil {
+                let awaited: Set<String> = assets.awaited(ours, stored, from: ancestor).intersection(assets.awaited(ours, theirs, from: ancestor))
+                if !awaited.isEmpty { awaiting = try Self.replacing(awaited, of: theirs, with: ancestor) }
+            }
             if value == stored { return nil }
             merged = true
         }
@@ -230,11 +238,16 @@ extension Database.Row {
         written.modified = draft.modified
         written.failure = nil
         // Writing over a merge with the server that failed settles it as the app chose, or it would fail again.
-        if failure != nil { written.base = nil }
+        // One that waits for a file goes on waiting: the app may not know yet, and what the other device added would be lost.
+        if failure != nil, failure != .missingFile { written.base = nil }
         // Ours only while it differs from the server's version; nothing of its own is in sync, and needs no base.
         // `theirs` is not its version now when that could not be read, so even an equal value is a change to upload.
         written.ours = value == theirs && failure != .invalidData ? nil : (value ?? Self.tombstone)
         if written.ours == nil { written.base = nil }
+        if let awaiting, written.ours != nil {
+            written.base = awaiting
+            written.failure = .missingFile
+        }
         return written
     }
 
@@ -253,6 +266,8 @@ extension Database.Row {
         var draft: Database.Row = self
         do {
             guard let written: Database.Row = try current.merging(self, using: entry) else { return nil }
+            // Its save leaves the merge to wait for the server's file, which this would forget.
+            guard written.failure != .missingFile else { return self }
             draft.ours = written.value ?? Self.tombstone
             draft.base = current.value
             draft.schema = written.value != nil && written.schema == nil ? Self.merged : (current.value == nil ? nil : current.schema)
@@ -289,7 +304,7 @@ extension Database.Row {
     /// The stored row's value as `type`, settled in memory without writing anything, or nil when deleted, unreadable,
     /// or another record's. A draft keeps its checkout in `base`, so a context decodes drafts directly instead.
     func read<T: Codable & SendableMetatype>(_ type: T.Type, using entry: Database.Schema) -> T? {
-        guard needsResolution(using: entry) else { return try? decode(type, assetsDirectory: entry.assets?.directory) }
+        guard needsResolution(using: entry) else { return try? decode(type, assets: entry.assets) }
         return resolve(as: type, using: entry).value
     }
 
@@ -307,7 +322,7 @@ extension Database.Row {
                 return mismatches(bytes, using: entry)
             }) {
                 row.failure = .schemaMismatch
-                return (row, try? decode(type, assetsDirectory: entry.assets?.directory))
+                return (row, try? decode(type, assets: entry.assets))
             }
             do throws(Database.Failure) { try row.merge(using: entry) }
             catch { row.failure = error }
@@ -317,10 +332,10 @@ extension Database.Row {
             let decoded: T
             var describes: Bool = row.schema == entry.id
             if describes {
-                decoded = try JSONBDecoder(assetsDirectory: entry.assets?.directory).decode(type, from: bytes)
+                decoded = try JSONBDecoder(assets: entry.assets).decode(type, from: bytes)
             } else {
                 // An unknown field requires preserving the original document on the next edit.
-                let checked: (value: T, readsEveryKey: Bool) = try JSONBDecoder(assetsDirectory: entry.assets?.directory).decode(type, checking: bytes)
+                let checked: (value: T, readsEveryKey: Bool) = try JSONBDecoder(assets: entry.assets).decode(type, checking: bytes)
                 decoded = checked.value
                 describes = checked.readsEveryKey
             }
@@ -334,7 +349,7 @@ extension Database.Row {
             if needsMerge, row.value != value {
                 row = self
                 row.failure = .schemaMismatch
-                return (row, try? decode(type, assetsDirectory: entry.assets?.directory))
+                return (row, try? decode(type, assets: entry.assets))
             }
             row.schema = nil
             // Broken whatever the type is what the row says already.
@@ -398,6 +413,8 @@ extension Database.Row {
             guard let ours: Data = value, let theirs: Data = theirs else {
                 preconditionFailure("An inserted or updated side has a value.")
             }
+            // Merging without a file would lose what the server's side added to it, so the versions wait for it.
+            guard entry.assets?.awaited(ours, theirs, from: ancestor).isEmpty ?? true else { throw .missingFile }
             guard let encoded: Data = try? merge(ours, theirs, from: ancestor, using: entry) else { throw .serverMergeConflict }
             merged = encoded
         }

@@ -16,8 +16,8 @@ import Versioning
 ///
 /// Nothing is parsed up front: each value is located by hopping over headers when it is asked for.
 struct JSONBDecoder {
-    /// Where a database keeps the files of `@Asset` properties, which an ``Asset`` finds its own in.
-    var assetsDirectory: URL? = nil
+    /// The `@Asset` properties of the type, nil for one with none, which find their files in its directory.
+    var assets: Database.Assets? = nil
 
     func decode<T: Decodable>(_ type: T.Type, from data: Data) throws -> T {
         try data.withUnsafeBytes { (bytes: UnsafeRawBufferPointer) throws -> T in try decode(type, from: bytes) }
@@ -27,7 +27,7 @@ struct JSONBDecoder {
     /// The bytes must stay valid until it returns.
     func decode<T: Decodable>(_ type: T.Type, from bytes: UnsafeRawBufferPointer) throws -> T {
         let decoding: JSONBDecoding = JSONBDecoding(bytes: bytes.assumingMemoryBound(to: UInt8.self))
-        decoding.assetsDirectory = assetsDirectory
+        decoding.assets = assets
         let root: JSONBElement = try decoding.element(at: 0, end: decoding.bytes.count, codingPath: [])
         guard root.payload.upperBound == decoding.bytes.count else {
             throw DecodingError.dataCorrupted(.init(codingPath: [], debugDescription: "The JSONB has \(decoding.bytes.count - root.payload.upperBound) bytes after its top-level value."))
@@ -51,7 +51,7 @@ struct JSONBDecoder {
     /// Decodes as ``decode(_:checking:)`` does, from JSONB read in place.
     func decode<T: Decodable>(_ type: T.Type, checking bytes: UnsafeRawBufferPointer) throws -> (value: T, readsEveryKey: Bool) {
         let decoding: JSONBDecoding = JSONBDecoding(bytes: bytes.assumingMemoryBound(to: UInt8.self))
-        decoding.assetsDirectory = assetsDirectory
+        decoding.assets = assets
         decoding.counts = true
         let root: JSONBElement = try decoding.element(at: 0, end: decoding.bytes.count, codingPath: [])
         guard root.payload.upperBound == decoding.bytes.count else {
@@ -75,8 +75,8 @@ final class JSONBDecoding: Decoder, SingleValueDecodingContainer {
     var element: JSONBElement
     var codingPath: [any CodingKey]
     let userInfo: [CodingUserInfoKey: Any] = [:]
-    /// See ``JSONBDecoder/assetsDirectory``.
-    var assetsDirectory: URL? = nil
+    /// See ``JSONBDecoder/assets``.
+    var assets: Database.Assets? = nil
 
     /// Whether keyed containers count their entries and the keys read, for `decode(_:checking:)`.
     var counts: Bool = false

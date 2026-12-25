@@ -63,9 +63,17 @@ extension Database {
             let database: Database = try open()
             return try withExtendedLifetime(database) { () throws -> [Upload] in
                 try context.fetchPending(limit: limit, excluding: conflicts).compactMap { (pending: (type: String, row: Row)) throws -> Upload? in
-                    try Upload(type: pending.type, row: pending.row)
+                    try Upload(type: pending.type, row: pending.row, assetsDirectory: database.assetsDirectory)
                 }
             }
+        }
+
+        /// Whether the file a value's JSON names, `"<value>/<checksum>.asset"`, is here already, for a server that downloads files one at a time.
+        ///
+        ///     if try await !session.hasAsset(name) { files["scan"] = try await api.download(name) }
+        public func hasAsset(_ name: String) throws -> Bool {
+            guard let directory: URL = try open().assetsDirectory, name.isAssetPath else { return false }
+            return FileManager.default.fileExists(atPath: directory.appending(path: name).path(percentEncoded: false))
         }
 
         /// Saves what `body` gives the batch, or none of it when `body` throws.
@@ -101,11 +109,11 @@ extension Database {
             }
             for change: Batch.Change in batch.changes {
                 switch change {
-                case .download(let version, let type, let text, let tag):
+                case .download(let version, let type, let text, let tag, let assets):
                     let id: Row.ID = try context.id(text, of: (try? version.get()) ?? nil, type: type)
                     try prepare(type, id, asAnswer: false)
                     switch version {
-                    case .success(let theirs): try context.insert(theirs: theirs, id: id, tag: tag, type: type)
+                    case .success(let theirs): try context.insert(theirs: theirs, id: id, tag: tag, type: type, assets: assets)
                     case .failure(let failure): try context.insert(failure: failure, id: id, tag: tag, type: type)
                     }
                 case .answer(let answer, let upload):
@@ -330,13 +338,14 @@ extension Database.Connection {
     fileprivate mutating func removeTags(of row: (type: String, id: Database.Row.ID)? = nil) throws {
         guard let handle: OpaquePointer = handle else { throw DatabaseError.closed }
         let condition: String = row == nil ? "" : " AND id = ?1"
+        let assets: Database.Assets? = assets
         for table: String in try row.map({ (row: (type: String, id: Database.Row.ID)) -> [String] in [row.type] }) ?? tables() {
             // The server's versions go, and with them what only they named. A file still named is kept, whatever is noted.
             var forgotten: [Database.Row] = []
             try forEachRow(in: table, where: "(instr(theirs, x'2E6173736574') OR instr(base, x'2E6173736574') OR instr(upload, x'2E6173736574'))") { (stored: Database.Row) -> Void in
                 if row == nil || row?.id == stored.id { forgotten.append(stored) }
             }
-            for stored: Database.Row in forgotten { try noteAssets(of: stored, replacedBy: nil, in: table, using: nil) }
+            for stored: Database.Row in forgotten { try noteAssets(of: stored, replacedBy: nil, in: table, using: assets) }
             for sql: String in [
                 #"DELETE FROM main."\#(table)" WHERE coalesce(ours, theirs, x'00') IN (x'00', x'\#(Database.Row.unreadable.map { String(format: "%02x", $0) }.joined())')"#,
                 // A value that its type cannot read stays so, whatever the server.
