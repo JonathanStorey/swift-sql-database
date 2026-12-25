@@ -194,7 +194,7 @@ extension Database {
                     if !deleted.isEmpty || !contested.isEmpty || !removed.isEmpty || !added.isEmpty {
                         var known: [String: RelationshipProperties] = drafts.related
                         for schema: Schema in drafts.schemas.values { known[schema.table] = schema.relationships }
-                        try connection.settleRelationships(deleted: deleted, contested: contested, removed: removed, added: added, knowing: known)
+                        try connection.settleRelationships(deleted: deleted, contested: contested, removed: removed, added: added, knowing: known, history: drafts.history)
                     }
 
                     // The token, with the changes it ends, in a table of one row.

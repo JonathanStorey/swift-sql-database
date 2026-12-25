@@ -381,7 +381,7 @@ extension Database.Connection {
             }
         }
         changed.removeAll()
-        deleted.removeAll()
+        history = Database.History()
     }
 
     /// The names of the tables that hold rows, one per type, in no particular order: every table with a type's

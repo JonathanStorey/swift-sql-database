@@ -576,6 +576,126 @@ import Versioning
         }
     }
 
+    /// Its book, inserted or related between the author's deletion and return, stays, with what it has.
+    @Test(arguments: 0..<5 as Range<Int>) func whatIsMadeAfterADeletionStays(way: Int) throws {
+        let (author, book): (Author, Book) = (Author(id: 1, books: [Book(id: "gone", chapters: [Chapter()])]), Book(id: "a", tags: [Tag(id: "t")]))
+        context.insert(author)
+        try context.insert(book, into: author.books)
+        try context.save()
+        context.delete(Author.self, id: 1)
+        switch way {
+        case 0:
+            context.insert(book)
+            context.insert(Author(id: 1))
+        case 1:
+            // Never put back, the author still leaves it.
+            context.insert(book)
+        case 2:
+            context.insert(book)
+            try context.insert(Author(id: 1), into: book.author)
+        case 3: try context.insert(Author(id: 1), into: book.author)
+        default:
+            try context.insert(book, into: author.books)
+            context.insert(Author(id: 1))
+        }
+        let isRelated: Bool = way >= 2
+        #expect(try context.fetch(book.author)?.id == (isRelated ? 1 : nil))
+        try context.save()
+        #expect(try context.fetch(book.author)?.id == (isRelated ? 1 : nil))
+        #expect(try ids(Author.self) == (way == 1 ? [] : [1]))
+        #expect(try ids(Book.self) == ["a"])
+        #expect(try ids(Chapter.self).isEmpty)
+        #expect(try context.fetch(book.tags).map(\.id) == ["t"])
+        #expect(try relationships() == (isRelated ? 2 : 1))
+    }
+
+    /// So does an orphan, let go of with the value or by the app, but not one inserted before that.
+    @Test(arguments: [true, false], [true, false]) func anOrphanInsertedSinceStays(isRemoved: Bool, isBefore: Bool) throws {
+        let book: Book = Book(id: "a", tags: [Tag(id: "t")], cover: Cover(id: 1))
+        context.insert(book)
+        try context.save()
+        let insert: () -> Void = {
+            context.insert(Tag(id: "t"))
+            context.insert(Cover(id: 1))
+        }
+        if isBefore { insert() }
+        if isRemoved {
+            try context.remove(Tag(id: "t"), from: book.tags)
+            try context.remove(Cover(id: 1), from: book.cover)
+        } else {
+            context.delete(Book.self, id: "a")
+        }
+        if !isBefore { insert() }
+        if !isRemoved { context.insert(book) }
+        try context.save()
+        #expect(try ids(Tag.self) == (isBefore ? [] : ["t"]))
+        #expect(try ids(Cover.self) == (isBefore ? [] : [1]))
+        #expect(try relationships() == 0)
+    }
+
+    /// Deletions and changes in any order lose no value or relationship that they leave with a save after each deletion, whether or not
+    /// what was deleted comes back.
+    @Test(arguments: 1...20 as ClosedRange<UInt64>) func nothingMadeAfterADeletionIsLost(seed: UInt64) throws {
+        var random: SeededGenerator = SeededGenerator(state: seed)
+        let other: Database.Context = Database.Context(try Database())
+        // Known to a context, so that their properties can be named without inserting them again.
+        let known: Database.Context = Database.Context(try Database())
+        let (authors, books): ([Author], [Book]) = ((0..<4).map { (id: Int) -> Author in Author(id: id) }, (0..<4).map { (id: Int) -> Book in Book(id: "b\(id)") })
+        let chapters: [Chapter] = (0..<4).map { (id: UInt8) -> Chapter in Chapter(id: UUID(uuid: (0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, id))) }
+        known.insert(authors)
+        known.insert(books)
+        for step: Int in 0..<40 {
+            // Both start the same.
+            for context: Database.Context in [context, other] {
+                for author: Author in try context.fetch(Author.self) { context.delete(Author.self, id: author.id) }
+                for book: Book in try context.fetch(Book.self) { context.delete(Book.self, id: book.id) }
+                for chapter: Chapter in try context.fetch(Chapter.self) { context.delete(Chapter.self, id: chapter.id) }
+                for tag: Tag in try context.fetch(Tag.self) { context.delete(Tag.self, id: tag.id) }
+                try context.save()
+            }
+            let owners: [Int] = (0..<4).map { (_: Int) -> Int in Int.random(in: 0..<2, using: &random) }
+            var changes: [(kind: Int, author: Int, book: Int, part: Int)] = []
+            for _ in 0..<Int.random(in: 2...8, using: &random) {
+                // The deletions follow one another, books first: a later one takes what the app has since made too, unless the save between
+                // has already deleted what held it.
+                var kind: Int = Int.random(in: 0..<10, using: &random)
+                if kind < 3, let last: Int = changes.last?.kind, (last == 0 && kind > 0) || (last > 2 && changes.contains { $0.kind < 3 }) { kind += 3 }
+                changes.append((kind: kind, author: Int.random(in: 0..<3, using: &random), book: Int.random(in: 0..<4, using: &random), part: Int.random(in: 0..<4, using: &random)))
+            }
+            for context: Database.Context in [context, other] {
+                context.insert(authors)
+                for (index, book): (Int, Book) in books.enumerated() {
+                    try context.insert(book, into: authors[owners[index]].books)
+                    try context.insert(chapters[index], into: book.chapters)
+                    try context.insert(Tag(id: "t\(index / 2)"), into: book.tags)
+                }
+                try context.save()
+                for (kind, author, book, part): (Int, Int, Int, Int) in changes {
+                    switch kind {
+                    case 0: context.delete(Author.self, id: author)
+                    case 1, 2: context.delete(Book.self, id: books[book].id)
+                    case 3: context.insert(authors[author])
+                    case 4: context.insert(books[book])
+                    case 5: context.insert(chapters[part])
+                    case 6: context.insert(Tag(id: "t\(part)"))
+                    case 7: try context.insert(books[book], into: authors[author].books)
+                    case 8: try context.insert(authors[author], into: books[book].author)
+                    default: try context.insert(chapters[part], into: books[book].chapters)
+                    }
+                    if context === other, kind < 3 { try context.save() }
+                }
+                try context.save()
+            }
+            func seen(_ context: Database.Context) throws -> Set<String> {
+                Set(try context.fetch(Author.self).map { "author \($0.id)" } + context.fetch(Book.self).map(\.id) + context.fetch(Chapter.self).map { "chapter \($0.id.uuid.15)" } + context.fetch(Tag.self).map(\.id))
+            }
+            func related(_ context: Database.Context) throws -> [Database.Relationship] { try context.fetch(Database.Relationship.self) }
+            let lost: Set<String> = try seen(other).subtracting(seen(context))
+            let unrelated: Set<UUID> = Set(try related(other).map(\.id)).subtracting(try related(context).map(\.id))
+            #expect(lost.isEmpty && unrelated.isEmpty, "step \(step), owners \(owners), \(changes), lost \(lost), \(unrelated.count) unrelated")
+        }
+    }
+
     // MARK: At random
 
     /// Authors, books, chapters, tags and covers changed at random, several changes a save, against a plain model.

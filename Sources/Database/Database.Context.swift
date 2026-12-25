@@ -276,7 +276,7 @@ extension Database.Context {
     /// the app's answer to it: the draft is made from the container's value again, so the app's choice saves.
     ///
     /// Inserting a value deleted here makes it anew, as if the deletion had been saved first: its relationships end, by the
-    /// ``DeleteRule`` of each. To take a deletion back instead, use ``rollback()``.
+    /// ``DeleteRule`` of each. What the app inserted or related after the deletion stays. To take a deletion back instead, use ``rollback()``.
     ///
     /// A value fetched before the first insert carries no revision. Inserting it replaces all its
     /// encoded fields, including changes another context committed between that fetch and insert.
@@ -580,21 +580,22 @@ extension Database.Context {
         drafts.connection.withLock { (drafts: inout Database.Connection) -> Void in Self.insert(ours: ours, id: id, as: type, drafts: &drafts) }
     }
 
-    /// As ``insert(ours:id:as:)``, for a caller that holds the drafts already.
-    static func insert<T: Codable & SendableMetatype>(ours: Data, id: Database.Row.ID, as type: T.Type, drafts: inout Database.Connection) {
+    /// As ``insert(ours:id:as:)``, for a caller that holds the drafts already. A deletion that follows from another happened with it,
+    /// at `order`.
+    static func insert<T: Codable & SendableMetatype>(ours: Data, id: Database.Row.ID, as type: T.Type, at order: Int? = nil, drafts: inout Database.Connection) {
         do {
             // As in `fetch(_:id:)`.
             let schema: Database.Schema = drafts.draftSchema(for: type)
             let now: Date = Date()
-            if ours == Database.Row.tombstone, schema.table != Database.Relationship.table { drafts.deleted.insert(schema.table) }
+            let change: Database.History.Change? = drafts.history.record(isDeletion: ours == Database.Row.tombstone, of: id, in: schema.table, at: order)
             // A draft already kept: only its value changes, in one statement. A table with no drafts holds none.
-            if drafts.changed.contains(schema.table) {
-                // Deleted here and not saved since. A deletion a save refused is not one: the insert is the app's answer to keep the value.
-                let isNew: Bool = try ours != Database.Row.tombstone && drafts.deleted.contains(schema.table) && drafts.hasValue(id: id, in: schema.table) == false
-                if try drafts.update(ours: ours, modified: now, id: id, in: schema.table) {
-                    if isNew { try endRelationships(of: Database.Relationship.End(type: schema.table, id: id.text), as: schema.relationships, drafts: &drafts) }
-                    return
+            if drafts.changed.contains(schema.table), try drafts.update(ours: ours, modified: now, id: id, in: schema.table) {
+                // Deleted here and not saved since. A deletion a save refused is made afresh below, as the insert is the app's answer
+                // to keep the value.
+                if let change, change.isDeletion, ours != Database.Row.tombstone, schema.table != Database.Relationship.table {
+                    try endRelationships(of: Database.Relationship.End(type: schema.table, id: id.text), as: schema.relationships, deletedAt: change.order, drafts: &drafts)
                 }
+                return
             }
             // Capture resolved bytes, including any fields the app's decoder did not consume.
             let stored: Database.Row? = try drafts.fetch(id: id, in: schema.table, of: "container")?.resolved(using: schema)
