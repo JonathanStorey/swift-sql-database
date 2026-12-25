@@ -304,6 +304,17 @@ extension Scenarios {
             }
         }
 
+        @Test func twoFirstDrawingsOnOnePageBothStay() async throws {
+            try await Scenarios.play {
+                let database: Database = try Database()
+                try receive(database, title: "A", tag: 1)
+                try edit(database.mainContext) { $0.drawing = Drawing(1) }
+                try database.mainContext.save()
+                try receive(database, title: "A", drawing: Drawing(2), tag: 2)
+                #expect(try database.mainContext.fetch(Page.self, id: "p1")?.drawing == Drawing(1, 2))
+            }
+        }
+
         /// The file an old copy names is gone after a day. Saving the copy keeps the one the value has now.
         @Test func anOldCopyDoesNotBringBackAFileThatIsGone() async throws {
             try await Scenarios.play {

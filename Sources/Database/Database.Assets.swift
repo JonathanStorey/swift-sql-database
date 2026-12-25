@@ -103,6 +103,16 @@ extension Database {
             map(document) { (_: String, text: String) -> String in text.isAssetPath ? directory.appending(path: text).absoluteString : text }
         }
 
+        /// `base` with a null for each property it lacks and both sides have, so that the first files of two devices merge as any others do, rather
+        /// than one side's staying because there was nothing to change.
+        func emptying(_ base: JSONRepresentation, where ours: JSONRepresentation, _ theirs: JSONRepresentation) -> JSONRepresentation {
+            guard case .object(let fields) = base, case .object(let mine) = ours, case .object(let yours) = theirs else { return base }
+            func has(_ name: String, in fields: [(key: String, value: JSONRepresentation)]) -> Bool {
+                fields.contains { (field: (key: String, value: JSONRepresentation)) -> Bool in field.key == name }
+            }
+            return .object(fields + properties.filter { (name: String) -> Bool in !has(name, in: Array(fields)) && has(name, in: Array(mine)) && has(name, in: Array(yours)) }.map { (name: String) -> (key: String, value: JSONRepresentation) in (key: name, value: .null) })
+        }
+
         /// `document`, an edit of the row with `id` in `table`, with each file copied into the row's folder and its path in place of its URL.
         ///
         /// What `kept`, the row's versions with its value last, names stays, even a file that has not arrived. Any other file that cannot be read

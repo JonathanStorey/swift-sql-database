@@ -67,7 +67,7 @@ extension Database.Row {
         let versions: [JSONRepresentation] = try [theirs, base, ours].compactMap { (version: Data?) throws -> JSONRepresentation? in try version.map { (version: Data) throws -> JSONRepresentation in try decoder.decode(JSONRepresentation.self, from: version) } }
         let files: [JSONRepresentation] = entry.assets.map { (assets: Database.Assets) -> [JSONRepresentation] in versions.map(assets.resolving) } ?? versions
         var merged: JSONRepresentation = if files.count == 3 {
-            try entry.merge.merge(base: files[1], ours: files[2], theirs: files[0])
+            try entry.merge.merge(base: entry.assets?.emptying(files[1], where: files[2], files[0]) ?? files[1], ours: files[2], theirs: files[0])
         } else {
             try entry.merge.merge(ours: files[1], theirs: files[0])
         }

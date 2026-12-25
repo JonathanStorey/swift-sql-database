@@ -266,6 +266,7 @@ base branch as `Scenario <name>`. A test with arguments keeps one entry per argu
 - `twoFilesThatDoNotMergeKeepTheLaterSave`
 - `aDrawingFromTheServerMergesWithOneMadeHere`
 - `aPageMadeOnTwoDevicesKeepsBothDrawings`
+- `twoFirstDrawingsOnOnePageBothStay`
 - `anOldCopyDoesNotBringBackAFileThatIsGone`
 - `aPredicateFindsTheValuesWithAFile`
 - `aFileThatHasNotArrivedMergesByName`: files compare without being read.
