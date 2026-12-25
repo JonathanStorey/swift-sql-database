@@ -292,5 +292,5 @@ later or in reverse, relaunch, a newer app saving a field this one lacks), then 
 - `StreamingSaveTests`: A save streamed in pages: rollback and retry, concurrent contexts, tokens.
 - `UsageTests`: The public surface alone, through a plain `import Database`, as an app uses it.
 - `SyncTests`: Downloads, merges waiting on a type, uploads and confirmations through a context.
-- `SnapshotTests`: The snapshots a server sends and receives, of values and relationships, and their public surface.
+- `UploadTests`: The changes a server is given to save, of values and relationships.
 - `UUIDTests`: Reading and writing a `UUID`'s text, against Foundation.

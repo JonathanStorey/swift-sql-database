@@ -319,8 +319,8 @@ answers through a context of its own, with each record's tag, such as an ETag or
 what to upload with `fetchPending(type:limit:)`. Each upload carries an idempotency key the server keeps, so an upload
 whose answer was lost is sent again and answered as the first one was, and no change is ever saved twice.
 
-A server will see each value as a `Database.Snapshot`, never as the database stores it: its type and id, its JSON,
-and the server's own tag. A relationship is a snapshot like any other, which also reads as a `Database.Relationship`.
+A server will see each change as a `Database.Upload`, never as the database stores it: the type and id of the value, and
+whether to insert, update or delete it, with its JSON and the server's own tag. A relationship is an upload of its own.
 
 ## Tests
 

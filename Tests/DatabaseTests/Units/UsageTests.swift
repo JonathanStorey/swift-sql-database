@@ -131,18 +131,18 @@ import Testing
         }
     }
 
-    /// What a server's own package does with a value and a relationship, with no more than an app sees.
-    @Test func aServerMakesAndReadsSnapshots() throws {
-        let person: Person = Person(name: "Ann")
-        let errand: Errand = Errand(title: "Post office")
-        let snapshots: [Database.Snapshot] = try [
-            Database.Snapshot(type: "Person", id: person.id.uuidString, json: String(decoding: JSONEncoder().encode(person), as: UTF8.self), tag: Data()),
-            Database.Snapshot(type: "Errand", id: errand.id.uuidString, json: String(decoding: JSONEncoder().encode(errand), as: UTF8.self), tag: Data())
-        ]
-        let ends: [Database.Relationship.End] = snapshots.map { Database.Relationship.End(type: $0.type, id: $0.id) }
-        let snapshot: Database.Snapshot = try Database.Snapshot(Database.Relationship(source: ends[1], property: "assignee", target: ends[0]), tag: Data())
-        #expect(snapshots[0].relationship == nil && !snapshot.isDeleted)
-        #expect(snapshot.relationship?.target.id == person.id.uuidString)
-        #expect(try JSONDecoder().decode(Person.self, from: Data(#require(snapshots[0].json).utf8)) == person)
+    /// What a server's own package does with an upload and a relationship, with no more than an app sees.
+    @Test func aServerReadsUploads() {
+        func request(for upload: Database.Upload) -> String {
+            switch upload.change {
+            case .insert(let json): "POST \(upload.type) \(json) \(upload.key)"
+            case .update(let json, let tag): "PUT \(upload.type)/\(upload.id) \(json) \(tag)"
+            case .delete(let tag): "DELETE \(upload.type)/\(upload.id) \(tag) \(upload.relationship?.property ?? "")"
+            }
+        }
+        // Only the database makes an upload, so that this compiles is the test.
+        _ = request(for:)
+        let relationship: Database.Relationship = Database.Relationship(source: .init(type: "Errand", id: "E1"), property: "assignee", target: .init(type: "Person", id: "P1"))
+        #expect(relationship.target.id == "P1")
     }
 }

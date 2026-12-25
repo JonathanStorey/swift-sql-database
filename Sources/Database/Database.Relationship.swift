@@ -97,16 +97,16 @@ extension Database {
     /// every device keeps the one added last.
     ///
     /// An app never uses one: `context.fetch(book.author)` reads what it refers to. It is public for a server, which reads it
-    /// from a ``Snapshot/relationship`` and makes it again for one it downloads.
+    /// from an ``Upload/relationship`` and makes it again for one it downloads.
     public struct Relationship: Codable, Identifiable, Sendable {
         /// A value at one end.
         public struct End: Codable, Hashable, Sendable {
-            /// The name of the value's type: see ``Snapshot/type``.
+            /// The name of the value's type: see ``Upload/type``.
             public let type: String
-            /// The value's id as text: see ``Snapshot/id``.
+            /// The value's id as text: see ``Upload/id``.
             public let id: String
 
-            /// The value of `type` with `id`, both as its ``Snapshot`` has them.
+            /// The value of `type` with `id`, both as its ``Upload`` has them.
             public init(type: String, id: String) {
                 self.type = type
                 self.id = id
