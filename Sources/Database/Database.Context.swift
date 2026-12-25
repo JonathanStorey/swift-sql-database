@@ -102,6 +102,7 @@ extension Database {
                 try drafts.connection.withLock { (drafts: inout Connection) throws -> Void in
                     guard let handle: OpaquePointer = drafts.handle else { throw DatabaseError.closed }
                     drafts.isDrafts = true
+                    drafts.assetsDirectory = container.assetsDirectory
                     // Drafts live only as long as the context, so they need no journal to roll back to: each write is
                     // one statement, and a save or rollback clears them whole. Only `main`: the container keeps its
                     // own. The rows a list fetch settles live in `temp`, kept in memory too.
@@ -320,10 +321,10 @@ extension Database.Context {
     private func encode<T: Codable & Identifiable & SendableMetatype>(_ value: T, using schema: Database.Schema) -> Encoded where T.ID: Encodable {
         let id: Database.Row.ID = Database.Row.ID(key: value.id, of: T.self)
         do {
-            guard !schema.relationships.isEmpty else { return (id: id, ours: try JSONBEncoder().encode(value), pending: []) }
+            guard !schema.relationships.isEmpty else { return (id: id, ours: try JSONBEncoder(assetsDirectory: schema.assets?.directory).encode(value), pending: []) }
             // Encoding tells each relationship which value it belongs to.
             let linking: Linking = Linking(value: (type: schema.table, id: id.text, relationships: schema.relationships))
-            let ours: Data = try Linking.$current.withValue(linking) { () throws -> Data in try JSONBEncoder().encode(value) }
+            let ours: Data = try Linking.$current.withValue(linking) { () throws -> Data in try JSONBEncoder(assetsDirectory: schema.assets?.directory).encode(value) }
             return (id: id, ours: ours, pending: linking.pending)
         } catch {
             preconditionFailure("A \(T.self) cannot be stored: \(error)")
@@ -384,10 +385,10 @@ extension Database.Context {
         // the writer lock or checking the result out as an edit.
         let draft: Database.Row? = drafts.changed.contains(schema.table) ? try drafts.fetch(id: key, in: schema.table) : nil
         guard let row: Database.Row = try draft ?? drafts.fetch(id: key, in: schema.table, of: "container") else { return nil }
-        guard !schema.relationships.isEmpty else { return draft == nil ? row.read(type, using: schema) : try? row.decode(type) }
+        guard !schema.relationships.isEmpty else { return draft == nil ? row.read(type, using: schema) : try? row.decode(type, assetsDirectory: schema.assets?.directory) }
         // Decoded here from the row's bytes alone, so nothing else holds it, which the compiler cannot see through a closure.
         nonisolated(unsafe) let value: T? = Linking.$current.withValue(Linking(value: (type: schema.table, id: key.text, relationships: schema.relationships), isDecoding: true)) { () -> T? in
-            draft == nil ? row.read(type, using: schema) : try? row.decode(type)
+            draft == nil ? row.read(type, using: schema) : try? row.decode(type, assetsDirectory: schema.assets?.directory)
         }
         return value
     }

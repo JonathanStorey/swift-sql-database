@@ -313,16 +313,20 @@ extension Database.Connection {
         _ candidate: Database.Row, over stored: Database.Row?, using schema: Database.Schema,
         refusal: Database.Failure? = nil
     ) throws(DatabaseError) {
+        if schema.assets != nil, candidate.needsMerge {
+            do { try lockForWriting() } catch let error as DatabaseError { throw error } catch { preconditionFailure("Only the database fails to lock: \(error)") }
+        }
         var row: Database.Row = candidate.resolved(using: schema)
         assert(row.stampHolds(using: schema), "A schema was stamped on \(row.id) without validating it.")
         if let refusal { row.failure = refusal }
-        try persist(row, over: stored, in: schema.table)
+        try persist(row, over: stored, in: schema.table, using: schema)
     }
 
     /// Writes `row` over `stored` when it differs: a row with neither `ours` nor `theirs`, deleted on both sides, is
-    /// removed instead, as nothing is left to sync.
-    mutating func persist(_ row: Database.Row, over stored: Database.Row?, in table: String) throws(DatabaseError) {
+    /// removed instead, as nothing is left to sync. `schema` is that of the table's type, nil when it is not known.
+    mutating func persist(_ row: Database.Row, over stored: Database.Row?, in table: String, using schema: Database.Schema?) throws(DatabaseError) {
         guard row != stored else { return }
+        try noteAssets(of: stored, replacedBy: row, in: table, using: schema)
         do {
             if row.ours == nil && row.theirs == nil {
                 if stored != nil { try remove(id: row.id, from: table) }
@@ -346,12 +350,36 @@ extension Database.Connection {
     /// version it checked out. A missing row has the same value as a deletion.
     /// A tombstone the server never saw, or one it already has, removes the row instead, as there is nothing to tell
     /// it.
+    ///
+    /// The files of its `@Asset` properties are copied first. One that is missing leaves the property as it was, stamped with
+    /// ``Database/Failure/missingFile`` until the value is saved again.
     /// - Throws: A ``Database/Failure`` before anything is written, such as a delete of a row edited since, or a
-    ///   database error.
+    ///   database error, or an error copying a file.
     mutating func merge(_ draft: Database.Row, over stored: Database.Row?, into table: String, using schema: Database.Schema) throws {
         // A missing row merges as a deletion: a draft that changed nothing follows it, and an edit restores the value.
-        let current: Database.Row = stored ?? Database.Row(id: draft.id, schema: nil, modified: draft.modified)
-        guard let written: Database.Row = try current.merging(draft, using: schema) else { return }
+        var current: Database.Row = stored ?? Database.Row(id: draft.id, schema: nil, modified: draft.modified)
+        var draft: Database.Row = draft
+        var isMissing: Bool = false
+        if let assets: Database.Assets = schema.assets {
+            try lockForWriting()
+            if let value: Data = draft.value {
+                /// Each of `versions` that there is, but for a deletion.
+                func documents(_ versions: Data?...) throws -> [JSONRepresentation] {
+                    try versions.compactMap { $0 }.filter { $0 != Database.Row.tombstone }.map { (version: Data) throws -> JSONRepresentation in try JSONBDecoder().decode(JSONRepresentation.self, from: version) }
+                }
+                let document: JSONRepresentation = try documents(value)[0]
+                let kept: [JSONRepresentation] = current.isDeleted ? [] : try documents(current.base, current.theirs, current.value)
+                let adopted: (document: JSONRepresentation, isMissing: Bool) = try assets.adopting(document, of: draft.id, in: schema.table, keeping: kept, from: try documents(draft.base).first)
+                if adopted.document != document { draft.ours = try JSONBEncoder().encode(adopted.document) }
+                isMissing = adopted.isMissing
+            }
+        }
+        // Any save of the value is the app's answer to a file that was missing.
+        if current.failure == .missingFile { current.failure = nil }
+        let merged: Database.Row? = try current.merging(draft, using: schema)
+        guard var written: Database.Row = merged ?? (stored != nil && (isMissing || current != stored) ? current : nil) else { return }
+        if isMissing, !written.isDeleted { written.failure = .missingFile }
+        try noteAssets(of: stored, replacedBy: written, in: schema.table, using: schema)
         assert(written.stampHolds(using: schema), "A schema was stamped on \(written.id) without validating it.")
         // Kept while an upload is in flight, so its answer finds the row and the deletion uploads after it.
         if written.isDeleted && (written.tag == nil || written.ours == nil) && written.upload == nil {

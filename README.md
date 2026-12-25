@@ -239,6 +239,60 @@ id, insert the copy and fetch it again before using its relationships. Both wrap
 on a type nested in it. A predicate cannot unwrap one with `!`, compare two relationships, or read an element of a
 `@References` by its place.
 
+## Files
+
+`@Asset` keeps a file beside a value, such as a photo, instead of in its JSON:
+
+```swift
+struct Page: Codable, Identifiable {
+    var id: UUID = UUID()
+    var title: String = ""
+    @Asset var scan: Data? = nil
+    @Asset var drawing: Drawing? = nil
+}
+
+page.scan = data                                              // The bytes,
+page.$scan = photoURL                                         // or a file you already have.
+context.insert(page)
+try context.save()
+
+let data: Data? = page.scan                                   // Read from the file when it is used.
+let url: URL? = page.$scan                                    // The file, as Image and AVPlayer take it.
+let empty: [Page] = try context.fetch(Page.self, where: #Predicate { $0.$scan == nil })
+```
+
+Saving copies the file into `Notes.db.assets`, a folder beside `Notes.db`, and names it for the checksum of its bytes. Your own file is left
+alone, and must stay where it is until the save. Move or back up the folder with the database. A file you read from a
+saved value belongs to the database, so set the property to change it.
+
+Two devices that change the file merge as with any property. When only one changed it, that file wins, and when both did, this
+device's does. A type that conforms to `Mergeable`, from swift-versioning, merges its content instead, from the files of all three versions:
+
+```swift
+import Versioning
+
+struct Drawing: RawRepresentable, Mergeable {
+    var rawValue: Data
+
+    func merging(with theirs: Drawing, from base: Drawing) throws(MergeConflict) -> Drawing {
+        Drawing(rawValue: rawValue + theirs.rawValue.dropFirst(base.rawValue.count))
+    }
+}
+```
+
+A file that is gone by the time of the save does not stop it. The property keeps the file it had, everything else is saved,
+and the value has a `Database.Failure.missingFile`. It uploads once the app saves it again, with another file or as it is:
+
+```swift
+for (id, failure): (Page.ID, Database.Failure) in try context.failures(of: Page.self) where failure == .missingFile {
+    // Ask for the photo again.
+}
+```
+
+An `@Asset` belongs on the stored type itself, not on a type nested in it. For many files, make a type of one and hold them with
+`@References`. Each value has its own copy of a file. One that no version of its value needs anymore is removed by the first
+launch a day later. A server receives the names of the files, but not the files yet.
+
 ## Contexts
 
 `database.mainContext` is the context an app uses on its main thread, as `ModelContainer.mainContext` is. It does not

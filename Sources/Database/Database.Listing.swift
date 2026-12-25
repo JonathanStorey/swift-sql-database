@@ -430,7 +430,7 @@ extension Database.Connection {
         var bound: Int? = order.isEmpty ? nil : limit
         var skipped: Int = 0
         var count: Int = 0
-        let decoder: JSONBDecoder = JSONBDecoder()
+        let decoder: JSONBDecoder = JSONBDecoder(assetsDirectory: assetsDirectory)
         // Told each row it reads, when the type has relationships.
         let linking: Linking? = Linking.current
         var way: Way = try self.way(through: table, where: predicate, orderedBy: order, limit: limit)
@@ -485,7 +485,7 @@ extension Database.Connection {
     /// One statement, bound and stepped once for each: faster than one query for all of them, which would keep their order and
     /// find each again by its id.
     mutating func forEachValue<T: Decodable & Identifiable & SendableMetatype>(of type: T.Type, ids: [String], in table: String, _ body: (Int, T?) -> Void) throws where T.ID: Encodable {
-        let decoder: JSONBDecoder = JSONBDecoder()
+        let decoder: JSONBDecoder = JSONBDecoder(assetsDirectory: assetsDirectory)
         let linking: Linking? = Linking.current
         try forEachRow(ids: ids, in: table, selecting: Database.Connection.document) { (index: Int, row: (key: Database.Row.ID, statement: OpaquePointer)?) -> Void in
             linking?.value?.id = ids[index]

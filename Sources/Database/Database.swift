@@ -31,6 +31,8 @@ public final class Database: Sendable {
     /// methods compile and keep statements, so they are `mutating`.
     struct Connection {
         var handle: OpaquePointer?
+        /// Where the files of `@Asset` properties are kept: see ``Database/Assets``.
+        var assetsDirectory: URL?
         var isDrafts: Bool = false
         var statements: [String: OpaquePointer] = [:]
         /// The schema of each type registered on this connection, keyed by the type: see ``register(_:)``.
@@ -84,6 +86,8 @@ public final class Database: Sendable {
     let remote: Mutex<(server: any SyncableServer, session: Session)?> = Mutex(nil)
     /// The URI a context attaches this database by, read-only: its file's, or its shared database in memory's.
     let readOnlyURI: String
+    /// Where the files of `@Asset` properties are kept, or nil for a context's drafts: see ``Assets``.
+    let assetsDirectory: URL?
 
     /// Opens the database file at `url`, creating it if it does not exist, to sync with `server`, if any, by ``sync()``.
     ///
@@ -93,7 +97,8 @@ public final class Database: Sendable {
         let path: String = url.path(percentEncoded: false)
         // A URI's path is percent-encoded, so a `?` or `#` in a file's name stays part of it.
         let encoded: String = path.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? path
-        try self.init(path: path, readOnlyURI: "file:\(encoded)?mode=ro")
+        try self.init(path: path, readOnlyURI: "file:\(encoded)?mode=ro", assetsDirectory: URL(filePath: path + ".assets", directoryHint: .isDirectory))
+        connection.withLock { (connection: inout Connection) -> Void in connection.removeUnusedAssets(notedBefore: Date(timeIntervalSinceNow: -Assets.age)) }
         if let server { open(server) }
     }
 
@@ -104,8 +109,10 @@ public final class Database: Sendable {
         // Shared under a name no other database has, through SQLite's `memdb`, which shares a database in memory
         // among the process's connections when its name begins with `/`: so a context attaches it as it attaches a
         // file, and reads it in the same queries as its drafts. It has no write-ahead log, so a read waits on a write.
-        let name: String = "/\(UUID().uuidString)"
-        try self.init(path: "file:\(name)?vfs=memdb", readOnlyURI: "file:\(name)?vfs=memdb&mode=ro")
+        let id: String = UUID().uuidString
+        let name: String = "/\(id)"
+        // Its files are temporary, and go with it.
+        try self.init(path: "file:\(name)?vfs=memdb", readOnlyURI: "file:\(name)?vfs=memdb&mode=ro", assetsDirectory: URL.temporaryDirectory.appending(path: id + ".assets", directoryHint: .isDirectory))
         if let server { open(server) }
     }
 
@@ -119,8 +126,9 @@ public final class Database: Sendable {
 
     /// Opens the database at `path`, a file's path or a `file:` URI, which a context attaches by `readOnlyURI`; a
     /// context's own drafts open at `":memory:"`, private to their connection, with no URI to attach them by.
-    init(path: String, readOnlyURI: String) throws {
+    init(path: String, readOnlyURI: String, assetsDirectory: URL? = nil) throws {
         self.readOnlyURI = readOnlyURI
+        self.assetsDirectory = assetsDirectory
         var handle: OpaquePointer? = nil
         // URIs so a database in memory can be shared and a context can attach its container read-only; a plain path,
         // as every `init(at:)` passes, never begins with `file:`, so it opens as a path.
@@ -175,7 +183,7 @@ public final class Database: Sendable {
             sqlite3_close(handle)
             throw DatabaseError(code: tuned, message: "\(message) (\(path))")
         }
-        connection = Mutex(Connection(handle: handle))
+        connection = Mutex(Connection(handle: handle, assetsDirectory: assetsDirectory))
     }
 
     /// The version of the order the text collations give, which ``init(path:readOnlyURI:)`` keeps in a file's
@@ -201,6 +209,7 @@ public final class Database: Sendable {
 
     deinit {
         connection.withLock { (connection: inout Connection) -> Void in connection.close() }
+        if let assetsDirectory, readOnlyURI.contains("?vfs=memdb") { try? FileManager.default.removeItem(at: assetsDirectory) }
     }
 
     /// Whether ``close()`` closed the connection, read without its lock, as a context checks it before every read

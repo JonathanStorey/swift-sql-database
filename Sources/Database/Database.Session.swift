@@ -331,6 +331,12 @@ extension Database.Connection {
         guard let handle: OpaquePointer = handle else { throw DatabaseError.closed }
         let condition: String = row == nil ? "" : " AND id = ?1"
         for table: String in try row.map({ (row: (type: String, id: Database.Row.ID)) -> [String] in [row.type] }) ?? tables() {
+            // The server's versions go, and with them what only they named. A file still named is kept, whatever is noted.
+            var forgotten: [Database.Row] = []
+            try forEachRow(in: table, where: "(instr(theirs, x'2E6173736574') OR instr(base, x'2E6173736574') OR instr(upload, x'2E6173736574'))") { (stored: Database.Row) -> Void in
+                if row == nil || row?.id == stored.id { forgotten.append(stored) }
+            }
+            for stored: Database.Row in forgotten { try noteAssets(of: stored, replacedBy: nil, in: table, using: nil) }
             for sql: String in [
                 #"DELETE FROM main."\#(table)" WHERE coalesce(ours, theirs, x'00') IN (x'00', x'\#(Database.Row.unreadable.map { String(format: "%02x", $0) }.joined())')"#,
                 // A value that its type cannot read stays so, whatever the server.
