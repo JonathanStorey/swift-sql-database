@@ -614,8 +614,11 @@ extension Database.Context {
 
             // Unanswered uploads, then rows with a change and none in flight, those made or edited apart from those deleted, so
             // a limit never leaves out one that goes before another: each through its partial index on `modified`.
-            var found: [(type: String, row: Database.Row)] = []
+            // Each group is filled in the order the server needs it: unanswered uploads, then new ones, each as values made or
+            // edited, relationships, deleted relationships and deleted values. So only the dates within a group are compared.
+            var groups: [[(type: String, row: Database.Row)]] = Array(repeating: [], count: 8)
             for table: String in tables {
+                let isRelationship: Bool = table == Database.Relationship.table
                 let excluded: [Database.Row.ID: Data?] = excluded[table] ?? [:]
                 for condition: String in ["upload IS NOT NULL", "\(Database.Connection.isReady) AND ours <> x'00'", "\(Database.Connection.isReady) AND ours = x'00'"] {
                     guard let statement: OpaquePointer = try connection.statement(ifTablesExist: #"SELECT schema, modified, failure, ours, theirs, base, tag, upload, id FROM main."\#(table)" WHERE \#(condition) ORDER BY modified LIMIT ?1"#) else { break }
@@ -626,19 +629,19 @@ extension Database.Context {
                     var stepped: Int32 = sqlite3_step(statement)
                     while stepped == SQLITE_ROW {
                         let row: Database.Row = Database.Connection.row(try Database.Connection.rowID(statement, 8), from: statement)
-                        if excluded[row.id] != .some(row.tag) { found.append((type: table, row: row)) }
+                        if excluded.isEmpty || excluded[row.id] != .some(row.tag) {
+                            let isDeletion: Bool = (row.upload?.sent ?? row.ours) == Database.Row.tombstone
+                            let group: Int = isDeletion ? (isRelationship ? 2 : 3) : (isRelationship ? 1 : 0)
+                            groups[row.upload == nil ? group + 4 : group].append((type: table, row: row))
+                        }
                         stepped = sqlite3_step(statement)
                     }
                     guard stepped == SQLITE_DONE else { throw DatabaseError(code: stepped, handle: handle) }
                 }
             }
-            /// Where a row goes: unanswered uploads first, then by what it does, then by when it changed.
-            func place(_ pending: (type: String, row: Database.Row)) -> (Int, Int, Date) {
-                let isDeletion: Bool = (pending.row.upload?.sent ?? pending.row.ours) == Database.Row.tombstone
-                let isRelationship: Bool = pending.type == Database.Relationship.table
-                return (pending.row.upload == nil ? 1 : 0, isDeletion ? (isRelationship ? 2 : 3) : (isRelationship ? 1 : 0), pending.row.modified)
-            }
-            found.sort { place($0) < place($1) }
+            // SQLite lists each table by date already, so only a group with rows from several tables has any sorting to do.
+            for index: Int in groups.indices { groups[index].sort { $0.row.modified < $1.row.modified } }
+            var found: [(type: String, row: Database.Row)] = groups.flatMap(\.self)
             // Only those handed out get a new upload.
             if let limit, limit >= 0, found.count > limit { found.removeLast(found.count - limit) }
             for index: Int in found.indices where found[index].row.upload == nil {

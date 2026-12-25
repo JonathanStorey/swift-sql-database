@@ -4,147 +4,99 @@ import Synchronization
 import Testing
 import Versioning
 
-/// A device in a scenario: an app's database, the app's own reads and writes of notes, and the sync loop a real
-/// adapter runs against a ``TestServer``.
+/// A device in a scenario: an app's database, synced with a ``TestServer`` through ``Database/sync()``, and the app's own reads
+/// and writes of notes.
 ///
 ///     try phone.edit(note: "n1") { $0.title = "Shopping" }
-///     try phone.sync()   // pull, then push
+///     try await phone.sync()
 ///
-/// ``sync()`` is ``pull()`` then ``push()``, and a push is ``upload()`` then ``confirm(_:)``, so a scenario can step
-/// between them: edit while an upload is in flight, or upload without pulling to meet a conflict.
+/// A scenario can also take one step of a sync at a time, by the device's session: ``pull()``, ``push()``, and the halves of a
+/// push, ``upload()`` and ``confirm(_:)``. So it can edit while an upload is in flight, lose an answer, or upload without a pull to
+/// meet a conflict.
 final class TestDevice: Sendable {
-    /// One row sent to the server, and the server's answer.
-    typealias Upload = (type: String, row: Database.Row, response: TestServer.Response)
+    /// One upload the server took, and its answer.
+    typealias Upload = (upload: Database.Upload, answer: Database.Upload.Answer)
 
     let server: TestServer
     /// The database's file, or nil for a database in memory.
     let url: URL?
-    /// The app's database, the context the app edits in, and the sync adapter's own, kept for the device's life and saved
-    /// once per page, as an adapter keeps one. All are replaced by ``relaunch()``.
+    /// The app's database, and the context the app edits in. Both are replaced by ``relaunch()``.
     ///
     /// An app edits in the main context, which merges every save whenever the main thread is free. So that a scenario
     /// plays the same each time, this one is not the main one, and a scenario says when it does so with `app.refresh()`.
-    private let launch: Mutex<(database: Database, app: Database.Context, inbox: Database.Context)>
+    private let launch: Mutex<(database: Database, app: Database.Context)>
 
     /// The app's database, as of the current launch.
-    var database: Database { launch.withLock { (launch: inout (database: Database, app: Database.Context, inbox: Database.Context)) -> Database in launch.database } }
+    var database: Database { launch.withLock { (launch: inout (database: Database, app: Database.Context)) -> Database in launch.database } }
     /// The context the app edits in, as of the current launch.
-    var app: Database.Context { launch.withLock { (launch: inout (database: Database, app: Database.Context, inbox: Database.Context)) -> Database.Context in launch.app } }
-    /// The sync adapter's context, as of the current launch.
-    var inbox: Database.Context { launch.withLock { (launch: inout (database: Database, app: Database.Context, inbox: Database.Context)) -> Database.Context in launch.inbox } }
+    var app: Database.Context { launch.withLock { (launch: inout (database: Database, app: Database.Context)) -> Database.Context in launch.app } }
+    /// What the server works with, as of the current launch.
+    var session: Database.Session { database.remote.withLock { (remote: inout (server: any SyncableServer, session: Database.Session)?) -> Database.Session in remote!.session } }
 
-    /// A new device, with an empty database in memory, that syncs with `server`.
-    init(_ server: TestServer) throws {
-        self.server = server
-        url = nil
-        let database: Database = try Database()
-        launch = Mutex((database: database, app: Database.Context(database), inbox: Database.Context(database)))
-    }
-
-    /// A new device whose database is the file at `url`, as an app's is, that syncs with `server`: only a file has a
-    /// write-ahead log, so only here do a context's reads not wait on a transaction.
-    init(_ server: TestServer, at url: URL) throws {
+    /// A new device that syncs with `server`, its database the file at `url`, as an app's is, or an empty one in memory. Only a
+    /// file has a write-ahead log, so only there do a context's reads not wait on a transaction.
+    init(_ server: TestServer, at url: URL? = nil) throws {
         self.server = server
         self.url = url
-        let database: Database = try Database(at: url)
-        launch = Mutex((database: database, app: Database.Context(database), inbox: Database.Context(database)))
+        let database: Database = try url.map { (url: URL) throws -> Database in try Database(at: url, server: server) } ?? Database(server: server)
+        launch = Mutex((database: database, app: Database.Context(database)))
     }
 
-    /// A new launch of the app, as after the process ends: unsaved drafts in the app's context are lost, the adapter's
-    /// context starts empty, and no type is registered.
+    /// A new launch of the app, as after the process ends: unsaved drafts in the app's context are lost, the session starts anew,
+    /// and no type is registered.
     ///
     /// A file is closed and opened again, so every connection, statement and cache starts fresh. A database in memory
-    /// cannot outlive its connection, so it stays open: its registrations are forgotten, and the app and the
-    /// adapter get new contexts.
+    /// cannot outlive its connection, so it stays open: its registrations are forgotten, and the app gets a new context.
     func relaunch() throws {
-        try launch.withLock { (launch: inout (database: Database, app: Database.Context, inbox: Database.Context)) throws -> Void in
+        try launch.withLock { (launch: inout (database: Database, app: Database.Context)) throws -> Void in
             if let url {
                 try launch.database.close()
-                let database: Database = try Database(at: url)
-                launch = (database: database, app: Database.Context(database), inbox: Database.Context(database))
+                launch.database = try Database(at: url, server: server)
             } else {
-                launch.app = Database.Context(launch.database)
+                let session: Database.Session = Database.Session(launch.database)
+                launch.database.remote.withLock { (remote: inout (server: any SyncableServer, session: Database.Session)?) -> Void in remote = (server: server, session: session) }
                 launch.database.connection.withLock { (connection: inout Database.Connection) -> Void in
                     connection.schemas = [:]
                     connection.reconciledVersions = [:]
                 }
-                launch.inbox = Database.Context(launch.database)
             }
+            launch.app = Database.Context(launch.database)
         }
     }
 
     // MARK: Syncing
 
-    /// Pulls, then pushes, as a sync adapter does.
-    func sync() throws {
-        try pull()
-        try push()
+    /// Syncs as an app does: fetches, sends while anything waits, and merges any conflict.
+    func sync() async throws {
+        try await database.sync()
     }
 
-    /// Downloads every change since this device's token, and the new token, into the device's server context, saved
-    /// as one page. A record that is not JSON throws as it arrives, and the page is rolled back whole.
-    func pull() throws {
-        let token: Int = try inbox.fetchToken().map { (token: Data) -> Int in TestServer.version(token) } ?? 0
-        let page: (changes: [(key: TestServer.Key, record: TestServer.Record)], token: Int) = server.changes(since: token)
-        do {
-            for change: (key: TestServer.Key, record: TestServer.Record) in page.changes {
-                let tag: Data = TestServer.tag(change.record.version)
-                if let json: String = change.record.json {
-                    try inbox.insert(json: json, id: change.key.id, tag: tag, type: change.key.type)
-                } else {
-                    try inbox.delete(id: change.key.id, tag: tag, type: change.key.type)
-                }
-            }
-            inbox.insert(token: TestServer.tag(page.token))
-            try inbox.save()
-        } catch {
-            inbox.rollback()
-            throw error
+    /// Downloads every change since this device's token.
+    func pull() async throws {
+        try await server.fetchChanges(session)
+    }
+
+    /// Sends every change and saves the answers, without a pull before or after. A change made while an upload whose answer was
+    /// lost was in flight goes once that one is sent again and answered.
+    func push() async throws {
+        var saves: Int = -1
+        while saves < server.saves, try !waiting().isEmpty {
+            saves = server.saves
+            try await server.sendChanges(session)
         }
     }
 
-    /// Sends every upload, then records the server's answers, and sends again while an answer saved something and
-    /// a change still waits: a change made while an upload whose answer was lost was in flight uploads only once
-    /// that upload is sent again and answered, as an adapter's loop over its pending uploads sends it.
-    func push() throws {
-        for _ in 0..<4 {
-            let uploads: [Upload] = try upload()
-            try confirm(uploads)
-            let saved: Bool = uploads.contains { (upload: Upload) -> Bool in
-                if case .saved = upload.response { return true } else { return false }
-            }
-            guard saved, try !waiting().isEmpty else { return }
-        }
+    /// Sends every change to the server, and returns the answers without saving them: the uploads in flight.
+    func upload() async throws -> [Upload] {
+        try await session.uploads().map { (upload: Database.Upload) throws -> Upload in (upload: upload, answer: try server.save(upload)) }
     }
 
-    /// Sends every pending row to the server, and returns the answers without recording them: the upload in flight.
-    func upload() throws -> [Upload] {
-        var uploads: [Upload] = []
-        for (type, row) in try pending() {
-            guard let upload: Database.Row.Upload = row.upload else { continue }
-            let response: TestServer.Response = server.save(type: type, id: row.id, json: try upload.json, expecting: upload.expected, key: upload.key)
-            uploads.append((type: type, row: row, response: response))
+    /// Saves the server's answers to `uploads`: a value it took is in sync, one it refused says why, and one that met a conflict
+    /// waits for the next pull to bring the version to merge with.
+    func confirm(_ uploads: [Upload]) async throws {
+        try await session.transaction { (batch: inout Database.Batch) throws -> Void in
+            for (upload, answer): (Database.Upload, Database.Upload.Answer) in uploads { batch.insert(answer, for: upload) }
         }
-        return uploads
-    }
-
-    /// Records the server's answers to `uploads`: a saved row is in sync, a refused one is stamped, and one that met
-    /// a conflict waits for the next pull to bring the server's version to merge with. Answering an upload makes it
-    /// no longer in flight, so its next send is a new upload.
-    func confirm(_ uploads: [Upload]) throws {
-        for upload: Upload in uploads {
-            switch upload.response {
-            case .saved(let tag): try inbox.insert(uploaded: upload.row, tag: tag, type: upload.type)
-            case .refused(let failure): try inbox.insert(failure: failure, uploaded: upload.row, type: upload.type)
-            case .conflict: try inbox.insert(conflicted: upload.row, type: upload.type)
-            }
-        }
-        try inbox.save()
-    }
-
-    /// The uploads to send, unanswered ones first, then oldest change first.
-    func pending() throws -> [(type: String, row: Database.Row)] {
-        try inbox.fetchPending()
     }
 
     /// The rows the next push would send, read without handing out an upload: every unanswered upload, and every
@@ -163,9 +115,8 @@ final class TestDevice: Sendable {
     }
 
     /// Forgets the change token, so the next pull receives every change again, as after a token the server expired.
-    func forgetToken() throws {
-        inbox.insert(token: nil)
-        try inbox.save()
+    func forgetToken() async throws {
+        try await session.transaction { (batch: inout Database.Batch) throws -> Void in batch.removeToken() }
     }
 
     /// Registers ``Note``, as an app does at launch.

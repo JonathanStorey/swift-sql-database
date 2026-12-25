@@ -65,7 +65,8 @@ extension Database {
         ///
         /// What the server no longer lists is removed here, but not what was made on this device and is still to upload.
         /// - Parameters:
-        ///   - targets: The values it refers to, in order: none, or one for a `@Reference`.
+        ///   - targets: The values it refers to, in order: none, or one for a `@Reference`. Give each property with each version of
+        ///     `source`, also one that refers to nothing, or what it referred to before stays here.
         ///   - property: The name of the property in the JSON of `source`, the side with no `from:`.
         ///   - added: When the server's list last changed. Where two devices gave one `@Reference` different values, the later wins.
         public mutating func insert(_ targets: [Relationship.End], replacing property: String, of source: Relationship.End, added: Date, tag: Data) {
