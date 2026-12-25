@@ -254,6 +254,29 @@ base branch as `Scenario <name>`. A test with arguments keeps one entry per argu
 - `anExtensionsSaveAndTheAppsSaveBothLand`
 - `aDownloadByTheExtensionCannotStrandTheAppsMerge`
 
+### Keeping files (`@Asset`, on one device)
+- `aFileIsCopiedWhenItsValueIsSaved`
+- `aDatabaseMovesWithItsFiles`
+- `eachValueHasItsOwnCopy`
+- `aFailedCopyLeavesTheDraftReadyToRetry`: a disk error throws, and nothing is saved.
+- `aMissingFileKeepsTheOneBeforeAndSavesTheRest`
+- `savingTheValueAgainAcceptsThatItsFileIsGone`: which clears the failure and lets it upload.
+- `aFolderOrALinkToNothingIsAMissingFile`
+- `twoContextsDrawingAtOnceKeepBoth`
+- `twoFilesThatDoNotMergeKeepTheLaterSave`
+- `aDrawingFromTheServerMergesWithOneMadeHere`
+- `aPageMadeOnTwoDevicesKeepsBothDrawings`
+- `anOldCopyDoesNotBringBackAFileThatIsGone`
+- `aPredicateFindsTheValuesWithAFile`
+- `aFileThatHasNotArrivedMergesByName`: files compare without being read.
+- `anUnsavedFileStaysThroughASaveFromElsewhere`
+- `aFileGoesOnceNoVersionNamesIt`
+- `whatAnUnfinishedSaveLeftGoesAndNothingElse`: an app that ends at each step of a save.
+- `aLaunchDuringAnotherProcesssSaveOpensWithoutWaiting`
+- `forgettingTheServerLetsGoOfItsFiles`
+- `aDatabaseInMemoryRemovesItsFiles`
+- `noFileIsLostOrLeftOver(seed:)`: two contexts, a server and launches at random, some files missing: every file a version names is there with the right bytes, and none is left over.
+
 ### At volume (1,000 values, on files)
 - `aThousandNotesReachASecondDeviceOnFiles`: one save, upload and download of 1,000 notes.
 - `aThousandLinkedFilmsReachASecondDeviceOnFiles`: 1,000 films with 3,000 relationships, inserted in one call.
@@ -274,6 +297,7 @@ later or in reverse, relaunch, a newer app saving a field this one lacks), then 
 
 ## Unit suites (`Units`)
 
+- `AssetTests`: `@Asset` alone: setting it by content and by URL, how it is encoded, its schema, and its merge.
 - `CachePressureTests`: Kept statements stay bounded when predicates spell their own values, such as a dictionary key, and results stay right.
 - `ContextTests`: Context insert, delete, fetch, rollback, `failure(of:id:)`, `failures(of:)` and `hasChanges`.
 - `ConnectionTests`: Opening, closing, keys and ids, typed fetch, insert and delete on a connection.

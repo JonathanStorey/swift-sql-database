@@ -131,6 +131,35 @@ import Testing
         }
     }
 
+    struct Page: Codable, Identifiable {
+        struct Drawing: Hashable, RawRepresentable {
+            var rawValue: Data
+        }
+        var id: UUID = UUID()
+        @Asset var scan: Data? = nil
+        @Asset var drawing: Drawing? = nil
+    }
+
+    @Test func anAppKeepsFiles() throws {
+        let database: Database = try Database()
+        let context: Database.Context = database.mainContext
+        let photo: URL = URL.temporaryDirectory.appending(path: "\(UUID()).jpg")
+        try Data([1, 2]).write(to: photo)
+        var page: Page = Page(drawing: Page.Drawing(rawValue: Data([3])))
+        page.$scan = photo
+        context.insert(page)
+        try context.save()
+        try FileManager.default.removeItem(at: photo)
+        #expect(try context.fetch(Page.self, id: page.id)?.scan == Data([1, 2]))
+        #expect(try context.fetch(Page.self, id: page.id)?.drawing == page.drawing)
+
+        // The app's file is gone, so the page keeps the one it has.
+        context.insert(page)
+        try context.save()
+        #expect(try context.failures(of: Page.self) == [page.id: .missingFile])
+        #expect(try context.fetch(Page.self, id: page.id)?.scan == Data([1, 2]))
+    }
+
     /// What a server's own package does with an upload and a relationship, with no more than an app sees.
     @Test func aServerReadsUploads() {
         func request(for upload: Database.Upload) -> String {

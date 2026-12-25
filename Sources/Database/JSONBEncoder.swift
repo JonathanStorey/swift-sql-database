@@ -23,8 +23,12 @@ import Versioning
 /// container is complete. SQLite permits headers larger than necessary, and does the same itself, so nothing
 /// is ever moved; the cost is up to 4 extra bytes per array or object.
 struct JSONBEncoder {
+    /// Where a database keeps the files of `@Asset` properties, which an ``Asset`` writes the path of its own in.
+    var assetsDirectory: URL? = nil
+
     func encode<T: Encodable>(_ value: T) throws -> Data {
         let encoding: JSONBEncoding = JSONBEncoding()
+        encoding.assetsDirectory = assetsDirectory
         // Closes every container the value opened; a value that writes nothing becomes an empty object.
         try encoding.write(value, at: [])
         // A misordered write a nested container's factory could not throw, or a super encoder left with nothing.
@@ -58,6 +62,8 @@ final class JSONBEncoding: Encoder, SingleValueEncodingContainer {
 
     var codingPath: [any CodingKey] = []
     let userInfo: [CodingUserInfoKey: Any] = [:]
+    /// See ``JSONBEncoder/assetsDirectory``.
+    var assetsDirectory: URL? = nil
 
     init() {
         bytes.reserveCapacity(256)

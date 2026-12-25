@@ -8,20 +8,21 @@ extension Database {
     /// The id is kept beside the schema because `JSONSchema.id` writes and hashes the whole schema on every access.
     /// The merge records the type's `Mergeable` values and `Identifiable` elements once, so each merge of its rows
     /// follows them at no extra cost. `relationships` are the type's `@Reference` and `@References` properties, so that a type with none
-    /// reads and writes as if there were no such thing.
-    typealias Schema = (id: JSONSchema.ID, table: String, schema: JSONSchema, type: any (Codable & SendableMetatype).Type, merge: DefaultMerge<JSONRepresentation>, relationships: RelationshipProperties)
+    /// reads and writes as if there were no such thing, and `assets` its `@Asset` ones, nil for a type with none.
+    typealias Schema = (id: JSONSchema.ID, table: String, schema: JSONSchema, type: any (Codable & SendableMetatype).Type, merge: DefaultMerge<JSONRepresentation>, relationships: RelationshipProperties, assets: Assets?)
 
     /// The schema of `type`, inferred from the type alone: no database is involved, and nothing is kept.
     ///
     ///     let schema: Database.Schema = try Database.schema(for: Person.self)
     ///
+    /// `assetsDirectory` is where the files of its `@Asset` properties are kept, by a database that stores the type.
     /// - Throws: `DecodingError` when the type has no schema, such as an enum with associated values.
-    static func schema<T: Codable & SendableMetatype>(for type: T.Type) throws -> Schema {
+    static func schema<T: Codable & SendableMetatype>(for type: T.Type, assetsDirectory: URL? = nil) throws -> Schema {
         let table: String = tableName(for: type)
         // Inferring it decodes the type, so its relationships are heard as they are when it is read.
         let linking: Linking = Linking(isDecoding: true, isLearning: true)
         let schema: JSONSchema = try Linking.$current.withValue(linking) { () throws -> JSONSchema in try JSONSchema(for: type) }
-        return (id: schema.id, table: table, schema: schema, type: type, merge: DefaultMerge(favoring: .ours, for: type), relationships: linking.declared?.isEmpty ?? true ? [:] : try relationships(of: type))
+        return (id: schema.id, table: table, schema: schema, type: type, merge: DefaultMerge(favoring: .ours, for: type), relationships: linking.declared?.isEmpty ?? true ? [:] : try relationships(of: type), assets: try Assets(schema, directory: assetsDirectory))
     }
 
     /// Makes `types` known to the database ahead of their first use, as an app may at launch: optional, and
@@ -59,7 +60,7 @@ extension Database.Connection {
         let key: ObjectIdentifier = ObjectIdentifier(type)
         if let kept: Database.Schema = schemas[key] { return kept }
         do {
-            return try Database.schema(for: type)
+            return try Database.schema(for: type, assetsDirectory: assetsDirectory)
         } catch {
             preconditionFailure("""
                 \(type) cannot be stored: \(error)

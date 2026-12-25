@@ -142,7 +142,7 @@ extension Database {
                                 } else {
                                     if let refusal { row.failure = refusal }
                                     if let schema { assert(row.stampHolds(using: schema), "A schema was stamped on \(row.id) without validating it.") }
-                                    try connection.persist(row, over: stored, in: table)
+                                    try connection.persist(row, over: stored, in: table, using: schema)
                                 }
                                 return
                             }
@@ -155,7 +155,7 @@ extension Database {
                                 row.tag = tag
                                 row.upload = nil
                                 row.failure = failure
-                                return try connection.persist(row, over: stored, in: table)
+                                return try connection.persist(row, over: stored, in: table, using: schema)
                             }
                             // The server's version, or its deletion.
                             let theirs: Data? = draft.theirs
@@ -198,7 +198,7 @@ extension Database {
                                 try connection.reconcile(row, over: stored, using: schema)
                             } else {
                                 // A type not registered yet: stored as the server sent it, merged once it is.
-                                try connection.persist(row, over: stored, in: table)
+                                try connection.persist(row, over: stored, in: table, using: schema)
                             }
                         }
                     }
