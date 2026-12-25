@@ -253,8 +253,8 @@ import Versioning
     @Test func aWholeTableIsReadInItsOwnOrder() throws {
         let database: Database = try PredicateTests.database()
         let context: Database.Context = Database.Context(database)
-        /// The indexes on the items' columns that `read` goes through, as SQLite plans each statement it leaves.
-        func indexes(_ read: () throws -> Void) throws -> Set<String> {
+        /// The indexes on the items' `columns`, by how each begins, that `read` goes through, as SQLite plans each statement it leaves.
+        func indexes(on columns: [String] = ["rank", "title"], _ read: () throws -> Void) throws -> Set<String> {
             context.drafts.connection.withLock { (drafts: inout Database.Connection) -> Void in
                 for statement: OpaquePointer in drafts.statements.values { sqlite3_stmt_status(statement, SQLITE_STMTSTATUS_RUN, 1) }
             }
@@ -267,7 +267,7 @@ import Versioning
                     defer { sqlite3_finalize(statement) }
                     while sqlite3_step(statement) == SQLITE_ROW {
                         let step: String = String(cString: sqlite3_column_text(statement, 3))
-                        for column: String in ["rank", "title"] where step.contains("INDEX Item(") && step.contains("'$.\(column)'") { names.insert(column) }
+                        for column: String in columns where step.contains("INDEX Item(") && step.contains("'$.\(column)") { names.insert(column) }
                     }
                 }
                 return names
@@ -314,7 +314,8 @@ import Versioning
         for isDrafted: Bool in [false, true] {
             if isDrafted { context.insert(PredicateTests.items[1]) }
             try check()
-            #expect(try !indexes { _ = try context.fetchCount(Item.self) }.isEmpty)
+            // Any will do, and the shapes above may have others built.
+            #expect(try !indexes(on: [""]) { _ = try context.fetchCount(Item.self) }.isEmpty)
             #expect(try indexes { _ = try context.fetch(Item.self, where: #Predicate { $0.rank > 2 }) } == ["rank"])
             #expect(try indexes { _ = try context.fetch(Item.self, where: #Predicate { $0.title == title }) } == ["title"])
             #expect(try indexes { _ = try context.fetch(Item.self, where: #Predicate { $0.title == title || $0.rank > 2 }) } == ["rank", "title"])
