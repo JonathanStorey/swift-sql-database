@@ -22,6 +22,13 @@ extension Database {
             return last
         }
 
+        /// Counts the value at `end` as inserted now, as the app related it, unless it is deleted.
+        mutating func keep(_ end: Relationship.End) {
+            guard count > 0, !isDeleted(end) else { return }
+            count += 1
+            changes[end.type, default: [:]][end.id] = (order: count, isDeletion: false)
+        }
+
         /// Whether the last the app did to the value at `end` was to delete it.
         func isDeleted(_ end: Relationship.End) -> Bool {
             changes[end.type]?[end.id]?.isDeletion ?? false

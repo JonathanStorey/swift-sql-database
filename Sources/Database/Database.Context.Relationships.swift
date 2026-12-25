@@ -138,12 +138,14 @@ extension Database.Context {
                 let other: Database.Relationship.End = Database.Relationship.End(type: schema.table, id: key.text)
                 // Related first to one deleted here, whose insert below then ends only those made before.
                 guard isShown || drafts.history.isDeleted(other) else { return false }
+                // The app keeps both, so neither goes with a value deleted before.
+                for end: Database.Relationship.End in [holder, other] { drafts.history.keep(end) }
                 drafts.related[place.side.type] = relationships
                 let inverse: Database.Side? = Database.inverse(of: place.side, in: relationships, answeredBy: schema.relationships)
                 let found: (isRelated: Bool, ids: Set<UUID>) = try Self.relationships(of: place, to: key.text, inverse: inverse, drafts: &drafts)
                 if found.isRelated {
-                    // Kept as it is, but the app has asked for it again since any deletion.
-                    for id: UUID in found.ids { _ = drafts.history.record(isDeletion: false, of: .string(id.text), in: Database.Relationship.table) }
+                    // Asked for again, it stays as it is.
+                    for id: UUID in found.ids { drafts.history.keep(Database.Relationship.End(type: Database.Relationship.table, id: id.text)) }
                     return isShown
                 }
                 // The source is the side without `from:`.

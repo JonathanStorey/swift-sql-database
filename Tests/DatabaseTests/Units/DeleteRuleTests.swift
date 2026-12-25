@@ -609,6 +609,29 @@ import Versioning
         #expect(try relationships() == (isRelated ? 2 : 1))
     }
 
+    /// A book that is given something, or given to something, after its author's deletion stays too.
+    @Test(arguments: [true, false], 0..<3 as Range<Int>) func whatIsRelatedAfterADeletionStays(isBack: Bool, way: Int) throws {
+        let (book, chapter, tag): (Book, Chapter, Tag) = (Book(id: "a"), Chapter(), Tag(id: "t"))
+        let author: Author = Author(id: 1, books: [Book(id: "gone")])
+        context.insert(author)
+        context.insert(tag)
+        try context.insert(book, into: author.books)
+        try context.insert(chapter, into: book.chapters)
+        try context.save()
+        context.delete(Author.self, id: 1)
+        switch way {
+        case 0: try context.insert(Chapter(), into: book.chapters)
+        case 1: try context.insert(chapter, into: book.chapters)
+        default: try context.insert(book, into: tag.books)
+        }
+        if isBack { context.insert(Author(id: 1)) }
+        try context.save()
+        #expect(try ids(Book.self) == ["a"])
+        #expect(try context.fetch(book.author) == nil)
+        #expect(try context.fetchCount(book.chapters) == (way == 0 ? 2 : 1))
+        #expect(try context.fetchCount(book.tags) == (way == 2 ? 1 : 0))
+    }
+
     /// So does an orphan, let go of with the value or by the app, but not one inserted before that.
     @Test(arguments: [true, false], [true, false]) func anOrphanInsertedSinceStays(isRemoved: Bool, isBefore: Bool) throws {
         let book: Book = Book(id: "a", tags: [Tag(id: "t")], cover: Cover(id: 1))
