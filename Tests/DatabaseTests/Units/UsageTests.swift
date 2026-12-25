@@ -130,4 +130,16 @@ import Testing
             #expect(!description.localizedCaseInsensitiveContains("sql"), "\(description)")
         }
     }
+
+    /// What a server's own package does with a value and a relationship, with no more than an app sees.
+    @Test func aServerMakesAndReadsSnapshots() throws {
+        let person: Person = Person(name: "Ann")
+        let errand: Errand = Errand(title: "Post office")
+        let snapshots: [Database.Snapshot] = try [Database.Snapshot(person, tag: Data()), Database.Snapshot(errand, tag: Data())]
+        let ends: [Database.Relationship.End] = snapshots.map { Database.Relationship.End(type: $0.type, id: $0.id) }
+        let snapshot: Database.Snapshot = try Database.Snapshot(Database.Relationship(source: ends[1], property: "assignee", target: ends[0]), tag: Data())
+        #expect(snapshot.type == Database.Relationship.type)
+        #expect(try snapshot.decode(Database.Relationship.self).target.id == person.id.uuidString)
+        #expect(try snapshots[0].decode() == person)
+    }
 }

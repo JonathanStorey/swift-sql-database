@@ -3,9 +3,9 @@ import SQLite3
 #else
 import CSQLite
 #endif
-import Foundation
+public import Foundation
 import Synchronization
-import Versioning
+public import Versioning
 
 extension Database {
     /// What a type says of its relationships: by property, the type each refers to and its table, whether it refers to one
@@ -95,27 +95,42 @@ extension Database {
     ///
     /// When two devices point one `@Reference` at different values, those are two relationships. Both arrive everywhere, and
     /// every device keeps the one added last.
-    struct Relationship: Codable, Identifiable, Sendable {
+    ///
+    /// An app never uses one: `context.fetch(book.author)` reads what it refers to. It is public for a server, which decodes it
+    /// from a ``Snapshot`` and makes it again for one it fetches.
+    public struct Relationship: Codable, Identifiable, Sendable {
         /// A value at one end.
-        struct End: Codable, Hashable, Sendable {
-            /// The value's table: see ``Database/tableName(for:)``.
-            let type: String
-            /// The value's id as text: see ``Database/Row/ID/text``.
-            let id: String
+        public struct End: Codable, Hashable, Sendable {
+            /// The name of the value's type: see ``Snapshot/type``.
+            public let type: String
+            /// The value's id as text: a `String` or `UUID` as it is, and any other id as its JSON, such as `"7"`.
+            public let id: String
+
+            init(type: String, id: String) {
+                self.type = type
+                self.id = id
+            }
+
+            /// The value of `type` with `id`, both as its ``Snapshot`` has them. A `UUID` must be in uppercase, as there.
+            public init(type: String, id: JSONRepresentation) {
+                self.init(type: type, id: id.text)
+            }
         }
 
         /// The checksum of everything but `added`.
-        let id: UUID
+        public let id: UUID
         /// The value whose property refers to `target`.
-        let source: End
+        public let source: End
         /// The name of the source's property, in its JSON.
-        let property: String
+        public let property: String
         /// The value the property refers to.
-        let target: End
+        public let target: End
         /// When it was made, which orders a `@References` and decides between values two devices gave one `@Reference`.
-        let added: Date
+        public let added: Date
 
-        init(source: End, property: String, target: End, added: Date = Date()) {
+        /// The relationship that the property `property` of `source` has with `target`. Its id follows from them, so a server
+        /// that keeps only these makes the same relationship again.
+        public init(source: End, property: String, target: End, added: Date = Date()) {
             // Each length is digested with its text, so no two relationships spell the same.
             var digester: Digester = Digester()
             for text: String in [source.type, source.id, property, target.type, target.id] { digester.combine(text) }
@@ -125,6 +140,9 @@ extension Database {
             self.target = target
             self.added = added
         }
+
+        /// The ``Snapshot/type`` of a relationship's snapshot, by which a server tells it from the values of an app.
+        public static var type: String { table }
 
         /// The table relationships are kept in, and the name they sync under.
         static let table: String = Database.tableName(for: Relationship.self)
@@ -217,13 +235,13 @@ extension Database {
 /// Two versions of one relationship differ only in when it was made, so the later one wins, as the last device to add it
 /// meant it to be last. A version only one side changed is that side's.
 extension Database.Relationship: Mergeable {
-    func merging(with theirs: Self, from base: Self) -> Self {
+    public func merging(with theirs: Self, from base: Self) -> Self {
         if theirs.added == base.added { return self }
         if added == base.added { return theirs }
         return merging(with: theirs)
     }
 
-    func merging(with theirs: Self) -> Self {
+    public func merging(with theirs: Self) -> Self {
         theirs.added > added ? theirs : self
     }
 }
