@@ -273,6 +273,19 @@ import Versioning
                 return names
             }
         }
+        /// Whether a count reads a value from the JSON of a row rather than from an index, as SQLite compiles it.
+        func readsJSON(_ predicate: Predicate<Item>) throws -> Bool {
+            _ = try indexes { _ = try context.fetchCount(Item.self, where: predicate) }
+            return context.drafts.connection.withLock { (drafts: inout Database.Connection) -> Bool in
+                drafts.statements.filter { (sql: String, kept: OpaquePointer) -> Bool in sql.contains("AS shown") && sqlite3_stmt_status(kept, SQLITE_STMTSTATUS_RUN, 0) > 0 }.contains { (sql: String, _: OpaquePointer) -> Bool in
+                    var statement: OpaquePointer? = nil
+                    sqlite3_prepare_v2(drafts.handle, "EXPLAIN " + sql, -1, &statement, nil)
+                    defer { sqlite3_finalize(statement) }
+                    while sqlite3_step(statement) == SQLITE_ROW { if let operand: UnsafePointer<UInt8> = sqlite3_column_text(statement, 5), String(cString: operand).hasPrefix("->>") { return true } }
+                    return false
+                }
+            }
+        }
         let byScore: [SortDescriptor<Item>] = [SortDescriptor(\Item.score)]
         let whole: [Predicate<Item>?] = [
             nil,
@@ -309,6 +322,8 @@ import Versioning
             // Each is tested in the index, and only those found are opened.
             #expect(try indexes { _ = try context.fetch(Item.self, where: #Predicate { $0.title.contains("la") }) } == ["title"])
             #expect(try indexes { _ = try context.fetchCount(Item.self, where: #Predicate { $0.title.contains("la") }) } == ["title"])
+            // Only the draft's own value is read from its row.
+            #expect(try readsJSON(#Predicate { $0.title.contains("la") }) == isDrafted)
         }
     }
 

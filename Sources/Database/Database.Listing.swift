@@ -149,8 +149,7 @@ extension Database.Connection {
 
         // Every arm's test: a value, not a deletion, that the predicate selects. Each source has `ours` and `theirs`,
         // so the same text serves them all. A count of everything reads any index alone.
-        let source: (sql: String, isIndexed: Bool) = try self.source(of: table, where: predicate, orderedBy: order, isCount: selecting == "count(*)")
-        let test: String = Self.test(predicate, isIndexed: source.isIndexed)
+        let (source, test): (String, String) = try self.source(of: table, where: predicate, orderedBy: order, isCount: selecting == "count(*)")
         // Drafts and settled rows are few, so their relationships are tested one by one rather than listed once more.
         let eachTest: String = drafted || settled ? Self.test(predicate?.testingEach) : test
         let sorted: String = order.isEmpty ? "" : " ORDER BY " + order.joined(separator: ", ") + ", id"
@@ -164,7 +163,7 @@ extension Database.Connection {
         if drafted { arms.append(#"SELECT id, ours, theirs FROM main."\#(table)" AS shown WHERE "# + eachTest) }
         if settled { arms.append(#"SELECT id, ours, theirs FROM temp."\#(table).settled" AS shown WHERE "# + (drafted ? notDrafted + " AND " : "") + eachTest) }
         // The container's rows, from `FROM` on.
-        let saving: String = "FROM " + source.sql + " WHERE " + (drafted ? notDrafted + " AND " : "") + (settled ? notSettled + " AND " : "") + test
+        let saving: String = "FROM " + source + " WHERE " + (drafted ? notDrafted + " AND " : "") + (settled ? notSettled + " AND " : "") + test
         // The container alone is one table, sorted and limited as it is read. Beside other arms, only its first
         // `limit` rows can make the page, so its arm stops there, in a subquery of its own, as an arm of a compound
         // cannot sort alone.
@@ -228,25 +227,38 @@ extension Database.Connection {
         return names.contains { (built: String) -> Bool in built.hasPrefix(name) }
     }
 
-    /// The container's `table` as a list or count by `predicate` and `order` reads it, `shown`, and whether through an index fetches
-    /// built: one that begins with a value they search or sort by, which SQLite finds, or one that holds every value `predicate`
+    /// The container's `table` as a list or count by `predicate` and `order` reads it, `shown`, and its rows' test. It goes through an
+    /// index fetches built when one begins with a value they search or sort by, which SQLite finds, or holds every value `predicate`
     /// reads, as an index on the title does for `$0.title.contains("plan")`. SQLite would take any for that, so it is named.
-    private mutating func source(of table: String, where predicate: PredicateSQL?, orderedBy order: [String], isCount: Bool = false) throws -> (sql: String, isIndexed: Bool) {
+    private mutating func source(of table: String, where predicate: PredicateSQL?, orderedBy order: [String], isCount: Bool = false) throws -> (sql: String, test: String) {
         let shown: String = #"container."\#(table)" AS shown"#
-        if predicate == nil, order.isEmpty { return (shown, isCount) }
+        let indexed: (sql: String, test: String) = (shown, Self.test(predicate))
+        // A count of everything reads any index alone.
+        if predicate == nil, order.isEmpty { return isCount ? indexed : (shown, Self.test(nil, isIndexed: false)) }
         // The few rows asked for by their ids are found by the table's own index.
-        if let predicate, predicate.isByID { return (shown, true) }
-        for column: String in predicate?.equalities ?? [] where try isIndexed([column], of: table) { return (shown, true) }
-        for column: String in predicate?.orderings ?? [] where try isIndexed([column], of: table) { return (shown, true) }
-        if !order.isEmpty, try isIndexed([Database.indexColumns(sortedBy: order)[0]], of: table) { return (shown, true) }
-        guard let predicate, predicate.condition.contains(Self.document) else { return (shown, predicate != nil) }
-        let covering: String? = try builtIndexes(on: table).first { (name: String) -> Bool in
-            var rest: String = predicate.condition
-            for value: String in predicate.values.values where name.contains(value) { rest = rest.replacingOccurrences(of: value, with: "") }
-            return !rest.contains(Self.document)
+        if let predicate, predicate.isByID { return indexed }
+        for column: String in predicate?.equalities ?? [] where try isIndexed([column], of: table) { return indexed }
+        for column: String in predicate?.orderings ?? [] where try isIndexed([column], of: table) { return indexed }
+        if !order.isEmpty, try isIndexed([Database.indexColumns(sortedBy: order)[0]], of: table) { return indexed }
+        guard let predicate, predicate.condition.contains(Self.document) else { return (shown, Self.test(predicate, isIndexed: false)) }
+        for name: String in try builtIndexes(on: table) {
+            // Its columns, as it spells them: SQLite reads text from an index only where the test names the collation too.
+            var test: String = predicate.condition
+            var rest: String = test
+            for value: String in predicate.values.values where name.contains(value) {
+                let collated: String = value + " COLLATE SWIFT"
+                rest = rest.replacingOccurrences(of: value, with: "")
+                if name.contains(collated) {
+                    test = test.replacingOccurrences(of: collated, with: value).replacingOccurrences(of: value, with: collated)
+                } else if name.contains(value + " COLLATE") {
+                    rest = Self.document
+                }
+            }
+            if !rest.contains(Self.document) {
+                return (shown + " INDEXED BY \"" + name.replacingOccurrences(of: "\"", with: "\"\"") + "\"", PredicateSQL.isValue(Self.document) + " AND " + test)
+            }
         }
-        guard let covering else { return (shown, false) }
-        return (shown + " INDEXED BY \"" + covering.replacingOccurrences(of: "\"", with: "\"\"") + "\"", true)
+        return (shown, Self.test(predicate, isIndexed: false))
     }
 
     /// Binds each of a predicate's `arguments` in its numbered place. Each bind runs only while the ones before it succeeded, so the
@@ -486,8 +498,8 @@ extension Database.Connection {
             func count(_ rows: String, _ test: String) -> String { "(SELECT count(*) FROM \(rows) AS shown WHERE \(test))" }
             // `CROSS JOIN` keeps the order: from the few ids to their rows.
             let hidden: String = "(" + sources.map { (source: String) -> String in "SELECT id AS hidden FROM \(source)" }.joined(separator: " UNION ") + ") CROSS JOIN \(saved)"
-            let source: (sql: String, isIndexed: Bool) = try self.source(of: table, where: predicate, orderedBy: [], isCount: true)
-            var sql: String = "SELECT (SELECT count(*) FROM \(source.sql) WHERE \(Self.test(predicate, isIndexed: source.isIndexed))) - \(count(hidden, "shown.id = hidden AND " + eachTest))"
+            let (source, test): (String, String) = try self.source(of: table, where: predicate, orderedBy: [], isCount: true)
+            var sql: String = "SELECT (SELECT count(*) FROM \(source) WHERE \(test)) - \(count(hidden, "shown.id = hidden AND " + eachTest))"
             if let drafted { sql += " + " + count(drafted, eachTest) }
             // A draft takes the place of a settled row too.
             if let settled { sql += " + " + count(settled, (drafted.map { (drafted: String) -> String in "NOT EXISTS (SELECT 1 FROM \(drafted) AS draft WHERE draft.id = shown.id) AND " } ?? "") + eachTest) }
