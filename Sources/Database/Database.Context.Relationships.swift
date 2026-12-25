@@ -172,6 +172,24 @@ extension Database.Context {
         }
     }
 
+    /// Ends every relationship of the value at `end`, of a type with `relationships`, whose deletion a new value now replaces, and
+    /// deletes the others its `.cascade` properties refer to. The save finds the orphans, as it does when the app removes one.
+    static func endRelationships(of end: Database.Relationship.End, as relationships: Database.RelationshipProperties, drafts: inout Database.Connection) throws {
+        for (property, declared): (String, Database.RelationshipProperties.Value) in relationships where declared.deleteRule == .cascade {
+            let schema: Database.Schema = drafts.draftSchema(for: declared.type)
+            let side: Database.Side = (type: end.type, property: property, isToOne: declared.isToOne)
+            let inverse: Database.Side? = Database.inverse(of: side, in: relationships, answeredBy: schema.relationships)
+            for target: String in try drafts.targets(of: (id: end.id, side: side), inverse: inverse) where target != end.id || schema.table != end.type {
+                for id: Database.Row.ID in Database.Row.ID.reading(target) where try drafts.hasValue(id: id, in: schema.table) ?? drafts.hasValue(id: id, in: schema.table, of: "container") ?? false {
+                    insert(ours: Database.Row.tombstone, id: id, as: declared.type, drafts: &drafts)
+                }
+            }
+        }
+        for relationship: Database.Relationship.Undated in try drafts.relationships(touching: end) {
+            insert(ours: Database.Row.tombstone, id: .string(relationship.id.text), as: Database.Relationship.self, drafts: &drafts)
+        }
+    }
+
     /// Whether the property at `source` refers to the value with id `target`, and every relationship that ends when that
     /// changes: any between the two, and all of each property that refers to one value, older ones two devices can leave
     /// included, as one would show in the newest's place.

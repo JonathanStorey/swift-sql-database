@@ -223,6 +223,9 @@ to another in one save stays. Only the device that deletes a value runs its rule
 that another device gave the author meanwhile stays, with no author, while one that device moved to another author is deleted, as
 the rule deleted the book itself.
 
+Deleting a value and inserting one with its id again before saving does what it does with a save between: the new value has no
+relationships but those it is made with, and the rules run for the old one. `rollback()` takes a deletion back.
+
 When one device deletes an author that another edits, the app is asked which it is: see
 `Database.Failure.deletedOnServer` and `localMergeConflict`. An author it keeps has their relationships again. Books
 that a rule deleted with the author stay deleted.

@@ -275,6 +275,9 @@ extension Database.Context {
     /// shows. Later inserts change only the draft's value. Over a failure a save stamped on the draft, an insert is
     /// the app's answer to it: the draft is made from the container's value again, so the app's choice saves.
     ///
+    /// Inserting a value deleted here makes it anew, as if the deletion had been saved first: its relationships end, by the
+    /// ``DeleteRule`` of each. To take a deletion back instead, use ``rollback()``.
+    ///
     /// A value fetched before the first insert carries no revision. Inserting it replaces all its
     /// encoded fields, including changes another context committed between that fetch and insert.
     ///
@@ -583,8 +586,16 @@ extension Database.Context {
             // As in `fetch(_:id:)`.
             let schema: Database.Schema = drafts.draftSchema(for: type)
             let now: Date = Date()
+            if ours == Database.Row.tombstone, schema.table != Database.Relationship.table { drafts.deleted.insert(schema.table) }
             // A draft already kept: only its value changes, in one statement. A table with no drafts holds none.
-            if drafts.changed.contains(schema.table), try drafts.update(ours: ours, modified: now, id: id, in: schema.table) { return }
+            if drafts.changed.contains(schema.table) {
+                // Deleted here and not saved since. A deletion a save refused is not one: the insert is the app's answer to keep the value.
+                let isNew: Bool = try ours != Database.Row.tombstone && drafts.deleted.contains(schema.table) && drafts.hasValue(id: id, in: schema.table) == false
+                if try drafts.update(ours: ours, modified: now, id: id, in: schema.table) {
+                    if isNew { try endRelationships(of: Database.Relationship.End(type: schema.table, id: id.text), as: schema.relationships, drafts: &drafts) }
+                    return
+                }
+            }
             // Capture resolved bytes, including any fields the app's decoder did not consume.
             let stored: Database.Row? = try drafts.fetch(id: id, in: schema.table, of: "container")?.resolved(using: schema)
             let draft: Database.Row = Database.Row(id: id, schema: stored?.value == nil ? nil : stored?.schema, modified: now, ours: ours, base: stored?.value)

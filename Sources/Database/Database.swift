@@ -42,6 +42,9 @@ public final class Database: Sendable {
         /// under way wrote, whose change counts move when it commits. On a context's drafts, the tables holding
         /// drafts, emptied when the drafts are cleared, so saving and listing read no table that holds none.
         var changed: Set<String> = []
+        /// On a context's drafts, the tables of values the app deleted, emptied with them, so an insert looks for a deletion only
+        /// where there may be one.
+        var deleted: Set<String> = []
         /// On a context's drafts, the tables whose rows waiting to merge in the container are settled for a list
         /// fetch, in `temp."<table>.settled"`.
         var settled: Set<String> = []

@@ -197,9 +197,15 @@ extension Database {
         static let identified: String = undated + "id = ?1"
 
         /// The query for every relationship that touches a value, from either end.
-        static let touching: String = ["source", "target"].map { (end: String) -> String in
-            undated + #"\#("\(end).id".sql()) = ?1 AND \#("\(end).type".sql()) = ?2"#
-        }.joined(separator: " UNION ALL ")
+        static let touching: String = touching(undated)
+
+        /// As ``touching``, for the container's beside a context's drafts: all of them, and those with no draft over them.
+        static let savedTouching: String = touching(undated.replacingOccurrences(of: "FROM main.", with: "FROM container."))
+        static let undraftedTouching: String = touching(undated.replacingOccurrences(of: "FROM main.", with: "FROM container.") + #"id NOT IN (SELECT id FROM main."\#(table)") AND "#)
+
+        private static func touching(_ query: String) -> String {
+            ["source", "target"].map { (end: String) -> String in query + #"\#("\(end).id".sql()) = ?1 AND \#("\(end).type".sql()) = ?2"# }.joined(separator: " UNION ALL ")
+        }
 
         /// The query for one relationship that refers to a value, and is not its own.
         static let referring: String = #"SELECT 1 FROM main."\#(table)" WHERE "target.id" = ?1 AND "target.type" = ?2 AND NOT ("source.id" = ?1 AND "source.type" = ?2) LIMIT 1"#
@@ -627,12 +633,7 @@ extension Database.Connection {
             while next < gone.count {
                 let (end, isLocal): (End, Bool) = gone[next]
                 next += 1
-                let touching: [Database.Relationship.Undated] = try relationships(Database.Relationship.touching) { (statement: OpaquePointer) -> Int32 in
-                    // As text, which a relationship holds, whatever the id's own column does.
-                    let code: Int32 = sqlite3_bind_text(statement, 1, end.id, Int32(end.id.utf8.count), Self.transient)
-                    return code == SQLITE_OK ? sqlite3_bind_text(statement, 2, end.type, Int32(end.type.utf8.count), Self.transient) : code
-                }
-                for relationship: Database.Relationship.Undated in touching {
+                for relationship: Database.Relationship.Undated in try relationships(touching: end) {
                     ended.insert(relationship.id)
                     let other: End = relationship.source == end ? relationship.target : relationship.source
                     if let model: Model = kept.removeValue(forKey: other) { released[other] = model }
@@ -692,6 +693,21 @@ extension Database.Connection {
             guard sqlite3_column_type(row, 3) != SQLITE_NULL else { return sqlite3_column_type(row, 4) != SQLITE_NULL }
             return sqlite3_column_bytes(row, 3) != 1 || sqlite3_column_blob(row, 3)?.load(as: UInt8.self) != Database.Row.tombstone[0]
         }
+    }
+
+    /// Every relationship of the value at `end`, from either end: on a context's drafts, those the context shows.
+    mutating func relationships(touching end: Database.Relationship.End) throws -> [Database.Relationship.Undated] {
+        var found: [Database.Relationship.Undated] = []
+        let sources: [String] = !isDrafts ? [Database.Relationship.touching] : changed.contains(Database.Relationship.table)
+            ? [Database.Relationship.touching, Database.Relationship.undraftedTouching] : [Database.Relationship.savedTouching]
+        for sql: String in sources where try statement(ifTablesExist: sql) != nil {
+            found += try relationships(sql) { (statement: OpaquePointer) -> Int32 in
+                // As text, which a relationship holds, whatever the id's own column does.
+                let code: Int32 = sqlite3_bind_text(statement, 1, end.id, Int32(end.id.utf8.count), Self.transient)
+                return code == SQLITE_OK ? sqlite3_bind_text(statement, 2, end.type, Int32(end.type.utf8.count), Self.transient) : code
+            }
+        }
+        return found
     }
 
     /// The relationships of this database that `sql`, one of the queries for ``Database/Relationship/Undated`` ones, selects
