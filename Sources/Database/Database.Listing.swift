@@ -141,17 +141,15 @@ extension Database.Connection {
     /// Which sources hold rows is known without reading them: the drafts' tables written since they were last
     /// cleared, ``Connection/changed``, and the tables settled, ``Connection/settled``. The container's table is read
     /// unless it is not made yet.
-    private mutating func list(_ table: String, where predicate: PredicateSQL?, orderedBy order: [String], limit: Int?, selecting: String) throws -> OpaquePointer? {
+    mutating func list(_ table: String, by way: Way, orderedBy order: [String], limit: Int?, selecting: String) throws -> OpaquePointer? {
         guard let handle: OpaquePointer = handle else { throw DatabaseError.closed }
         let drafted: Bool = changed.contains(table)
         let settled: Bool = self.settled.contains(table)
+        let predicate: PredicateSQL? = way.predicate
         let arguments: [any Sendable] = predicate?.arguments ?? []
 
-        // Every arm's test: a value, not a deletion, that the predicate selects. Each source has `ours` and `theirs`,
-        // so the same text serves them all. A count of everything reads any index alone.
-        let (source, test): (String, String) = try self.source(of: table, where: predicate, orderedBy: order, isCount: selecting == "count(*)")
         // Drafts and settled rows are few, so their relationships are tested one by one rather than listed once more.
-        let eachTest: String = drafted || settled ? Self.test(predicate?.testingEach) : test
+        let eachTest: String = drafted || settled ? Self.test(predicate?.testingEach) : way.test
         let sorted: String = order.isEmpty ? "" : " ORDER BY " + order.joined(separator: ", ") + ", id"
         // The limit's parameter follows the predicate's constants, the same one wherever it is spelled.
         let limited: String = limit == nil ? "" : " LIMIT ?\(arguments.count + 1)"
@@ -163,7 +161,7 @@ extension Database.Connection {
         if drafted { arms.append(#"SELECT id, ours, theirs FROM main."\#(table)" AS shown WHERE "# + eachTest) }
         if settled { arms.append(#"SELECT id, ours, theirs FROM temp."\#(table).settled" AS shown WHERE "# + (drafted ? notDrafted + " AND " : "") + eachTest) }
         // The container's rows, from `FROM` on.
-        let saving: String = "FROM " + source + " WHERE " + (drafted ? notDrafted + " AND " : "") + (settled ? notSettled + " AND " : "") + test
+        let saving: String = "FROM " + way.source + " WHERE " + (drafted ? notDrafted + " AND " : "") + (settled ? notSettled + " AND " : "") + way.test
         // The container alone is one table, sorted and limited as it is read. Beside other arms, only its first
         // `limit` rows can make the page, so its arm stops there, in a subquery of its own, as an arm of a compound
         // cannot sort alone.
@@ -227,21 +225,110 @@ extension Database.Connection {
         return names.contains { (built: String) -> Bool in built.hasPrefix(name) }
     }
 
-    /// The container's `table` as a list or count by `predicate` and `order` reads it, `shown`, and its rows' test. It goes through an
-    /// index fetches built when one begins with a value they search or sort by, which SQLite finds, or holds every value `predicate`
-    /// reads, as an index on the title does for `$0.title.contains("plan")`. SQLite would take any for that, so it is named.
-    private mutating func source(of table: String, where predicate: PredicateSQL?, orderedBy order: [String], isCount: Bool = false) throws -> (sql: String, test: String) {
+    /// How a fetch reads the container: its predicate, spelled for that, the container's table as `shown`, and the test of its rows.
+    ///
+    /// A page that walks an index in its order may go through nearly the whole table before it is full. It stops after `steps` of
+    /// SQLite's own, and what is left of it is read from the table. It `isFar`, and indexes on the sides of its `||` would have been
+    /// quicker, once it went through more than `most` values.
+    typealias Way = (predicate: PredicateSQL?, source: String, test: String, steps: Int32?, most: Int64?)
+
+    /// The quickest way to read what `predicate` selects in `table` of the container, in `order`: the one place that chooses.
+    ///
+    /// A value opened through an index costs about five read in the table's own order, so each choice asks how many values an index
+    /// would open. Where that is not known, SQLite counts them in the index, only as far as the choice needs.
+    ///
+    /// - A count reads an index alone when one holds all it tests, and never opens a value.
+    /// - An equality searches its index. A range, or an `||`, does when it finds at most a fifth of the table, and a range also where
+    ///   its values follow the order they were added in.
+    /// - A page of the first few in an index's order walks it, testing each value, unless its `||` or its test of a relationship finds
+    ///   so few that sorting them is quicker: where their number squared is the limit times how many values there are. The 50 newest
+    ///   notes with a label a few have are found by listing those few. When a quarter have it, the walk stops after about 200.
+    /// - Any other fetch reads the table, or an index that holds all it tests, as one on the title does for
+    ///   `$0.title.contains("plan")`. SQLite would take any index for that, so it is named, or kept off.
+    mutating func way(through table: String, where predicate: PredicateSQL?, orderedBy order: [String] = [], limit: Int? = nil, isCount: Bool = false) throws -> Way {
         let shown: String = #"container."\#(table)" AS shown"#
-        let indexed: (sql: String, test: String) = (shown, Self.test(predicate))
-        // A count of everything reads any index alone.
-        if predicate == nil, order.isEmpty { return isCount ? indexed : (shown, Self.test(nil, isIndexed: false)) }
+        /// Through the index SQLite finds, as every one it can search or walk serves the fetch.
+        func indexed(_ predicate: PredicateSQL?, steps: Int32? = nil, most: Int64? = nil) -> Way { (predicate, shown, Self.test(predicate), steps, most) }
+        guard predicate != nil || !order.isEmpty else { return isCount ? indexed(nil) : Self.whole(table, where: nil) }
         // The few rows asked for by their ids are found by the table's own index.
-        if let predicate, predicate.isByID { return indexed }
-        for column: String in predicate?.equalities ?? [] where try isIndexed([column], of: table) { return indexed }
-        for column: String in predicate?.orderings ?? [] where try isIndexed([column], of: table) { return indexed }
-        if !order.isEmpty, try isIndexed([Database.indexColumns(sortedBy: order)[0]], of: table) { return indexed }
+        if let predicate, predicate.isByID { return indexed(predicate) }
+        // A count of an `||` is read from the indexes of its sides, or tests each value, as it is spelled.
+        if isCount, let predicate, predicate.testsValue { return indexed(predicate) }
+
+        let selected: PredicateSQL? = predicate
+        var predicate: PredicateSQL? = predicate
+        /// About how many rows `source` has, as they are numbered when they are added.
+        func rows(_ source: String, _ connection: inout Database.Connection) throws -> Double {
+            guard let rows: OpaquePointer = try connection.statement(ifTablesExist: "SELECT max(rowid) FROM \(source)") else { return 0 }
+            defer { sqlite3_reset(rows) }
+            return sqlite3_step(rows) == SQLITE_ROW ? Double(sqlite3_column_int64(rows, 0)) : 0
+        }
+        /// `selecting` over the first `limit` rows of `list`, a query that reads what `predicate` does.
+        func count(_ list: String, _ predicate: PredicateSQL, limit: Int64, selecting: String = "count(*)", _ connection: inout Database.Connection) throws -> Int64 {
+            guard let handle: OpaquePointer = connection.handle else { throw DatabaseError.closed }
+            // Its last parameter is one past the predicate's, as a list's limit is.
+            let count: OpaquePointer = try connection.statement(listing: connection.related(to: predicate) + "SELECT \(selecting) FROM (\(list) LIMIT ?\(predicate.arguments.count + 1))")
+            defer { sqlite3_reset(count); sqlite3_clear_bindings(count) }
+            let code: Int32 = try Self.bind(predicate.arguments + [limit], to: count)
+            guard code == SQLITE_OK else { throw DatabaseError(code: code, handle: handle) }
+            let stepped: Int32 = sqlite3_step(count)
+            guard stepped == SQLITE_ROW else { throw DatabaseError(code: stepped, handle: handle) }
+            return sqlite3_column_int64(count, 0)
+        }
+        let saved: String = #"container."\#(table)""#
+        // Whether an index serves each side of an `||`.
+        var isServed: Bool = false
+        if let predicate, !predicate.alternatives.isEmpty {
+            isServed = try predicate.alternatives.allSatisfy { (columns: [String]) throws -> Bool in try isIndexed(columns, of: table) }
+        }
+
+        // The first few of a sort an index gives, or any few whose relationships are tested, which stop as soon as they are found.
+        var isPage: Bool = false
+        if limit != nil, !order.isEmpty {
+            let first: String = Database.indexColumns(sortedBy: order)[0]
+            isPage = try isIndexed((predicate?.equalities ?? []) + [first], of: table) || isIndexed([first], of: table)
+        }
+        if let limit, isPage || order.isEmpty && predicate?.choices.isEmpty == false {
+            let all: Double = try rows(saved, &self)
+            let most: Int64 = Int64((Double(limit) * all).squareRoot())
+            if let query: PredicateSQL = predicate {
+                if isPage, isServed, try count("SELECT 1 FROM \(shown) WHERE \(query.condition)", query, limit: most + 1, &self) <= most { return indexed(query) }
+                let walking: PredicateSQL = isPage ? query.walking ?? query : query
+                // A test that must fail, as `isEmpty` is, usually does for few, and is made of each, as is one whose list is read
+                // from every relationship, which counting it would read too.
+                let isListed: Bool = try walking.choices.contains { (choice: (listed: String, list: String, tested: String, isWhole: Bool)) throws -> Bool in
+                    try !choice.isWhole && !walking.condition.contains("(NOT " + choice.listed) && count(choice.list, walking, limit: most + 1, &self) <= most
+                }
+                if isPage, isListed { return indexed(walking) }
+                if !isListed { predicate = walking.testingEach }
+            }
+            if isPage {
+                // Drafts and settled rows are read whole before the first, which says nothing of how far the walk went.
+                // Testing a relationship of each takes more.
+                var steps: Double = all * (predicate?.choices.isEmpty ?? true ? 1 : 40)
+                if changed.contains(table) { steps += try rows(#"main."\#(table)""#, &self) * 40 }
+                if settled.contains(table) { steps += try rows(#"temp."\#(table).settled""#, &self) * 40 }
+                return indexed(predicate, steps: Int32(clamping: Int64(steps) + 1_000), most: selected?.walking == nil || changed.contains(table) || settled.contains(table) ? nil : most)
+            }
+        }
+        // Everything, or all from one value on, in an index's order: sorting them instead is quicker only in a large table.
+        if limit == nil, let first: String = order.isEmpty ? nil : Database.indexColumns(sortedBy: order)[0], predicate?.orderings.contains(first) ?? true, try isIndexed([first], of: table) { return indexed(predicate) }
+        guard let predicate else { return Self.whole(table, where: nil) }
+
+        // A search. An equality finds few, or finds them in the table's order.
+        for column: String in predicate.equalities where try isIndexed([column], of: table) { return indexed(predicate) }
+        let range: String? = try predicate.orderings.first { (column: String) throws -> Bool in try isIndexed([column], of: table) }
+        if isServed || range != nil {
+            if isCount || limit != nil && order.isEmpty { return indexed(predicate) }
+            let found: String = isServed ? predicate.condition : Self.test(nil) + " AND " + (range.flatMap { (range: String) -> String? in predicate.ranges[range] } ?? predicate.condition)
+            let few: Int64 = Int64(try rows(saved, &self) / 5)
+            if try count("SELECT 1 FROM \(shown) WHERE \(found)", predicate, limit: few + 1, &self) <= few { return indexed(predicate) }
+            // Values that follow the order they were added in, as dates do, are opened in the table's order: the first 200 lie in few
+            // groups of 16 rows, about a page each, where scattered ones have a group each.
+            return try !isServed && count("SELECT rowid AS row FROM \(shown) WHERE \(found)", predicate, limit: 200, selecting: "count(DISTINCT row / 16)", &self) < 50 ? indexed(predicate) : Self.whole(table, where: predicate)
+        }
         // No index holds what an `||` tests of each side, or a test that reads no stored value or more than those.
-        guard let predicate, !predicate.testsValue, !predicate.values.isEmpty else { return (shown, Self.test(predicate, isIndexed: false)) }
+        guard !predicate.testsValue, !predicate.values.isEmpty else { return Self.whole(table, where: predicate) }
         for name: String in try builtIndexes(on: table) where predicate.values.values.allSatisfy({ (value: String) -> Bool in name.contains(value) }) {
             // Its columns, as it spells them: SQLite reads text from an index only where the test names the collation too.
             var test: String = predicate.condition
@@ -256,10 +343,15 @@ extension Database.Connection {
                 }
             }
             if !rest.contains(Self.document) {
-                return (shown + " INDEXED BY \"" + name.replacingOccurrences(of: "\"", with: "\"\"") + "\"", PredicateSQL.isValue(Self.document) + " AND " + test)
+                return (predicate, shown + " INDEXED BY \"" + name.replacingOccurrences(of: "\"", with: "\"\"") + "\"", PredicateSQL.isValue(Self.document) + " AND " + test, nil, nil)
             }
         }
-        return (shown, Self.test(predicate, isIndexed: false))
+        return Self.whole(table, where: predicate)
+    }
+
+    /// The way that reads all of `table` in its own order, testing each value.
+    private static func whole(_ table: String, where predicate: PredicateSQL?) -> Way {
+        (predicate, #"container."\#(table)" AS shown"#, test(predicate?.walking ?? predicate, isIndexed: false), nil, nil)
     }
 
     /// Binds each of a predicate's `arguments` in its numbered place. Each bind runs only while the ones before it succeeded, so the
@@ -278,56 +370,6 @@ extension Database.Connection {
             }
         }
         return code
-    }
-
-    /// `predicate`, or the same with its `||` and its tests of relationships spelled the other way when that reaches the first `limit`
-    /// values of `table` in `order` sooner. With an `||` tested along the sort, also how many values that is quicker for: past them,
-    /// indexes on the sides would have been.
-    ///
-    /// The 50 newest notes with a label a few have are found by listing those few, and sorting them. When a quarter of them
-    /// have it, walking the notes from the newest and testing each stops after about 200, where a list holds them all. So the list
-    /// is counted, as far as the two cost the same: where its length squared is the limit times how many values there are.
-    /// A test that must fail, as `isEmpty` is, usually does for few, and is made of each, as is one whose list is read from every
-    /// relationship, which counting it would read too.
-    ///
-    /// An `||` is weighed the same way, by counting what the indexes of its sides find.
-    ///
-    /// Only an index in the order asked for lets a query walk. Without one, or a limit, a relationship's test is always a list, and an
-    /// `||` that finds many reads every row, which costs less than opening those one by one.
-    private mutating func fastest(_ predicate: PredicateSQL?, in table: String, orderedBy order: [String], limit: Int?) throws -> (predicate: PredicateSQL?, most: Int64?) {
-        guard var predicate, let limit, let handle: OpaquePointer = handle, !predicate.choices.isEmpty || predicate.walking != nil else { return (predicate, nil) }
-        let walking: PredicateSQL? = predicate.walking
-        let isWalkable: Bool = try order.isEmpty || isIndexed(predicate.equalities + Database.indexColumns(sortedBy: order), of: table)
-        guard isWalkable || walking != nil else { return (predicate, nil) }
-        // Rows are numbered as they are added, so the last number is about how many there are.
-        guard let rows: OpaquePointer = try statement(ifTablesExist: #"SELECT max(rowid) FROM container."\#(table)""#) else { return (predicate, nil) }
-        defer { sqlite3_reset(rows) }
-        guard sqlite3_step(rows) == SQLITE_ROW else { return (predicate, nil) }
-        let most: Int64 = Int64((Double(limit) * Double(sqlite3_column_int64(rows, 0))).squareRoot())
-        let related: String = try self.related(to: predicate)
-        let arguments: [any Sendable] = predicate.arguments
-        /// Whether `list` finds few enough values to sort them.
-        func isShort(_ list: String, _ connection: inout Database.Connection) throws -> Bool {
-            // Its last parameter is one past the predicate's, as a list's limit is.
-            let count: OpaquePointer = try connection.statement(listing: related + "SELECT count(*) FROM (\(list) LIMIT ?\(arguments.count + 1))")
-            defer { sqlite3_reset(count); sqlite3_clear_bindings(count) }
-            let code: Int32 = try Self.bind(arguments + [most + 1], to: count)
-            guard code == SQLITE_OK else { throw DatabaseError(code: code, handle: handle) }
-            let stepped: Int32 = sqlite3_step(count)
-            guard stepped == SQLITE_ROW else { throw DatabaseError(code: stepped, handle: handle) }
-            return sqlite3_column_int64(count, 0) <= most
-        }
-        if let walking {
-            if try predicate.alternatives.allSatisfy({ (columns: [String]) throws -> Bool in try isIndexed(columns, of: table) }),
-               try isShort(#"SELECT 1 FROM container."\#(table)" AS shown WHERE \#(predicate.condition)"#, &self) { return (predicate, nil) }
-            predicate = walking
-        }
-        guard isWalkable else { return (predicate, nil) }
-        for choice in predicate.choices where !choice.isWhole && !predicate.condition.contains("(NOT " + choice.listed) {
-            if try isShort(choice.list, &self) { return (predicate, nil) }
-        }
-        // Drafts and settled rows are read whole, which says nothing of how far the walk went.
-        return (predicate.testingEach, walking == nil || changed.contains(table) || settled.contains(table) ? nil : most)
     }
 
     /// The `WITH` that gives `predicate` what it reads through relationships, each table by its ``PredicateSQL/shown(_:)`` name as
@@ -367,7 +409,7 @@ extension Database.Connection {
     }
 
     /// Runs `body` on each value of `type` a context shows in `table`, with its id, those `predicate` selects or all, sorted
-    /// by `order` then by id, at most `limit`, as ``list(_:where:orderedBy:limit:selecting:)`` reads them. A value that
+    /// by `order` then by id, at most `limit`, as ``list(_:by:orderedBy:limit:selecting:)`` reads them. A value that
     /// does not decode as `type` is skipped.
     ///
     ///     let query: PredicateSQL = try PredicateSQL(predicate, on: Database.Connection.document)
@@ -391,10 +433,14 @@ extension Database.Connection {
         let decoder: JSONBDecoder = JSONBDecoder()
         // Told each row it reads, when the type has relationships.
         let linking: Linking? = Linking.current
-        let (predicate, most): (PredicateSQL?, Int64?) = try fastest(predicate, in: table, orderedBy: order, limit: limit)
+        var way: Way = try self.way(through: table, where: predicate, orderedBy: order, limit: limit)
         var isFar: Bool = false
-        reading: while let statement: OpaquePointer = try list(table, where: predicate, orderedBy: order, limit: bound, selecting: Database.Connection.document + ", id") {
+        reading: while let statement: OpaquePointer = try list(table, by: way, orderedBy: order, limit: bound, selecting: Database.Connection.document + ", id") {
             defer { sqlite3_reset(statement); sqlite3_clear_bindings(statement) }
+            // Interrupted once it takes so many steps, counted from here.
+            sqlite3_stmt_status(statement, SQLITE_STMTSTATUS_VM_STEP, 1)
+            if let steps: Int32 = way.steps { sqlite3_progress_handler(handle, steps, { (_: UnsafeMutableRawPointer?) -> Int32 in 1 }, nil) }
+            defer { sqlite3_progress_handler(handle, 0, nil, nil) }
             var read: Int = 0
             var stepped: Int32 = sqlite3_step(statement)
             while stepped == SQLITE_ROW {
@@ -415,8 +461,13 @@ extension Database.Connection {
                 }
                 stepped = sqlite3_step(statement)
             }
-            if let most { isFar = sqlite3_stmt_status(statement, SQLITE_STMTSTATUS_FULLSCAN_STEP, 1) > most }
+            if let most: Int64 = way.most { isFar = sqlite3_stmt_status(statement, SQLITE_STMTSTATUS_FULLSCAN_STEP, 1) > most }
             if count == limit { break reading }
+            if stepped == SQLITE_INTERRUPT, way.steps != nil {
+                // The rest of the page from the table, sorted the same.
+                (way, skipped) = (Self.whole(table, where: predicate), max(read, skipped))
+                continue
+            }
             guard stepped == SQLITE_DONE else { throw DatabaseError(code: stepped, handle: handle) }
             // A full page short of values hid unreadable rows: read on past them, once.
             guard let page: Int = bound, read == page else { break }
@@ -454,10 +505,10 @@ extension Database.Connection {
     }
 
     /// Runs `body` on the row of each of `ids`, as a relationship holds them, that a context shows in `table`, or on nil for none: the
-    /// key it was found by, and the statement ``list(_:where:orderedBy:limit:selecting:)`` makes, on that row.
+    /// key it was found by, and the statement ``list(_:by:orderedBy:limit:selecting:)`` makes, on that row.
     private mutating func forEachRow(ids: [String], in table: String, selecting: String, _ body: (Int, (key: Database.Row.ID, statement: OpaquePointer)?) -> Void) throws {
         guard let handle: OpaquePointer = handle else { throw DatabaseError.closed }
-        guard let statement: OpaquePointer = try list(table, where: .id, orderedBy: [], limit: nil, selecting: selecting) else {
+        guard let statement: OpaquePointer = try list(table, by: way(through: table, where: .id), orderedBy: [], limit: nil, selecting: selecting) else {
             for index: Int in ids.indices { body(index, nil) }
             return
         }
@@ -480,7 +531,7 @@ extension Database.Connection {
     }
 
     /// How many values a context shows in `table`, those `predicate` selects or all, as
-    /// ``list(_:where:orderedBy:limit:selecting:)`` counts them: SQLite counts, through an index where one serves, and
+    /// ``list(_:by:orderedBy:limit:selecting:)`` counts them: SQLite counts, through an index where one serves, and
     /// nothing is decoded. A value that would not decode counts, as SQLite cannot tell.
     ///
     /// Beside drafts or settled rows, the container's rows are counted as if there were none, which an index does alone. Then
@@ -499,8 +550,8 @@ extension Database.Connection {
             func count(_ rows: String, _ test: String) -> String { "(SELECT count(*) FROM \(rows) AS shown WHERE \(test))" }
             // `CROSS JOIN` keeps the order: from the few ids to their rows.
             let hidden: String = "(" + sources.map { (source: String) -> String in "SELECT id AS hidden FROM \(source)" }.joined(separator: " UNION ") + ") CROSS JOIN \(saved)"
-            let (source, test): (String, String) = try self.source(of: table, where: predicate, orderedBy: [], isCount: true)
-            var sql: String = "SELECT (SELECT count(*) FROM \(source) WHERE \(test)) - \(count(hidden, "shown.id = hidden AND " + eachTest))"
+            let way: Way = try self.way(through: table, where: predicate, isCount: true)
+            var sql: String = "SELECT (SELECT count(*) FROM \(way.source) WHERE \(way.test)) - \(count(hidden, "shown.id = hidden AND " + eachTest))"
             if let drafted { sql += " + " + count(drafted, eachTest) }
             // A draft takes the place of a settled row too.
             if let settled { sql += " + " + count(settled, (drafted.map { (drafted: String) -> String in "NOT EXISTS (SELECT 1 FROM \(drafted) AS draft WHERE draft.id = shown.id) AND " } ?? "") + eachTest) }
@@ -511,7 +562,7 @@ extension Database.Connection {
                 throw DatabaseError(code: code, handle: handle)
             }
         } else {
-            guard let listed: OpaquePointer = try list(table, where: predicate, orderedBy: [], limit: nil, selecting: "count(*)") else { return 0 }
+            guard let listed: OpaquePointer = try list(table, by: way(through: table, where: predicate, isCount: true), orderedBy: [], limit: nil, selecting: "count(*)") else { return 0 }
             statement = listed
         }
         defer { sqlite3_reset(statement); sqlite3_clear_bindings(statement) }
