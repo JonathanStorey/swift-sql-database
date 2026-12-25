@@ -65,14 +65,16 @@ struct PredicateSQL {
     fileprivate(set) var equalities: [String] = []
     /// The stored values the predicate orders against a constant at its top, with `<` and its kin, as ``equalities``.
     fileprivate(set) var orderings: [String] = []
+    /// What the predicate tests of each of its ``orderings``, by its column, for a count of how many values an index finds for it.
+    private(set) var ranges: [String: String] = [:]
     /// For an `||` at the predicate's top, the columns of the index that serves each side, as ``equalities`` and an ordering spell
     /// them, when every side has one, or finds its rows by id. Empty when a side has none, as SQLite then reads every row anyway.
     private(set) var alternatives: [[String]] = []
     /// Whether `condition` itself tests that a row holds a value, as each side of an `||` an index serves does. A query that tests it
     /// again opens every row to do so.
     private(set) var testsValue: Bool = false
-    /// For a page's `||` with ``alternatives``, how `condition` spells it, to search their indexes, and how it is spelled to walk the
-    /// sort's instead: see ``Database/Connection/fastest(_:in:orderedBy:limit:)``.
+    /// For an `||` with ``alternatives``, how `condition` spells it, to search their indexes, and how it is spelled to test each value
+    /// read some other way instead: see ``Database/Connection/way(through:where:orderedBy:limit:isCount:)``.
     private var page: (searched: String, walked: String)? = nil
     /// Each type the predicate reads through a relationship, once for each test it makes of it, with the columns of the index that
     /// serves the test.
@@ -82,7 +84,7 @@ struct PredicateSQL {
     private(set) var found: [String] = []
     /// Each test of the predicate's own relationships, as `condition` spells it, which lists every value that meets it first, with that
     /// list's query, and as it can be spelled instead, to test each value a query comes to: see
-    /// ``Database/Connection/fastest(_:in:orderedBy:limit:)``. One `isWhole` lists from every relationship of the property, as
+    /// ``Database/Connection/way(through:where:orderedBy:limit:isCount:)``. One `isWhole` lists from every relationship of the property, as
     /// nothing says which could meet it.
     private(set) var choices: [(listed: String, list: String, tested: String, isWhole: Bool)] = []
     /// The variable whose stored values an index can keep: the predicate's own, or inside a relationship's test the related
@@ -158,8 +160,8 @@ extension PredicateSQL {
         return query
     }
 
-    /// The same rows of a page, by testing each value along its sort, rather than searching for each side of its `||`. Nil when it has
-    /// none to search for.
+    /// The same rows, by testing each value read, along a sort or in the table's order, rather than searching for each side of its
+    /// `||`. Nil when it has none to search for.
     var walking: PredicateSQL? {
         guard let page else { return nil }
         var query: PredicateSQL = self
@@ -266,7 +268,10 @@ extension PredicateSQL {
         // search an index for it: under `!` it cannot. A list or object compares as `json()` text, which no
         // index on the stored value serves.
         if !term.hasPrefix("(json("), let indexed: (column: String, isEquality: Bool) = expression.column(in: &self) {
-            if indexed.isEquality { equalities.append(indexed.column) } else { orderings.append(indexed.column) }
+            if indexed.isEquality { equalities.append(indexed.column) } else {
+                orderings.append(indexed.column)
+                if !isRelated { ranges[indexed.column] = ranges[indexed.column].map { (tests: String) -> String in tests + " AND " + term } ?? term }
+            }
         }
         return [term]
     }
@@ -278,7 +283,7 @@ extension PredicateSQL {
     ///
     /// SQLite takes an index that leaves deletions out only where the side itself does, whatever is tested beside the `||`.
     private mutating func either(_ sides: (lhs: Any, rhs: Any)) throws -> String {
-        let outside = (equalities: equalities, orderings: orderings, alternatives: alternatives, testsValue: testsValue, page: page, isByID: isByID)
+        let outside = (equalities: equalities, orderings: orderings, ranges: ranges, alternatives: alternatives, testsValue: testsValue, page: page, isByID: isByID)
         // One inside a side is part of it, not one a page weighs.
         if isPage { page = page ?? (searched: "", walked: "") }
         var spelled: [String] = []
@@ -301,7 +306,7 @@ extension PredicateSQL {
         try withoutUnwrapping { (query: inout PredicateSQL) throws -> Void in try translate(sides.lhs, &query) }
         try translate(sides.rhs, &self)
         // What an `||` inside a side found says nothing of this one.
-        (equalities, orderings, alternatives, testsValue, page, isByID) = outside
+        (equalities, orderings, ranges, alternatives, testsValue, page, isByID) = outside
         // A page weighs searching for one `||` against walking its sort, and tests any other as it goes.
         isServed = isServed && columns.count <= Database.indexesPerTable && (!isPage || page == nil)
         if isServed {
@@ -312,7 +317,7 @@ extension PredicateSQL {
         let isValue: String = document.map { (document: String) -> String in Self.isValue(document) + " AND " } ?? ""
         func joined(_ isValue: String) -> String { "(" + spelled.map { (side: String) -> String in "(\(isValue)\(side))" }.joined(separator: " OR ") + ")" }
         let searched: String = joined(isValue)
-        if isServed, isPage { page = (searched: searched, walked: joined("")) }
+        if isServed, isPage || page == nil { page = (searched: searched, walked: joined("")) }
         return searched
     }
 
