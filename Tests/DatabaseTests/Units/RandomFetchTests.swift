@@ -85,6 +85,8 @@ import Versioning
         let title: String = "Entry 12"
         let predicates: [Predicate<Entry>?] = [nil, #Predicate { $0.title == title }, #Predicate { $0.title.contains(title) }] + (0..<10).map { (_: Int) -> Predicate<Entry>? in Self.predicate(using: &generator) }
         for _ in 0..<2 { _ = try context.fetch(Entry.self, where: predicates[1]) }
+        // Built before the others are asked for, as a table keeps only a few.
+        try database.commit()
         let sorts: [[SortDescriptor<Entry>]] = [
             [], [], [SortDescriptor(\Entry.rank)], [SortDescriptor(\Entry.rank, order: .reverse)], [SortDescriptor(\Entry.added)],
             [SortDescriptor(\Entry.kind, comparator: .lexical), SortDescriptor(\Entry.rank)],
@@ -183,24 +185,58 @@ import Versioning
         #expect(Self.gaveUp(context))
     }
 
-    /// Each save moves a match from one end of the sort to the other: a page that read its start before a save and its end after would
-    /// hold both, or neither.
-    @Test func aWalkThatGivesUpReadsOneSave() throws {
-        let database: Database = try Self.database { (id: Int) -> Bool in id == 5 }
-        let context: Database.Context = Database.Context(database)
-        let isDone: Mutex<Bool> = Mutex(false)
-        Thread.detachNewThread {
-            let writing: Database.Context = Database.Context(database)
-            for index: Int in 1...150 {
-                writing.insert([Self.entry(5, isMatch: index % 2 == 0), Self.entry(2_990, isMatch: index % 2 == 1)])
-                try? writing.save()
-            }
-            isDone.withLock { (isDone: inout Bool) -> Void in isDone = true }
+    /// An entry that says when it is read.
+    struct Watched: Codable, Identifiable {
+        let id: Int
+        var title: String
+        let added: Int
+
+        /// Run once, when an entry that matches is next read: the library also reads made-up ones, to learn the properties.
+        static let onRead: Mutex<(@Sendable () -> Void)?> = Mutex(nil)
+
+        init(id: Int, isMatch: Bool) {
+            self.id = id
+            title = isMatch ? "match" : "other"
+            added = id
         }
-        var found: Set<[Int]> = []
-        while !isDone.withLock({ (isDone: inout Bool) -> Bool in isDone }) { found.insert(try Self.page(in: context, limit: 10)) }
-        found.insert(try Self.page(in: context, limit: 10))
-        #expect(found.isSubset(of: [[5], [2_990]]) && found.contains([5]))
+
+        init(from decoder: any Decoder) throws {
+            let container: KeyedDecodingContainer<CodingKeys> = try decoder.container(keyedBy: CodingKeys.self)
+            id = try container.decode(Int.self, forKey: .id)
+            title = try container.decode(String.self, forKey: .title)
+            added = try container.decode(Int.self, forKey: .added)
+            guard title == "match" else { return }
+            Self.onRead.withLock { (onRead: inout (@Sendable () -> Void)?) -> (@Sendable () -> Void)? in
+                defer { onRead = nil }
+                return onRead
+            }?()
+        }
+    }
+
+    /// Another context moves the second match while the page reads its first, before it gives up its walk: the page still ends as the
+    /// container was when it began. In a file, as one in memory cannot be saved while it is read.
+    @Test func aWalkThatGivesUpReadsOneSave() throws {
+        let url: URL = FileManager.default.temporaryDirectory.appending(path: "\(UUID().uuidString).sqlite")
+        defer { for suffix: String in ["", "-wal", "-shm"] { try? FileManager.default.removeItem(atPath: url.path + suffix) } }
+        let database: Database = try Database(at: url)
+        defer { try? database.close() }
+        let context: Database.Context = Database.Context(database)
+        context.insert((0..<3_000).map { (id: Int) -> Watched in Watched(id: id, isMatch: id == 5 || id == 2_980) })
+        try context.save()
+        for _ in 0..<2 { _ = try context.fetch(Watched.self, sortedBy: [SortDescriptor(\Watched.added)], limit: 3) }
+        try database.commit()
+        func page() throws -> [Int] { try context.fetch(Watched.self, where: #Predicate { $0.title.contains("match") }, sortedBy: [SortDescriptor(\Watched.added)], limit: 10).map(\.id) }
+        let isSaved: Mutex<Bool> = Mutex(false)
+        Watched.onRead.withLock { (onRead: inout (@Sendable () -> Void)?) -> Void in
+            onRead = {
+                let writing: Database.Context = Database.Context(database)
+                writing.insert([Watched(id: 2_980, isMatch: false), Watched(id: 2_990, isMatch: true)])
+                isSaved.withLock { (isSaved: inout Bool) -> Void in isSaved = (try? writing.save()) != nil }
+            }
+        }
+        #expect(try page() == [5, 2_980])
+        #expect(isSaved.withLock { (isSaved: inout Bool) -> Bool in isSaved })
+        #expect(try page() == [5, 2_990])
         #expect(Self.gaveUp(context))
     }
 }
