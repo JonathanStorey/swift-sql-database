@@ -143,8 +143,8 @@ import Versioning
         app.insert(book)
         try app.save()
         let snapshots: [Database.Snapshot] = try upload(as: "1")
-        #expect(snapshots.count == 3)
-        let snapshot: Database.Snapshot = try #require(snapshots.first { $0.type == Database.Relationship.type })
+        #expect(snapshots.count == 3 && snapshots.count(where: \.isRelationship) == 1)
+        let snapshot: Database.Snapshot = try #require(snapshots.first { $0.isRelationship })
         let relationship: Database.Relationship = try snapshot.decode()
         #expect(relationship.property == "author")
         #expect(snapshot.id == .string(relationship.id.uuidString))
@@ -157,7 +157,7 @@ import Versioning
         try app.remove(jane, from: book.author)
         try app.save()
         let deletion: Database.Snapshot = try #require(try pending().first)
-        #expect(deletion.isDeleted && deletion.type == Database.Relationship.type)
+        #expect(deletion.isDeleted && deletion.isRelationship)
         #expect(try deletion.theirs?.decode(Database.Relationship.self).target == relationship.target)
     }
 

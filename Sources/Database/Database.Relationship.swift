@@ -141,9 +141,6 @@ extension Database {
             self.added = added
         }
 
-        /// The ``Snapshot/type`` of a relationship's snapshot, by which a server tells it from the values of an app.
-        public static var type: String { table }
-
         /// The table relationships are kept in, and the name they sync under.
         static let table: String = Database.tableName(for: Relationship.self)
 

@@ -11,8 +11,8 @@ extension Database {
     ///     let text: String? = try snapshot.value?.description          // JSON text, as an HTTP body takes it
     ///     let book: BookRequest = try snapshot.decode()                // a type of the server's own
     ///
-    /// A relationship made with `@Reference` or `@References` has no form of its own. It is a snapshot as any value is, whose
-    /// ``type`` is ``Relationship/type`` and which decodes as a ``Relationship``. The snapshots of the values it relates never
+    /// A relationship made with `@Reference` or `@References` has no form of its own. It is a snapshot as any value is, which
+    /// ``isRelationship`` tells apart and which decodes as a ``Relationship``. The snapshots of the values it relates never
     /// mention it.
     public struct Snapshot: Sendable {
         /// The name of the value's type, without its module: `"Book"`, or `"Order.Line"` for a nested type.
@@ -84,6 +84,9 @@ extension Database {
         /// Whether the value was deleted, so there is none to read.
         public var isDeleted: Bool { document == nil }
 
+        /// Whether this is a ``Relationship``, or the deletion of one, and not a value of the app's.
+        public var isRelationship: Bool { type == Relationship.table }
+
         /// The value as JSON, every field included, ones this version of the app does not know among them, or nil for a deletion.
         /// Read afresh each time.
         /// - Throws: `DecodingError` when what is stored is not valid.
@@ -111,7 +114,7 @@ extension Database {
         ///
         /// A deletion has no value, so this is what tells a server which values a deleted ``Relationship`` was between:
         ///
-        ///     if snapshot.isDeleted, let relationship: Database.Relationship = try snapshot.theirs?.decode() { … }
+        ///     if snapshot.isRelationship, snapshot.isDeleted, let relationship: Database.Relationship = try snapshot.theirs?.decode() { … }
         ///
         /// It is the version ``tag`` names, unless a later one arrived while the upload waited for its answer.
         public var theirs: Snapshot? {
