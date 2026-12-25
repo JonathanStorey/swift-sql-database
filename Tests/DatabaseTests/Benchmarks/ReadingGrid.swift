@@ -25,9 +25,11 @@ import Testing
         var date: Int
         /// The order they are stored in.
         var added: Int
+        /// In order within each of twenty runs, stored one after the other, as dates from as many devices are.
+        var logged: Int
         /// What only an index of no use to the others is on.
         var size: Int
-        var body: String = String(repeating: "Words ", count: 30)
+        var body: String
         @Reference var writer: Writer?
         @References var labels: [Label] = []
     }
@@ -56,10 +58,12 @@ import Testing
     /// A small grid in every run: each way finds what the context's own does. No time is compared.
     @Test func everyWayFindsTheSame() throws { try Self.fill(count: 400) }
 
-    /// The grid at 20,000 notes, printed where the way chosen takes half as long again as the quickest and 0.1 ms more.
-    @Test(.enabled(if: ProcessInfo.processInfo.environment["BENCHMARK"] != nil)) func theQuickestWayIsChosen() throws { try Self.fill(count: 20_000) }
+    /// The grid at 20,000 notes, printed where the way chosen takes half as long again as the quickest and 0.1 ms more. Of notes of 1.5
+    /// KB, whose table is slower to read, only by their own values.
+    @Test(.enabled(if: ProcessInfo.processInfo.environment["BENCHMARK"] != nil), arguments: [30, 250]) func theQuickestWayIsChosen(words: Int) throws { try Self.fill(count: 20_000, words: words) }
 
-    static func fill(count: Int) throws {
+    static func fill(count: Int, words length: Int = 30) throws {
+        let isLarge: Bool = length > 100
         let isTimed: Bool = count > 1_000
         let path: String = FileManager.default.temporaryDirectory.appending(path: "\(UUID().uuidString).sqlite").path(percentEncoded: false)
         defer { for suffix: String in ["", "-wal", "-shm"] { try? FileManager.default.removeItem(atPath: path + suffix) } }
@@ -70,7 +74,8 @@ import Testing
             let rank: Int = index &* 7_919 % count
             let kind: String = rank >= count - count / 20 ? "last" : index % 1_000 == count / 20 ? "rare" : index % 2 == 0 ? "common" : "other"
             let own: [Label] = (index % 4 == 0 ? [labels[0]] : []) + (index % 100 == 1 ? [labels[1]] : [])
-            return Note(title: "Note \(index)", kind: kind, rank: rank, date: index &* 6_101 % count, added: index, size: index % 97,
+            return Note(title: "Note \(index)", kind: kind, rank: rank, date: index &* 6_101 % count, added: index, logged: index % (count / 20) * 20 + index / (count / 20), size: index % 97,
+                        body: String(repeating: "Words ", count: length),
                         writer: index % 50 == 3 ? nil : writers[index % writers.count], labels: own + (index % 50 == 7 ? [] : [labels[2 + index % 20]]))
         }
         let saving: Database.Context = Database.Context(database)
@@ -80,10 +85,10 @@ import Testing
         try saving.save()
 
         let (rare, last, common, words): (String, String, String, String) = ("rare", "last", "common", "Note 1")
-        let (low, high): (Int, Int) = (count / 400, count / 5)
+        let (low, high, thirds): (Int, Int, Int) = (count / 400, count / 5, count * 2 / 3)
         let (writer, usual, seldom): (Writer, Label, Label) = (writers[7], labels[0], labels[1])
         let (name, label): (String, String) = (writer.name, seldom.name)
-        let conditions: [(name: String, predicate: Predicate<Note>?)] = [
+        var conditions: [(name: String, predicate: Predicate<Note>?)] = [
             ("everyone", nil),
             ("kind == rare", #Predicate { $0.kind == rare }),
             ("kind == last", #Predicate { $0.kind == last }),
@@ -91,6 +96,9 @@ import Testing
             ("rank < few", #Predicate { $0.rank < low }),
             ("rank > most", #Predicate { $0.rank > high }),
             ("added > most", #Predicate { $0.added > high }),
+            ("logged > most", #Predicate { $0.logged > high }),
+            ("rank > two thirds", #Predicate { $0.rank > thirds }),
+            ("logged > two thirds", #Predicate { $0.logged > thirds }),
             ("title.contains(some)", #Predicate { $0.title.contains(words) }),
             ("title.contains(none)", #Predicate { $0.title.contains("Page") }),
             ("kind == common && rank < few", #Predicate { $0.kind == common && $0.rank < low }),
@@ -106,6 +114,7 @@ import Testing
             ("!labels.isEmpty", #Predicate { !$0.labels.isEmpty }),
             ("kind == common && labels.contains(common)", #Predicate { $0.kind == common && $0.labels.contains(usual) }),
         ]
+        if isLarge { conditions.removeAll { (condition: (name: String, predicate: Predicate<Note>?)) -> Bool in condition.name.contains("writer") || condition.name.contains("labels") } }
         var slow: [(ratio: Double, line: String)] = []
         var cells: Int = 0
         for shape: Shape in Shape.allCases {
@@ -124,7 +133,7 @@ import Testing
                             edited.title += " again"
                             context.insert(edited)
                         }
-                        let title: String = "\(condition.name), \(shape.rawValue), \(indexes.rawValue), \(drafts) drafts"
+                        let title: String = "\(isLarge ? "large, " : "")\(condition.name), \(shape.rawValue), \(indexes.rawValue), \(drafts) drafts"
                         let (chosen, ways): (Reading, [(name: String, reading: Reading)]) = try Self.ways(shape, condition.predicate, in: context, isTimed: isTimed)
                         cells += 1
                         // Any 50 can be any.
@@ -139,7 +148,7 @@ import Testing
             }
         }
         if isTimed {
-            print("GRID \(slow.count) of \(cells) fetches take half as long again as the quickest way")
+            print("GRID \(slow.count) of \(cells) fetches\(isLarge ? " of large values" : "") take half as long again as the quickest way")
             for (_, line): (Double, String) in slow.sorted(by: { $0.ratio > $1.ratio }) { print(line) }
         }
     }
