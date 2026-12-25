@@ -180,7 +180,7 @@ import Testing
             func sendChanges(_ session: Database.Session) async throws {
                 while let upload: Database.Upload = try await session.uploads(limit: 1).first {
                     let answer: Database.Upload.Answer = try service.save(upload, inColumns: false)
-                    try await session.transaction { try $0.insert(answer, for: upload) }
+                    try await session.transaction { $0.insert(answer, for: upload) }
                 }
             }
         }
@@ -232,18 +232,96 @@ import Testing
     @Test func aTransactionSavesAllOrNothing() async throws {
         let (database, session, context): (Database, Database.Session, Database.Context) = try await manual()
         let author: String = author
-        for bad: String in ["{", "null"] {
-            await #expect(throws: (any Error).self) {
-                try await session.transaction { (batch: inout Database.Batch) throws -> Void in
-                    try batch.insert(json: #"{"id":7,"name":"Ann"}"#, type: author, id: "7", tag: Data("1".utf8))
-                    batch.insert(token: Data("1".utf8))
-                    try batch.insert(json: bad, type: author, id: "8", tag: Data("1".utf8))
-                }
+        await #expect(throws: TestService.Offline.self) {
+            try await session.transaction { (batch: inout Database.Batch) throws -> Void in
+                batch.insert(json: #"{"id":7,"name":"Ann"}"#, type: author, id: "7", tag: Data("1".utf8))
+                batch.insert(token: Data("1".utf8))
+                throw TestService.Offline()
             }
         }
-        await #expect(throws: DatabaseError.self) { try await session.transaction { try $0.delete(type: "_server", id: "1", tag: Data()) } }
+        // No value can have this type, so there is no row to say so.
+        await #expect(throws: DatabaseError.self) {
+            try await session.transaction { (batch: inout Database.Batch) throws -> Void in
+                batch.insert(json: #"{"id":7,"name":"Ann"}"#, type: author, id: "7", tag: Data("1".utf8))
+                batch.delete(type: "_server", id: "1", tag: Data())
+            }
+        }
         #expect(try context.fetch(Author.self).isEmpty)
         #expect(try await session.token == nil)
+        _ = database
+    }
+
+    /// A record that is not JSON holds up neither its page nor the token. Its row says so, and keeps the value it had until the
+    /// server sends another or the app saves its own over it.
+    @Test(arguments: ["{", "null", ""]) func anUnreadableRecordIsAFailureOfItsRow(json: String) async throws {
+        let (database, session, context): (Database, Database.Session, Database.Context) = try await manual()
+        let author: String = author
+        try await session.transaction { $0.insert(json: #"{"id":7,"name":"Ann"}"#, type: author, id: "7", tag: Data("1".utf8)) }
+        try await session.transaction { (batch: inout Database.Batch) throws -> Void in
+            batch.insert(json: json, type: author, id: "7", tag: Data("2".utf8))
+            batch.insert(json: json, type: author, id: "9", tag: Data("2".utf8))
+            batch.insert(json: #"{"id":8,"name":"Bob"}"#, type: author, id: "8", tag: Data("2".utf8))
+            batch.insert(token: Data("2".utf8))
+        }
+        #expect(try await session.token == Data("2".utf8))
+        #expect(try context.failures(of: Author.self) == [7: .invalidData, 9: .invalidData])
+        #expect(try context.fetch(Author.self, sortedBy: [SortDescriptor(\.id)]) == [ann, bob])
+        #expect(try await session.uploads().isEmpty)
+
+        // The app's next save replaces what could not be read, and the same version as before settles it too.
+        context.insert(Author(id: 9, name: "Cy"))
+        try context.save()
+        let upload: Database.Upload = try #require(try await session.uploads().first)
+        #expect(upload.change == .update(json: #"{"id":9,"name":"Cy"}"#, tag: Data("2".utf8)))
+        try await session.transaction { (batch: inout Database.Batch) throws -> Void in
+            batch.insert(.saved(tag: Data("3".utf8)), for: upload)
+            batch.insert(json: #"{"id":7,"name":"Ann"}"#, type: author, id: "7", tag: Data("3".utf8))
+        }
+        #expect(try await session.uploads().isEmpty)
+        #expect(try context.failures(of: Author.self).isEmpty)
+        #expect(try context.fetchCount(Author.self) == 3)
+
+        // A value with a change of its own keeps it, whether it was sent or not, and sends the app's next one.
+        for isSent: Bool in [false, true] {
+            context.insert(Author(id: 8, name: "Bobby \(isSent)"))
+            try context.save()
+            let sent: [Database.Upload] = isSent ? try await session.uploads() : []
+            let tag: Data = Data("4 \(isSent)".utf8)
+            try await session.transaction { $0.insert(json: json, type: author, id: "8", tag: tag) }
+            if isSent { try await session.transaction { $0.insert(.conflict, for: sent[0]) } }
+            #expect(try context.fetch(Author.self, id: 8)?.name == "Bobby \(isSent)")
+            #expect(try context.failure(of: Author.self, id: 8) == .invalidData)
+            #expect(try await session.uploads().isEmpty)
+            context.insert(Author(id: 8, name: "Robert"))
+            try context.save()
+            let next: Database.Upload = try #require(try await session.uploads().first)
+            #expect(next.change == .update(json: #"{"id":8,"name":"Robert"}"#, tag: tag))
+            try await session.transaction { $0.insert(.saved(tag: Data("5".utf8)), for: next) }
+        }
+
+        // One the server never had readable is nothing to give another server.
+        try await session.transaction { (batch: inout Database.Batch) throws -> Void in
+            batch.insert(json: json, type: author, id: "10", tag: Data("5".utf8))
+        }
+        try await session.transaction { $0.removeTags() }
+        #expect(try await session.uploads().map(\.id).sorted() == ["7", "8", "9"])
+        #expect(try context.failures(of: Author.self).isEmpty)
+        _ = database
+    }
+
+    /// Each refusal is a failure of the row by the same name, as text.
+    @Test(arguments: [
+        (Database.Upload.Answer.permissionDenied, "permissionDenied"), (.serverValidationFailed, "serverValidationFailed"),
+        (.recordTooLarge, "recordTooLarge"), (.serverRejected, "serverRejected"),
+    ]) func aRefusalIsKeptAsText(answer: Database.Upload.Answer, text: String) async throws {
+        let (database, session, context): (Database, Database.Session, Database.Context) = try await manual()
+        context.insert(ann)
+        try context.save()
+        let upload: Database.Upload = try #require(try await session.uploads().first)
+        try await session.transaction { $0.insert(answer, for: upload) }
+        #expect(try context.failure(of: Author.self, id: 7)?.rawValue == text)
+        #expect(try await session.uploads().isEmpty)
+        #expect(try context.fetch(Author.self) == [ann])
         _ = database
     }
 
@@ -253,14 +331,14 @@ import Testing
         context.insert(Book(id: UUID(uuidString: "00000000-0000-0000-0000-000000000001")!, title: "Emma", pages: 1))
         try context.save()
         let first: Database.Upload = try #require(try await session.uploads().first)
-        try await session.transaction { try $0.insert(.saved(tag: Data("1".utf8)), for: first) }
+        try await session.transaction { $0.insert(.saved(tag: Data("1".utf8)), for: first) }
         context.insert(Book(id: UUID(uuidString: first.id)!, title: "Emma", pages: 2))
         try context.save()
         let upload: Database.Upload = try #require(try await session.uploads().first)
         try await session.transaction { (batch: inout Database.Batch) throws -> Void in
-            if answerFirst { try batch.insert(.conflict, for: upload) }
-            try batch.insert(json: #"{"id":"\#(upload.id)","title":"Emma, a novel","pages":1}"#, type: upload.type, id: upload.id, tag: Data("2".utf8))
-            if !answerFirst { try batch.insert(.conflict, for: upload) }
+            if answerFirst { batch.insert(.conflict, for: upload) }
+            batch.insert(json: #"{"id":"\#(upload.id)","title":"Emma, a novel","pages":1}"#, type: upload.type, id: upload.id, tag: Data("2".utf8))
+            if !answerFirst { batch.insert(.conflict, for: upload) }
         }
         let book: Book = try #require(try context.fetch(Book.self).first)
         #expect(book.title == "Emma, a novel" && book.pages == 2)
@@ -279,8 +357,8 @@ import Testing
         let (database, session, context): (Database, Database.Session, Database.Context) = try await manual()
         try database.register(Page.self)
         try await session.transaction { (batch: inout Database.Batch) throws -> Void in
-            try batch.insert(json: #"{"id":7,"name":"Ann"}"#, type: "ServerScenarios.Author", id: "7", tag: Data("1".utf8))
-            try batch.insert(json: #"{"id":"7"}"#, type: "ServerScenarios.Tag", id: "7", tag: Data("1".utf8))
+            batch.insert(json: #"{"id":7,"name":"Ann"}"#, type: "ServerScenarios.Author", id: "7", tag: Data("1".utf8))
+            batch.insert(json: #"{"id":"7"}"#, type: "ServerScenarios.Tag", id: "7", tag: Data("1".utf8))
         }
         #expect(try context.fetch(Author.self, id: 7) == ann)
         #expect(try context.fetch(Tag.self, id: "7") == Tag(id: "7"))
@@ -288,13 +366,13 @@ import Testing
         try context.save()
         let upload: Database.Upload = try #require(try await session.uploads().first)
         try await session.transaction { (batch: inout Database.Batch) throws -> Void in
-            try batch.insert(.saved(tag: Data("1".utf8)), for: upload)
-            try batch.insert(json: #"{"number":4}"#, type: upload.type, id: "4", tag: Data("1".utf8))
+            batch.insert(.saved(tag: Data("1".utf8)), for: upload)
+            batch.insert(json: #"{"number":4}"#, type: upload.type, id: "4", tag: Data("1".utf8))
         }
         #expect(try context.fetch(Page.self, id: 4) == Page(number: 4))
         try await session.transaction { (batch: inout Database.Batch) throws -> Void in
             for (type, id): (String, String) in [("ServerScenarios.Author", "7"), ("ServerScenarios.Tag", "7"), (upload.type, "4"), (upload.type, "5")] {
-                try batch.delete(type: type, id: id, tag: Data("2".utf8))
+                batch.delete(type: type, id: id, tag: Data("2".utf8))
             }
         }
         #expect(try context.fetch(Author.self).isEmpty && context.fetch(Tag.self).isEmpty)
@@ -310,7 +388,7 @@ import Testing
         try context.save()
         for upload: Database.Upload in try await session.uploads() {
             try await session.transaction { (batch: inout Database.Batch) throws -> Void in
-                try batch.insert(.saved(tag: Data("1".utf8)), for: upload)
+                batch.insert(.saved(tag: Data("1".utf8)), for: upload)
                 batch.insert(token: Data("1".utf8))
             }
         }
@@ -318,7 +396,7 @@ import Testing
         #expect(try await session.token == Data("1".utf8))
 
         let author: String = author
-        try await session.transaction { try $0.removeTag(type: author, id: "7") }
+        try await session.transaction { $0.removeTag(type: author, id: "7") }
         #expect(try await session.uploads().map(\.change) == [.insert(json: #"{"id":7,"name":"Ann"}"#)])
         #expect(try await session.token == Data("1".utf8))
         try await session.transaction { $0.removeToken() }

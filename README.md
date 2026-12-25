@@ -331,7 +331,7 @@ struct BookServer: SyncableServer {
         let page: Page = try await api.changes(since: session.token)
         try await session.transaction { (batch: inout Database.Batch) throws -> Void in
             for book: Page.Book in page.books {
-                try batch.insert(json: book.json, type: "Book", id: book.id, tag: book.etag)
+                batch.insert(json: book.json, type: "Book", id: book.id, tag: book.etag)
             }
             batch.insert(token: page.token)
         }
@@ -340,7 +340,7 @@ struct BookServer: SyncableServer {
     func sendChanges(_ session: Database.Session) async throws {
         for upload: Database.Upload in try await session.uploads(limit: 50) {
             let answer: Database.Upload.Answer = try await api.send(upload)
-            try await session.transaction { try $0.insert(answer, for: upload) }
+            try await session.transaction { $0.insert(answer, for: upload) }
         }
     }
 }
@@ -348,7 +348,11 @@ struct BookServer: SyncableServer {
 
 - **An upload** says what to do: `.insert(json:)`, `.update(json:tag:)` or `.delete(tag:)`. Its `key` is for the server to keep with
   the value, so that one sent again after a lost answer is not saved twice.
-- **An answer** is `.saved(tag:)`, `.conflict` or `.refused(_:)`. After a conflict the database fetches, merges and sends again.
+- **An answer** is `.saved(tag:)`, `.conflict`, or a refusal such as `.recordTooLarge`. After a conflict the database fetches,
+  merges and sends again.
+- **A failure** of one record never throws. It is kept on the record's row as plain text, such as `recordTooLarge` or, for a
+  download that is not JSON, `invalidData`, and the app reads it with `failures(of:)`. `sync()` throws only when the server
+  cannot be reached.
 - **A relationship** is an upload of its own, `upload.relationship`. A server that keeps it as a column, such as `author_id`,
   gives the column back with `insert(_:replacing:of:added:tag:)`.
 - **A tag** is the server's own mark of a version, such as an ETag, and **the token** marks where its changes end. Both are

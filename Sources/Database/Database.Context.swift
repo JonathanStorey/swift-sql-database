@@ -621,6 +621,15 @@ extension Database.Context {
         try drafts.connection.withLock { (drafts: inout Database.Connection) throws -> Void in try drafts.insert(draft, into: type) }
     }
 
+    /// Receives a version of the record with `id` that cannot be read, for `failure`. On save the row keeps its value, stamped,
+    /// and uploads nothing until the server sends another version or the app saves the value again, over this one.
+    func insert(failure: Database.Failure, id: Database.Row.ID, tag: Data, type: String) throws {
+        try requireOpen()
+        try validate(type)
+        let draft: Database.Row = Database.Row(id: id, schema: nil, modified: Date(), failure: failure, theirs: Database.Row.unreadable, tag: tag)
+        try drafts.connection.withLock { (drafts: inout Database.Connection) throws -> Void in try drafts.insert(draft, into: type) }
+    }
+
     /// Receives the server's deletion of the record with `id` in `type`'s table, with the server's `tag`. On save a
     /// row with no edit here, or one deleted here too, is removed, and an edit made here merges against the deletion,
     /// which stamps ``Database/Failure/deletedOnServer`` so the app can restore it or let it go.

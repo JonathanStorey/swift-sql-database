@@ -33,6 +33,10 @@ extension Database {
         /// never mistaken for no change.
         static let tombstone: Data = Data([0x00])
 
+        /// What `theirs` holds for a server's version that could not be read, when none before it was: JSONB `{}`, which no value
+        /// decodes from, so the row can say why, and what the app saves next is an update of that version.
+        static let unreadable: Data = Data([0x0C])
+
         /// The `schema` of an app draft whose value, merged with a save by ``rebased(onto:using:)``, holds fields its type
         /// does not read. No type has it, so nothing takes the draft for one written whole by the app.
         static let merged: UUID = UUID(uuid: (0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0))

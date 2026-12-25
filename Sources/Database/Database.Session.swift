@@ -70,12 +70,15 @@ extension Database {
 
         /// Saves what `body` gives the batch, or none of it when `body` throws.
         ///
+        /// It throws only what `body` does, a database error, such as a full disk, or for a type that no value can have, such as an
+        /// empty one. A record that is wrong in itself is saved as a ``Failure`` on its row.
+        ///
         /// A download and an answer for the same value are saved one after the other. The token goes with the last, so ending
         /// between them, as in a crash, never skips a change.
         public func transaction(_ body: @Sendable (inout Batch) throws -> Void) throws {
             let database: Database = try open()
             try withExtendedLifetime(database) { () throws -> Void in
-                var batch: Batch = Batch(context)
+                var batch: Batch = Batch()
                 try body(&batch)
                 do {
                     try save(batch, in: database)
@@ -98,26 +101,27 @@ extension Database {
             }
             for change: Batch.Change in batch.changes {
                 switch change {
-                case .download(let theirs, let type, let text, let tag):
-                    let id: Row.ID = try context.id(text, of: theirs, type: type)
+                case .download(let version, let type, let text, let tag):
+                    let id: Row.ID = try context.id(text, of: (try? version.get()) ?? nil, type: type)
                     try prepare(type, id, asAnswer: false)
-                    try context.insert(theirs: theirs, id: id, tag: tag, type: type)
+                    switch version {
+                    case .success(let theirs): try context.insert(theirs: theirs, id: id, tag: tag, type: type)
+                    case .failure(let failure): try context.insert(failure: failure, id: id, tag: tag, type: type)
+                    }
                 case .answer(let answer, let upload):
                     let id: Row.ID = upload.pending.id
                     try prepare(upload.type, id, asAnswer: true)
                     let row: Row = Row(id: id, schema: nil, modified: Date(), upload: upload.pending.upload)
                     answered.all += 1
-                    switch answer {
-                    case .saved(let tag):
+                    if case .saved(let tag) = answer {
                         try context.insert(uploaded: row, tag: tag, type: upload.type)
-                        answered.settled += 1
-                    case .conflict:
+                    } else if let failure: Failure = answer.failure {
+                        try context.insert(failure: failure, uploaded: row, type: upload.type)
+                    } else {
                         try context.insert(conflicted: row, type: upload.type)
                         conflicts[upload.type, default: [:]].updateValue(upload.pending.upload.tag, forKey: id)
-                    case .refused(let failure):
-                        try context.insert(failure: failure, uploaded: row, type: upload.type)
-                        answered.settled += 1
                     }
+                    if answer != .conflict { answered.settled += 1 }
                 case .replacement(let targets, let property, let source, let added, let tag):
                     for (relationship, theirs): (Relationship, Data?) in try database.replacing(property, of: source, with: targets, added: added) {
                         let id: Row.ID = .string(relationship.id.uuidString)
@@ -125,6 +129,7 @@ extension Database {
                         try context.insert(theirs: theirs, id: id, tag: tag, type: Relationship.table)
                     }
                 case .removal(let value):
+                    if let value { try context.validate(value.type) }
                     try context.save()
                     isAnswer = [:]
                     let row: (type: String, id: Row.ID)? = try value.map { (value: (type: String, id: String)) throws -> (type: String, id: Row.ID) in
@@ -321,15 +326,15 @@ extension Database.Connection {
     }
 
     /// Makes `row`, or for nil every row, one the server never had: its value is a change made here, with no upload in flight, and a
-    /// row whose value was deleted is removed. For every row the token goes too, as it would skip what they are to meet again.
+    /// row whose value was deleted, or never read, is removed. For every row the token goes too, as it would skip what they are to meet again.
     fileprivate mutating func removeTags(of row: (type: String, id: Database.Row.ID)? = nil) throws {
         guard let handle: OpaquePointer = handle else { throw DatabaseError.closed }
         let condition: String = row == nil ? "" : " AND id = ?1"
         for table: String in try row.map({ (row: (type: String, id: Database.Row.ID)) -> [String] in [row.type] }) ?? tables() {
             for sql: String in [
-                #"DELETE FROM main."\#(table)" WHERE coalesce(ours, theirs, x'00') = x'00'"#,
+                #"DELETE FROM main."\#(table)" WHERE coalesce(ours, theirs, x'00') IN (x'00', x'\#(Database.Row.unreadable.map { String(format: "%02x", $0) }.joined())')"#,
                 // A value that its type cannot read stays so, whatever the server.
-                #"UPDATE main."\#(table)" SET ours = coalesce(ours, theirs), theirs = NULL, base = NULL, tag = NULL, upload = NULL, failure = CASE WHEN failure IN ('schemaMismatch', 'invalidData') THEN failure END WHERE (theirs IS NOT NULL OR tag IS NOT NULL OR upload IS NOT NULL OR failure IS NOT NULL)"#,
+                #"UPDATE main."\#(table)" SET ours = coalesce(ours, theirs), theirs = NULL, base = NULL, tag = NULL, upload = NULL, failure = CASE WHEN failure = 'schemaMismatch' THEN failure END WHERE (theirs IS NOT NULL OR tag IS NOT NULL OR upload IS NOT NULL OR failure IS NOT NULL)"#,
             ] {
                 guard let statement: OpaquePointer = try self.statement(ifTablesExist: sql + condition) else { break }
                 defer { sqlite3_reset(statement); sqlite3_clear_bindings(statement) }

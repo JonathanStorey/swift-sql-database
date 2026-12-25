@@ -5,7 +5,7 @@
 ///             let page: Page = try await api.changes(since: session.token)
 ///             try await session.transaction { (batch: inout Database.Batch) throws -> Void in
 ///                 for book: Page.Book in page.books {
-///                     try batch.insert(json: book.json, type: "Book", id: book.id, tag: book.etag)
+///                     batch.insert(json: book.json, type: "Book", id: book.id, tag: book.etag)
 ///                 }
 ///                 batch.insert(token: page.token)
 ///             }
@@ -15,7 +15,7 @@
 ///             for upload: Database.Upload in try await session.uploads(limit: 50) {
 ///                 let answer: Database.Upload.Answer = try await api.send(upload)
 ///                 try await session.transaction { (batch: inout Database.Batch) throws -> Void in
-///                     try batch.insert(answer, for: upload)
+///                     batch.insert(answer, for: upload)
 ///                 }
 ///             }
 ///         }

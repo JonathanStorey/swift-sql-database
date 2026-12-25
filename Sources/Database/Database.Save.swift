@@ -145,11 +145,21 @@ extension Database {
                                 return
                             }
                             guard let tag: Data = draft.tag else { return }
+                            if let failure: Failure = draft.failure {
+                                // A version that cannot be read: only its tag is taken, so what the app saves next replaces
+                                // it. Any upload in flight came before it.
+                                var row: Row = stored ?? draft
+                                row.theirs = row.theirs ?? draft.theirs
+                                row.tag = tag
+                                row.upload = nil
+                                row.failure = failure
+                                return try connection.persist(row, over: stored, in: table)
+                            }
                             // The server's version, or its deletion.
                             let theirs: Data? = draft.theirs
                             var written: Row? = nil
                             if var row: Row = stored {
-                                if theirs != row.theirs { row.failure = nil }
+                                if theirs != row.theirs || row.failure == .invalidData { row.failure = nil }
                                 if row.upload != nil {
                                     // An upload is in flight, and only its answer says whether this version already
                                     // holds what was sent: it waits beside the app's value, unmerged, from the version

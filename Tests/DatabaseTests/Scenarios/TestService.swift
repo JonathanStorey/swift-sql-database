@@ -28,7 +28,7 @@ final class TestService: Sendable {
         var fetches: Int = 0
         /// How many saves to take and then lose the answer of.
         var losses: Int = 0
-        var refusals: [String: Database.Failure] = [:]
+        var refusals: [String: Database.Upload.Answer] = [:]
         /// Another device's change just before each save, so that none ever names the live version.
         var isContested: Bool = false
         /// Whether a relationship is removed from a column only of the version its tag names, as of any other value.
@@ -66,7 +66,7 @@ final class TestService: Sendable {
             let verb: String = switch upload.change { case .insert: "insert"; case .update: "update"; case .delete: "delete" }
             state.log.append("\(verb) \(upload.relationship?.property ?? upload.type)")
             if let answer: Database.Upload.Answer = state.answers[upload.key] { return answer }
-            if let failure: Database.Failure = state.refusals[upload.id] { return .refused(failure) }
+            if let refusal: Database.Upload.Answer = state.refusals[upload.id] { return refusal }
             let answer: Database.Upload.Answer = inColumns && upload.relationship != nil ? try state.relate(upload) : state.save(upload, checkingReferences: inColumns)
             if case .saved = answer { state.answers[upload.key] = answer }
             if state.losses > 0 {
@@ -142,15 +142,15 @@ struct RecordServer: SyncableServer {
 
     func fetchChanges(_ session: Database.Session) async throws {
         try await session.download(from: service) { (batch: inout Database.Batch, end: TestService.End, record: TestService.Record) throws -> Void in
-            guard let json: String = record.json else { return try batch.delete(type: end.type, id: end.id, tag: record.tag) }
-            try batch.insert(json: json, type: end.type, id: end.id, tag: record.tag)
+            guard let json: String = record.json else { return batch.delete(type: end.type, id: end.id, tag: record.tag) }
+            batch.insert(json: json, type: end.type, id: end.id, tag: record.tag)
         }
     }
 
     func sendChanges(_ session: Database.Session) async throws {
         for upload: Database.Upload in try await session.uploads(limit: limit) {
             let answer: Database.Upload.Answer = try service.save(upload, inColumns: false)
-            try await session.transaction { try $0.insert(answer, for: upload) }
+            try await session.transaction { $0.insert(answer, for: upload) }
         }
     }
 }
@@ -171,10 +171,10 @@ struct RecordServer: SyncableServer {
 
     func fetchChanges(_ session: Database.Session) async throws {
         try await session.download(from: service) { (batch: inout Database.Batch, end: TestService.End, record: TestService.Record) throws -> Void in
-            guard let json: String = record.json else { return try batch.delete(type: end.type, id: end.id, tag: record.tag) }
-            try batch.insert(json: json, type: end.type, id: end.id, tag: record.tag)
+            guard let json: String = record.json else { return batch.delete(type: end.type, id: end.id, tag: record.tag) }
+            batch.insert(json: json, type: end.type, id: end.id, tag: record.tag)
             for (property, targets): (String, [TestService.End]) in record.columns {
-                try batch.insert(targets, replacing: property, of: end, added: Date(), tag: record.tag)
+                batch.insert(targets, replacing: property, of: end, added: Date(), tag: record.tag)
             }
         }
     }
@@ -182,7 +182,7 @@ struct RecordServer: SyncableServer {
     func sendChanges(_ session: Database.Session) async throws {
         for upload: Database.Upload in try await session.uploads(limit: 1) {
             let answer: Database.Upload.Answer = try service.save(upload, inColumns: true)
-            try await session.transaction { try $0.insert(answer, for: upload) }
+            try await session.transaction { $0.insert(answer, for: upload) }
         }
     }
 }
