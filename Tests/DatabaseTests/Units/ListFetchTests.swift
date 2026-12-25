@@ -582,6 +582,9 @@ import Versioning
                 #expect(try isWhole(#Predicate { $0.rank > rank }) == isMany)
                 #expect(try isWhole(#Predicate { $0.rank > rank }, isCount: true) == false)
             }
+            // The score follows the order they were added in.
+            #expect(try isWhole(#Predicate { $0.score > 300 }) == false)
+            #expect(try context.fetch(Item.self, where: #Predicate { $0.score > 300 }).count == 2_700)
             // Two at the start of the walk, and the others past where it stops.
             for limit: Int in [1, 2, 3, 12, 50] {
                 #expect(try context.fetch(Item.self, where: #Predicate { $0.tags.contains("z") }, sortedBy: byScore, limit: limit).map(\.id) == Array(([1, 2] + (2_991...3_000)).prefix(limit)))

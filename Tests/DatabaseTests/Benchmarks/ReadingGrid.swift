@@ -23,6 +23,8 @@ import Testing
         /// Two orders of the notes, neither the one they are stored in.
         var rank: Int
         var date: Int
+        /// The order they are stored in.
+        var added: Int
         /// What only an index of no use to the others is on.
         var size: Int
         var body: String = String(repeating: "Words ", count: 30)
@@ -68,7 +70,7 @@ import Testing
             let rank: Int = index &* 7_919 % count
             let kind: String = rank >= count - count / 20 ? "last" : index % 1_000 == count / 20 ? "rare" : index % 2 == 0 ? "common" : "other"
             let own: [Label] = (index % 4 == 0 ? [labels[0]] : []) + (index % 100 == 1 ? [labels[1]] : [])
-            return Note(title: "Note \(index)", kind: kind, rank: rank, date: index &* 6_101 % count, size: index % 97,
+            return Note(title: "Note \(index)", kind: kind, rank: rank, date: index &* 6_101 % count, added: index, size: index % 97,
                         writer: index % 50 == 3 ? nil : writers[index % writers.count], labels: own + (index % 50 == 7 ? [] : [labels[2 + index % 20]]))
         }
         let saving: Database.Context = Database.Context(database)
@@ -88,6 +90,7 @@ import Testing
             ("kind == common", #Predicate { $0.kind == common }),
             ("rank < few", #Predicate { $0.rank < low }),
             ("rank > most", #Predicate { $0.rank > high }),
+            ("added > most", #Predicate { $0.added > high }),
             ("title.contains(some)", #Predicate { $0.title.contains(words) }),
             ("title.contains(none)", #Predicate { $0.title.contains("Page") }),
             ("kind == common && rank < few", #Predicate { $0.kind == common && $0.rank < low }),

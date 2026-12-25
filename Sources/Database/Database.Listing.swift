@@ -238,7 +238,8 @@ extension Database.Connection {
     /// would open. Where that is not known, SQLite counts them in the index, only as far as the choice needs.
     ///
     /// - A count reads an index alone when one holds all it tests, and never opens a value.
-    /// - An equality searches its index. A range, or an `||`, does when it finds at most a fifth of the table.
+    /// - An equality searches its index. A range, or an `||`, does when it finds at most a fifth of the table, and a range also where
+    ///   its values follow the order they were added in.
     /// - A page of the first few in an index's order walks it, testing each value, unless its `||` or its test of a relationship finds
     ///   so few that sorting them is quicker: where their number squared is the limit times how many values there are. The 50 newest
     ///   notes with a label a few have are found by listing those few. When a quarter have it, the walk stops after about 200.
@@ -274,6 +275,24 @@ extension Database.Connection {
             guard stepped == SQLITE_ROW else { throw DatabaseError(code: stepped, handle: handle) }
             return sqlite3_column_int64(count, 0) <= most
         }
+        /// Whether the first rows `list` finds, by their numbers, mostly lie beside the one before, so opening them reads the same page.
+        func isInOrder(_ list: String, _ predicate: PredicateSQL, _ connection: inout Database.Connection) throws -> Bool {
+            guard let handle: OpaquePointer = connection.handle else { throw DatabaseError.closed }
+            let statement: OpaquePointer = try connection.statement(listing: connection.related(to: predicate) + list + " LIMIT ?\(predicate.arguments.count + 1)")
+            defer { sqlite3_reset(statement); sqlite3_clear_bindings(statement) }
+            let code: Int32 = try Self.bind(predicate.arguments + [Int64(200)], to: statement)
+            guard code == SQLITE_OK else { throw DatabaseError(code: code, handle: handle) }
+            var (last, near, read): (Int64, Int, Int) = (0, 0, 0)
+            var stepped: Int32 = sqlite3_step(statement)
+            while stepped == SQLITE_ROW {
+                let row: Int64 = sqlite3_column_int64(statement, 0)
+                if (row - last).magnitude <= 8 { near += 1 }
+                (last, read) = (row, read + 1)
+                stepped = sqlite3_step(statement)
+            }
+            guard stepped == SQLITE_DONE else { throw DatabaseError(code: stepped, handle: handle) }
+            return near * 2 > read
+        }
         let saved: String = #"container."\#(table)""#
         // Whether an index serves each side of an `||`.
         var isServed: Bool = false
@@ -304,13 +323,13 @@ extension Database.Connection {
             if isPage {
                 // Drafts and settled rows are read whole before the first, which says nothing of how far the walk went.
                 // Testing a relationship of each takes more.
-                var steps: Double = count * (predicate?.choices.isEmpty ?? true ? 2 : 40)
+                var steps: Double = count * (predicate?.choices.isEmpty ?? true ? 1 : 40)
                 if changed.contains(table) { steps += try rows(#"main."\#(table)""#, &self) * 40 }
                 if settled.contains(table) { steps += try rows(#"temp."\#(table).settled""#, &self) * 40 }
                 return indexed(predicate, steps: Int32(clamping: Int64(steps) + 1_000), most: selected?.walking == nil || changed.contains(table) || settled.contains(table) ? nil : most)
             }
         }
-        // Everything, or all from one value on, is no quicker sorted than opened in an index's order.
+        // Everything, or all from one value on, in an index's order: sorting them instead is quicker only in a large table.
         if limit == nil, let first: String = order.isEmpty ? nil : Database.indexColumns(sortedBy: order)[0], predicate?.orderings.contains(first) ?? true, try isIndexed([first], of: table) { return indexed(predicate) }
         guard let predicate else { return Self.whole(table, where: nil) }
 
@@ -320,7 +339,9 @@ extension Database.Connection {
         if isServed || range != nil {
             if isCount || limit != nil && order.isEmpty { return indexed(predicate) }
             let found: String = isServed ? predicate.condition : Self.test(nil) + " AND " + (range.flatMap { (range: String) -> String? in predicate.ranges[range] } ?? predicate.condition)
-            return try isShort("SELECT 1 FROM \(shown) WHERE \(found)", predicate, most: Int64(rows(saved, &self) / 5), &self) ? indexed(predicate) : Self.whole(table, where: predicate)
+            if try isShort("SELECT 1 FROM \(shown) WHERE \(found)", predicate, most: Int64(rows(saved, &self) / 5), &self) { return indexed(predicate) }
+            // Values that follow the order they were added in, as dates do, are opened in the table's order.
+            return try !isServed && isInOrder("SELECT rowid FROM \(shown) WHERE \(found)", predicate, &self) ? indexed(predicate) : Self.whole(table, where: predicate)
         }
         // No index holds what an `||` tests of each side, or a test that reads no stored value or more than those.
         guard !predicate.testsValue, !predicate.values.isEmpty else { return Self.whole(table, where: predicate) }
