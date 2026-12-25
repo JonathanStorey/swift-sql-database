@@ -519,6 +519,8 @@ extension Scenarios {
                     try database.mainContext.save()
                     #expect(try isKept(Data([1]), in: database))
                 }
+                // The save tells the main context on the main queue, which holds the database while it does.
+                for _ in 0..<500 where FileManager.default.fileExists(atPath: directory.path()) { try await Task.sleep(for: .milliseconds(10)) }
                 #expect(!FileManager.default.fileExists(atPath: directory.path()))
             }
         }
