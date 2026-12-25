@@ -724,6 +724,9 @@ struct Benchmarks {
             Benchmark.check("Fetch lastName == name || age > 98 of 20,000\(suffix)", nanoseconds: fetch)
             let page: Double = try nanoseconds(3) { sink &+= try context.fetch(Person.self, where: few, sortedBy: byAge, limit: 50).count }
             Benchmark.check("First 50 by age, lastName == name || age > 98 of 20,000\(suffix)", nanoseconds: page)
+            let broad: Predicate<Person> = #Predicate { $0.lastName == name || $0.age > 10 }
+            let filled: Double = try nanoseconds(10) { sink &+= try context.fetch(Person.self, where: broad, sortedBy: byAge, limit: 50).count }
+            Benchmark.check("First 50 by age, lastName == name || age > 10 of 20,000\(suffix)", nanoseconds: filled)
             #expect(sink > 0)
         }
     }

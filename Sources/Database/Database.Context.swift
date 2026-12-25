@@ -476,7 +476,8 @@ extension Database.Context {
     /// builds it. From then on, in this launch and later ones, a fetch of that shape searches the index for the
     /// values the predicate selects, and reads a sorted page in order, stopping at `limit`. A table keeps at most six,
     /// and one no fetch has asked for in a launch gives way to a new shape. When `predicate` is an `||` whose every side can use
-    /// an index, each side gets its own, except in a sorted page, which tests the values in order until it is full.
+    /// an index, each side gets its own. A sorted page of one gets the sort's first, and the sides' only if it goes through many
+    /// values before it is full. It then reads whichever is quicker for what the sides find.
     /// - Throws: A ``DatabaseError`` when the database cannot run `predicate` or a descriptor of `sort` exactly as Swift
     ///   does, such as one that reads a computed property or sorts by an enum, or when `limit` is negative, before
     ///   anything is read; a database error reading; or an error decoding a version being merged.
@@ -489,9 +490,10 @@ extension Database.Context {
         if let limit, limit < 0 {
             throw DatabaseError(code: SQLITE_MISUSE, message: "A fetch of \(T.self) asked for a negative limit, \(limit).")
         }
+        let isPage: Bool = !sort.isEmpty && limit != nil
         // Translated before the drafts' lock, so a predicate SQLite cannot run throws without waiting.
         let condition: PredicateSQL? = try predicate.map { (predicate: Predicate<T>) throws -> PredicateSQL in
-            try PredicateSQL(predicate, on: Database.Connection.document, isPage: !sort.isEmpty && limit != nil)
+            try PredicateSQL(predicate, on: Database.Connection.document, isPage: isPage)
         }
         let order: [String] = try sort.map { (descriptor: SortDescriptor<T>) throws -> String in
             guard let term: String = descriptor.sql(on: Database.Connection.document) else {
@@ -510,22 +512,24 @@ extension Database.Context {
             columns.append(ordering)
         }
         let table: String = Database.tableName(for: type)
-        for columns: [String] in [columns] + (condition?.alternatives ?? []) { container.index(columns, on: table) }
+        for columns: [String] in [columns] + (isPage ? [] : condition?.alternatives ?? []) { container.index(columns, on: table) }
         for (related, columns): (any (Codable & SendableMetatype).Type, [String]) in condition?.related ?? [] { container.index(columns, on: Database.tableName(for: related)) }
-        return try drafts.connection.withLock { (drafts: inout Database.Connection) throws -> [T] in
+        let (values, isFar): ([T], Bool) = try drafts.connection.withLock { (drafts: inout Database.Connection) throws -> ([T], Bool) in
             // One snapshot of the container for server merges and the query, so both read the same commit.
-            try drafts.snapshot { (drafts: inout Database.Connection) throws -> [T] in
+            try drafts.snapshot { (drafts: inout Database.Connection) throws -> ([T], Bool) in
                 let schema: Database.Schema = try update(type, drafts: &drafts)
                 for (related, _): (any (Codable & SendableMetatype).Type, [String]) in condition?.related ?? [] { _ = try update(related, drafts: &drafts) }
                 let linking: Linking? = schema.relationships.isEmpty ? nil : Linking(value: (type: schema.table, id: "", relationships: schema.relationships), isDecoding: true)
                 // Nothing else holds the values, as in `value(of:key:drafts:)`.
                 nonisolated(unsafe) var values: [T] = []
-                try Linking.$current.withValue(linking) { () throws -> Void in
+                let isFar: Bool = try Linking.$current.withValue(linking) { () throws -> Bool in
                     try drafts.forEachValue(of: type, in: schema.table, where: condition, orderedBy: order, limit: limit) { (_: Database.Row.ID, value: T) -> Void in values.append(value) }
                 }
-                return values
+                return (values, isFar)
             }
         }
+        if isFar { for columns: [String] in condition?.alternatives ?? [] { container.index(columns, on: table) } }
+        return values
     }
 
     /// Counts matching values without decoding them. Unreadable ones count,

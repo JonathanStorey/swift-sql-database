@@ -71,6 +71,9 @@ struct PredicateSQL {
     /// Whether `condition` itself tests that a row holds a value, as each side of an `||` an index serves does. A query that tests it
     /// again opens every row to do so.
     private(set) var testsValue: Bool = false
+    /// For a page's `||` with ``alternatives``, how `condition` spells it, to search their indexes, and how it is spelled to walk the
+    /// sort's instead: see ``Database/Connection/fastest(_:in:orderedBy:limit:)``.
+    private var page: (searched: String, walked: String)? = nil
     /// Each type the predicate reads through a relationship, once for each test it makes of it, with the columns of the index that
     /// serves the test.
     private(set) var related: [(type: any (Codable & SendableMetatype).Type, columns: [String])] = []
@@ -102,8 +105,8 @@ struct PredicateSQL {
     /// `predicate` as a condition on the JSONB that the SQL `document` holds, such as a column of each row. Its name
     /// must not be one of `json_each`'s columns, such as `value`, which a list's subquery would read instead.
     ///
-    /// `isPage` says that the query is sorted and limited. An `||` is then tested along the sort's index, which stops at the limit,
-    /// rather than searched for through ``alternatives``.
+    /// `isPage` says that the query is sorted and limited. An `||` can then be tested along the sort's index too, which stops at the
+    /// limit: see ``walking``.
     ///
     /// - Throws: A ``DatabaseError`` naming the first part SQLite cannot run as Swift does.
     init<Input: Decodable>(_ predicate: Predicate<Input>, on document: String, isPage: Bool = false) throws {
@@ -130,7 +133,10 @@ struct PredicateSQL {
         }
         choices = zip(choices, isEach).filter { (_, isEach: Bool) -> Bool in !isEach }.map(\.0)
         // What must hold beside an `||` is searched for instead, where it can be.
-        if isByID || !equalities.isEmpty || !orderings.isEmpty { alternatives = [] }
+        if isByID || !equalities.isEmpty || !orderings.isEmpty {
+            if let walking { (condition, page, testsValue) = (walking.condition, nil, false) }
+            alternatives = []
+        }
     }
 }
 
@@ -146,6 +152,16 @@ extension PredicateSQL {
     var testingEach: PredicateSQL {
         var query: PredicateSQL = self
         for (listed, _, tested, _): (String, String, String, Bool) in choices { query.condition = query.condition.replacingOccurrences(of: listed, with: tested) }
+        return query
+    }
+
+    /// The same rows of a page, by testing each value along its sort, rather than searching for each side of its `||`. Nil when it has
+    /// none to search for.
+    var walking: PredicateSQL? {
+        guard let page else { return nil }
+        var query: PredicateSQL = self
+        query.condition = condition.replacingOccurrences(of: page.searched, with: page.walked)
+        (query.page, query.testsValue) = (nil, false)
         return query
     }
 
@@ -236,7 +252,7 @@ extension PredicateSQL {
     fileprivate mutating func terms(of expression: Any) throws -> [String] {
         let expression: any SQLExpression = try part(expression)
         if let (lhs, rhs): (Any, Any) = expression.conjunction { return try terms(of: lhs) + terms(of: rhs) }
-        if !isRelated, !isPage, let sides: (lhs: Any, rhs: Any) = expression.disjunction { return [try either(sides)] }
+        if !isRelated, let sides: (lhs: Any, rhs: Any) = expression.disjunction { return [try either(sides)] }
         let term: String = try expression.term(in: &self)
         // A row is found by its id through the table's own index.
         if term == idTest {
@@ -259,7 +275,9 @@ extension PredicateSQL {
     ///
     /// SQLite takes an index that leaves deletions out only where the side itself does, whatever is tested beside the `||`.
     private mutating func either(_ sides: (lhs: Any, rhs: Any)) throws -> String {
-        let outside = (equalities: equalities, orderings: orderings, alternatives: alternatives, testsValue: testsValue, isByID: isByID)
+        let outside = (equalities: equalities, orderings: orderings, alternatives: alternatives, testsValue: testsValue, page: page, isByID: isByID)
+        // One inside a side is part of it, not one a page weighs.
+        if isPage { page = page ?? (searched: "", walked: "") }
         var spelled: [String] = []
         var columns: [[String]] = []
         var isServed: Bool = true
@@ -280,15 +298,19 @@ extension PredicateSQL {
         try withoutUnwrapping { (query: inout PredicateSQL) throws -> Void in try translate(sides.lhs, &query) }
         try translate(sides.rhs, &self)
         // What an `||` inside a side found says nothing of this one.
-        (equalities, orderings, alternatives, testsValue, isByID) = outside
-        isServed = isServed && columns.count <= Database.indexesPerTable
+        (equalities, orderings, alternatives, testsValue, page, isByID) = outside
+        // A page weighs searching for one `||` against walking its sort, and tests any other as it goes.
+        isServed = isServed && columns.count <= Database.indexesPerTable && (!isPage || page == nil)
         if isServed {
             testsValue = true
             if alternatives.isEmpty { alternatives = columns }
         }
         let document: String? = isServed ? variable.flatMap { (variable: PredicateExpressions.VariableID) -> String? in scopes[variable]?.document } : nil
         let isValue: String = document.map { (document: String) -> String in Self.isValue(document) + " AND " } ?? ""
-        return "(" + spelled.map { (side: String) -> String in "(\(isValue)\(side))" }.joined(separator: " OR ") + ")"
+        func joined(_ isValue: String) -> String { "(" + spelled.map { (side: String) -> String in "(\(isValue)\(side))" }.joined(separator: " OR ") + ")" }
+        let searched: String = joined(isValue)
+        if isServed, isPage { page = (searched: searched, walked: joined("")) }
+        return searched
     }
 
     /// `read` as an index column, when it is a stored value of the predicate's own value, of `type`, compared with
