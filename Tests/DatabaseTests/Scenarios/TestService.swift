@@ -31,6 +31,8 @@ final class TestService: Sendable {
         var refusals: [String: Database.Failure] = [:]
         /// Another device's change just before each save, so that none ever names the live version.
         var isContested: Bool = false
+        /// Whether a relationship is removed from a column only of the version its tag names, as of any other value.
+        var checksColumns: Bool = false
     }
 
     struct Offline: Error {}
@@ -118,7 +120,9 @@ extension TestService.State {
         }
         guard source.json != nil else { return .saved(tag: source.tag) }
         var column: [TestService.End] = (source.columns[relationship.property] ?? []).filter { $0 != relationship.target }
-        if case .delete = upload.change {} else {
+        if case .delete(let tag) = upload.change {
+            guard !checksColumns || tag == source.tag else { return .conflict }
+        } else {
             #expect(records[relationship.target] != nil, "\(relationship.target) is not saved yet.")
             if relationship.property == "author" { column = [] }
             column.append(relationship.target)

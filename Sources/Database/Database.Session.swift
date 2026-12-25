@@ -234,20 +234,22 @@ extension Database {
     }
 
     /// What changes when `targets` are all the server lists for `property` of `source`: each relationship to insert, with its
-    /// JSONB, or to delete, with none. Those it already had stay as they are, and so do those it never had.
+    /// JSONB, or to delete, with none. Those made here that it never had are not among them.
     fileprivate func replacing(_ property: String, of source: Relationship.End, with targets: [Relationship.End], added: Date) throws -> [(relationship: Relationship, theirs: Data?)] {
         try transaction { (connection: inout Connection) throws -> [(relationship: Relationship, theirs: Data?)] in
             var changes: [(relationship: Relationship, theirs: Data?)] = []
-            func isOnServer(_ id: UUID) throws -> Bool {
-                try connection.fetch(id: .string(id.uuidString), in: Relationship.table)?.theirs != nil
+            /// The server's version of a relationship as kept here, nil for one it never had.
+            func theirs(_ id: UUID) throws -> Data? {
+                try connection.fetch(id: .string(id.uuidString), in: Relationship.table)?.theirs
             }
             for (index, target): (Int, Relationship.End) in targets.enumerated() {
                 // A millisecond apart, as a `@References` is in the order they were added.
                 let relationship: Relationship = Relationship(source: source, property: property, target: target, added: added.addingTimeInterval(Double(index) / 1000))
-                if try !isOnServer(relationship.id) { changes.append((relationship: relationship, theirs: try JSONBEncoder().encode(relationship))) }
+                // One it had stays as it is, but for the tag, which is now that of this version.
+                changes.append((relationship: relationship, theirs: try theirs(relationship.id) ?? JSONBEncoder().encode(relationship)))
             }
             for relationship: Relationship.Undated in try connection.relationships(of: source, property: property) where !targets.contains(relationship.target) {
-                if try isOnServer(relationship.id) { changes.append((relationship: Relationship(source: source, property: property, target: relationship.target), theirs: nil)) }
+                if try theirs(relationship.id) != nil { changes.append((relationship: Relationship(source: source, property: property, target: relationship.target), theirs: nil)) }
             }
             return changes
         }

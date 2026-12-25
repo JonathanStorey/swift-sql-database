@@ -27,13 +27,16 @@ import Testing
     let ann: Author = Author(id: 7, name: "Ann")
     let bob: Author = Author(id: 8, name: "Bob")
 
-    /// Whether a server keeps relationships as records or as columns.
-    enum Kind: CaseIterable { case records, columns }
+    /// Whether a server keeps relationships as records, or as columns, which may also check the version they are of.
+    enum Kind: CaseIterable { case records, columns, checkedColumns }
 
     private func server(_ kind: Kind) async -> any SyncableServer {
         switch kind {
-        case .records: RecordServer(service: service)
-        case .columns: await ColumnServer(service: service)
+        case .records: return RecordServer(service: service)
+        case .columns: return await ColumnServer(service: service)
+        case .checkedColumns:
+            service.with { $0.checksColumns = true }
+            return await ColumnServer(service: service)
         }
     }
 
@@ -86,7 +89,7 @@ import Testing
     }
 
     /// One upload at a time, each in the order a server with foreign keys needs, which its columns check too.
-    @Test(arguments: Kind.allCases) func uploadsComeInASafeOrder(on kind: Kind) async throws {
+    @Test(arguments: [Kind.records, .columns]) func uploadsComeInASafeOrder(on kind: Kind) async throws {
         let phone: Database = try Database(server: await server(kind))
         let context: Database.Context = Database.Context(phone)
         let book: Book = Book(title: "Emma")
