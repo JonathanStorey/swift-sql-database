@@ -63,9 +63,17 @@ extension Database {
             let database: Database = try open()
             return try withExtendedLifetime(database) { () throws -> [Upload] in
                 try context.fetchPending(limit: limit, excluding: conflicts).compactMap { (pending: (type: String, row: Row)) throws -> Upload? in
-                    try Upload(type: pending.type, row: pending.row)
+                    try Upload(type: pending.type, row: pending.row, assetsDirectory: database.assetsDirectory)
                 }
             }
+        }
+
+        /// Whether the file a value's JSON names, `"<value>/<checksum>.asset"`, is here already, for a server that downloads files one at a time.
+        ///
+        ///     if try await !session.hasAsset(name) { files["scan"] = try await api.download(name) }
+        public func hasAsset(_ name: String) throws -> Bool {
+            guard let directory: URL = try open().assetsDirectory, name.isAssetPath else { return false }
+            return FileManager.default.fileExists(atPath: directory.appending(path: name).path(percentEncoded: false))
         }
 
         /// Saves what `body` gives the batch, or none of it when `body` throws.
@@ -101,11 +109,11 @@ extension Database {
             }
             for change: Batch.Change in batch.changes {
                 switch change {
-                case .download(let version, let type, let text, let tag):
+                case .download(let version, let type, let text, let tag, let assets):
                     let id: Row.ID = try context.id(text, of: (try? version.get()) ?? nil, type: type)
                     try prepare(type, id, asAnswer: false)
                     switch version {
-                    case .success(let theirs): try context.insert(theirs: theirs, id: id, tag: tag, type: type)
+                    case .success(let theirs): try context.insert(theirs: theirs, id: id, tag: tag, type: type, assets: assets)
                     case .failure(let failure): try context.insert(failure: failure, id: id, tag: tag, type: type)
                     }
                 case .answer(let answer, let upload):

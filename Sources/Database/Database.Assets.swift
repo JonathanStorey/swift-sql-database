@@ -52,11 +52,16 @@ extension Database {
     /// and what an app still shows of an old version stays for that day.
     struct Assets: Sendable {
         let directory: URL
-        /// The names of the properties, in the JSON.
-        let properties: Set<String>
+        /// The names of the properties, in the JSON, and whether the content of each merges.
+        let properties: [String: Bool]
 
         /// How long a note is left alone.
         static let age: TimeInterval = 86_400
+
+        init(directory: URL, properties: [String: Bool]) {
+            self.directory = directory
+            self.properties = properties
+        }
 
         /// Those of `schema`, nil when it has none or nothing is stored.
         /// - Throws: `DecodingError` for one that is not on the stored value itself, as a server keeps each beside the record.
@@ -69,16 +74,19 @@ extension Database {
                 default: 0
                 }
             }
-            var properties: Set<String> = []
+            var properties: [String: Bool] = [:]
             if case .object(let fields, _) = schema {
-                for (name, value): (String, JSONSchema) in fields where value.annotations.contains(.keyword("asset")) { properties.insert(name) }
+                for (name, value): (String, JSONSchema) in fields {
+                    // Equal whatever its values, so this finds either.
+                    guard let index: Set<JSONAnnotation>.Index = value.annotations.firstIndex(of: .keyword("asset")), case .keyword(_, let values) = value.annotations[index] else { continue }
+                    properties[name] = values.contains("mergeable")
+                }
             }
             guard count(in: schema.json) == properties.count else {
                 throw DecodingError.dataCorrupted(.init(codingPath: [], debugDescription: "An @Asset belongs on the stored value itself, not on a type nested in it."))
             }
             guard !properties.isEmpty, let directory else { return nil }
-            self.directory = directory
-            self.properties = properties
+            self.init(directory: directory, properties: properties)
         }
 
         /// The folder of the row with `id` in `table`.
@@ -93,7 +101,7 @@ extension Database {
         private func map(_ document: JSONRepresentation, _ transform: (_ property: String, _ text: String) throws -> String?) rethrows -> JSONRepresentation {
             guard case .object(let fields) = document else { return document }
             return .object(try fields.compactMap { (field: (key: String, value: JSONRepresentation)) throws -> (key: String, value: JSONRepresentation)? in
-                guard properties.contains(field.key), case .string(let text) = field.value else { return field }
+                guard properties[field.key] != nil, case .string(let text) = field.value else { return field }
                 return try transform(field.key, text).map { (text: String) -> (key: String, value: JSONRepresentation) in (key: field.key, value: .string(text)) }
             })
         }
@@ -110,7 +118,7 @@ extension Database {
             func has(_ name: String, in fields: [(key: String, value: JSONRepresentation)]) -> Bool {
                 fields.contains { (field: (key: String, value: JSONRepresentation)) -> Bool in field.key == name }
             }
-            return .object(fields + properties.filter { (name: String) -> Bool in !has(name, in: Array(fields)) && has(name, in: Array(mine)) && has(name, in: Array(yours)) }.map { (name: String) -> (key: String, value: JSONRepresentation) in (key: name, value: .null) })
+            return .object(fields + properties.keys.filter { (name: String) -> Bool in !has(name, in: Array(fields)) && has(name, in: Array(mine)) && has(name, in: Array(yours)) }.map { (name: String) -> (key: String, value: JSONRepresentation) in (key: name, value: .null) })
         }
 
         /// `document`, an edit of the row with `id` in `table`, with each file copied into the row's folder and its path in place of its URL.
@@ -134,6 +142,26 @@ extension Database {
                 return kept.last.flatMap { (value: JSONRepresentation) -> String? in text(of: property, in: value) }
             }
             return (document: adopted, isMissing: isMissing)
+        }
+
+        /// The properties whose content both sides changed since `base`, and must merge, but whose file on the side of `theirs` is not here yet.
+        func awaited(_ ours: Data, _ theirs: Data, from base: Data?) -> Set<String> {
+            guard properties.values.contains(true) else { return [] }
+            let yours: [String: String] = Row.assetPaths(in: theirs)
+            guard yours.contains(where: { (name: String, path: String) -> Bool in properties[name] == true && !contains(path) }) else { return [] }
+            let original: [String: String] = base.map(Row.assetPaths(in:)) ?? [:]
+            guard case .object(let fields)? = try? JSONBDecoder().decode(JSONRepresentation.self, from: ours) else { return [] }
+            return Set(fields.compactMap { (field: (key: String, value: JSONRepresentation)) -> String? in
+                // One this side never had, or let go of, has nothing to merge. A draft's is still the app's own file.
+                guard properties[field.key] == true, case .string(let file) = field.value, let path: String = yours[field.key] else { return nil }
+                let mine: String = URL(string: file)?.assetPath(in: directory) ?? file
+                return path != original[field.key] && mine != original[field.key] && mine != path && !contains(path) ? field.key : nil
+            })
+        }
+
+        /// Whether the file at `path` is here.
+        private func contains(_ path: String) -> Bool {
+            FileManager.default.fileExists(atPath: directory.appending(path: path).path(percentEncoded: false))
         }
 
         /// Copies `file` into the folder of the row with `id` in `table`, unless the same bytes are there, and returns its path, or nil when there
@@ -184,13 +212,45 @@ extension Database.Row {
     /// The paths of the files any version of this row names, read without its type, which may not be known.
     var assetPaths: Set<String> {
         var paths: Set<String> = []
-        for version: Data in [ours, theirs, base, upload?.sent].compactMap({ $0 }) where version.range(of: Data(".asset".utf8)) != nil {
-            guard case .object(let fields)? = try? JSONBDecoder().decode(JSONRepresentation.self, from: version) else { continue }
-            for (_, value): (String, JSONRepresentation) in fields {
-                if case .string(let text) = value, text.isAssetPath { paths.insert(text) }
-            }
-        }
+        for version: Data in [ours, theirs, base, upload?.sent].compactMap({ $0 }) { paths.formUnion(Self.assetPaths(in: version).values) }
         return paths
+    }
+
+    /// The path of each file `version` names, by property.
+    static func assetPaths(in version: Data) -> [String: String] {
+        guard version.range(of: Data(".asset".utf8)) != nil, case .object(let fields)? = try? JSONBDecoder().decode(JSONRepresentation.self, from: version) else { return [:] }
+        return fields.reduce(into: [:]) { (paths: inout [String: String], field: (key: String, value: JSONRepresentation)) -> Void in
+            if case .string(let text) = field.value, text.isAssetPath { paths[field.key] = text }
+        }
+    }
+
+    /// `document` with the files that `other` names for `properties`, or none where it names none.
+    static func replacing(_ properties: Set<String>, of document: Data, with other: Data?) throws -> Data {
+        guard case .object(let fields) = try JSONBDecoder().decode(JSONRepresentation.self, from: document) else { return document }
+        let paths: [String: String] = other.map(assetPaths(in:)) ?? [:]
+        return try JSONBEncoder().encode(JSONRepresentation.object(fields.compactMap { (field: (key: String, value: JSONRepresentation)) -> (key: String, value: JSONRepresentation)? in
+            guard properties.contains(field.key) else { return field }
+            return paths[field.key].map { (path: String) -> (key: String, value: JSONRepresentation) in (key: field.key, value: .string(path)) }
+        }))
+    }
+
+    /// The paths of the files this row names that are not in `directory`.
+    func missingAssets(in directory: URL) -> Set<String> {
+        assetPaths.filter { (path: String) -> Bool in !FileManager.default.fileExists(atPath: directory.appending(path: path).path(percentEncoded: false)) }
+    }
+
+    /// The files in `directory` of what this row has in flight, by property, but for those the server's version has in the same property.
+    func unsentAssets(in directory: URL) -> [String: URL] {
+        guard let sent: Data = upload?.sent else { return [:] }
+        let paths: [String: String] = Self.assetPaths(in: sent)
+        guard !paths.isEmpty else { return [:] }
+        // The one it was made from, as well as one that arrived since.
+        let known: [[String: String]] = [theirs, base].compactMap { $0 }.map(Self.assetPaths(in:))
+        return paths.filter { (name: String, path: String) -> Bool in
+            !known.contains { (version: [String: String]) -> Bool in version[name] == path }
+        }.mapValues { (path: String) -> URL in directory.appending(path: path) }.filter { (_: String, file: URL) -> Bool in
+            FileManager.default.fileExists(atPath: file.path(percentEncoded: false))
+        }
     }
 }
 
@@ -203,6 +263,21 @@ extension Database.Connection {
         // The one write that needs no table: the version already there.
         let code: Int32 = sqlite3_exec(handle, "PRAGMA main.user_version = \(Database.collationVersion)", nil, nil, nil)
         guard code == SQLITE_OK else { throw DatabaseError(code: code, handle: handle) }
+    }
+
+    /// `document`, the server's version of the row with `id` in `table`, with each of `files`, by property, copied into the row's folder and
+    /// named in it. One that cannot be read leaves the name the server gave.
+    mutating func adopt(_ files: [String: URL], for document: Data, of id: Database.Row.ID, in table: String) throws -> Data {
+        guard let assetsDirectory, case .object(var fields) = try JSONBDecoder().decode(JSONRepresentation.self, from: document) else { return document }
+        try lockForWriting()
+        let original: JSONRepresentation = .object(fields)
+        for (name, file): (String, URL) in files {
+            let value: JSONRepresentation = .string(file.absoluteString)
+            if let index: Int = fields.firstIndex(where: { $0.key == name }) { fields[index].value = value } else { fields.append((key: name, value: value)) }
+        }
+        let assets: Database.Assets = Database.Assets(directory: assetsDirectory, properties: files.mapValues { (_: URL) -> Bool in false })
+        let adopted: JSONRepresentation = try assets.adopting(.object(fields), of: id, in: table, keeping: [original]).document
+        return adopted == original ? document : try JSONBEncoder().encode(adopted)
     }
 
     /// Notes each file that `stored` names and `written`, about to take its place in `table`, does not. Nothing for a type known to have none.

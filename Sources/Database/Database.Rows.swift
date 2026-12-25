@@ -318,13 +318,20 @@ extension Database.Connection {
         }
         var row: Database.Row = candidate.resolved(using: schema)
         assert(row.stampHolds(using: schema), "A schema was stamped on \(row.id) without validating it.")
-        if let refusal { row.failure = refusal }
+        // A file the app has not answered for stays in doubt, but says less than a merge that failed.
+        if let refusal, refusal != .missingFile || row.failure == nil { row.failure = refusal }
         try persist(row, over: stored, in: schema.table, using: schema)
     }
 
     /// Writes `row` over `stored` when it differs: a row with neither `ours` nor `theirs`, deleted on both sides, is
     /// removed instead, as nothing is left to sync. `schema` is that of the table's type, nil when it is not known.
+    ///
+    /// One in sync that names a file which is not here says so, with ``Database/Failure/missingFile``.
     mutating func persist(_ row: Database.Row, over stored: Database.Row?, in table: String, using schema: Database.Schema?) throws(DatabaseError) {
+        var row: Database.Row = row
+        if row.failure == nil, row.ours == nil, schema == nil || schema?.assets != nil, let assetsDirectory, !row.missingAssets(in: assetsDirectory).isEmpty {
+            row.failure = .missingFile
+        }
         guard row != stored else { return }
         try noteAssets(of: stored, replacedBy: row, in: table, using: schema)
         do {
@@ -374,10 +381,12 @@ extension Database.Connection {
                 isMissing = adopted.isMissing
             }
         }
-        // Any save of the value is the app's answer to a file that was missing.
-        if current.failure == .missingFile { current.failure = nil }
+        // Any save of the value is the app's answer to a file that was missing. A merge that waits for one is settled by `merging`.
+        if current.failure == .missingFile, current.base == nil { current.failure = nil }
         let merged: Database.Row? = try current.merging(draft, using: schema)
         guard var written: Database.Row = merged ?? (stored != nil && (isMissing || current != stored) ? current : nil) else { return }
+        // One that waited for a file may not need to anymore, and one that must now says so.
+        if schema.assets != nil, written.needsMerge { written = written.resolved(using: schema) }
         if isMissing, !written.isDeleted { written.failure = .missingFile }
         try noteAssets(of: stored, replacedBy: written, in: schema.table, using: schema)
         assert(written.stampHolds(using: schema), "A schema was stamped on \(written.id) without validating it.")
@@ -409,6 +418,7 @@ extension Database.Connection {
             }
         }
         changed.removeAll()
+        received = [:]
         history = Database.History()
     }
 

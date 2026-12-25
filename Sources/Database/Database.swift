@@ -44,6 +44,8 @@ public final class Database: Sendable {
         /// under way wrote, whose change counts move when it commits. On a context's drafts, the tables holding
         /// drafts, emptied when the drafts are cleared, so saving and listing read no table that holds none.
         var changed: Set<String> = []
+        /// On a server's drafts, the files that came with its versions of values, by table, id and property, copied as they are saved.
+        var received: [String: [Row.ID: [String: URL]]] = [:]
         /// On a context's drafts, in what order the app changed values since it first deleted one, emptied with the drafts.
         var history: Database.History = Database.History()
         /// On a context's drafts, the tables whose rows waiting to merge in the container are settled for a list

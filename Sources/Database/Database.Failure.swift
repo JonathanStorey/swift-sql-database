@@ -11,6 +11,9 @@ extension Database {
         case localMergeConflict
         /// The file of an `@Asset` property was gone when the value was saved, such as one the app moved or deleted. The property keeps the
         /// file it had, or none, and everything else is saved. It uploads once the app saves the value again, with another file or as it is.
+        ///
+        /// Or the server named a file and did not send it. The property reads as nil, and the failure goes once the file arrives. When the
+        /// file must merge with one saved here, the value stays as it is here until then, or until the app saves it again.
         case missingFile
 
         // MARK: Reading the stored value

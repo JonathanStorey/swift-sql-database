@@ -92,7 +92,7 @@ func file(_ bytes: Data) throws -> URL {
         #expect(text.contains(#""attachment":{"type":"string","format":"uri-reference","x-asset":true}"#), "\(text)")
         #expect(!text.contains(#""required""#))
         let directory: URL = URL.temporaryDirectory
-        #expect(try Database.schema(for: Attached.self, assetsDirectory: directory).assets?.properties == ["attachment", "drawing"])
+        #expect(try Database.schema(for: Attached.self, assetsDirectory: directory).assets?.properties == ["attachment": false, "drawing": true])
         #expect(try Database.schema(for: Person.self, assetsDirectory: directory).assets == nil)
     }
 

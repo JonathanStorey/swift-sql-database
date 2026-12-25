@@ -289,9 +289,12 @@ for (id, failure): (Page.ID, Database.Failure) in try context.failures(of: Page.
 }
 ```
 
+The same failure tells of a file that a server named but did not send. It goes once the file arrives. A drawing changed on both
+devices waits for that file before it merges and uploads, so that no stroke is lost, and setting the property to nil ends the wait.
+
 An `@Asset` belongs on the stored type itself, not on a type nested in it. For many files, make a type of one and hold them with
 `@References`. Each value has its own copy of a file. One that no version of its value needs anymore is removed by the first
-launch a day later. A server receives the names of the files, but not the files yet.
+launch a day later.
 
 ## Contexts
 
@@ -414,6 +417,9 @@ struct BookServer: SyncableServer {
   cannot be reached.
 - **A relationship** is an upload of its own, `upload.relationship`. A server that keeps it as a column, such as `author_id`,
   gives the column back with `insert(_:replacing:of:added:tag:)`.
+- **A file** of an `@Asset` is in `upload.assets`, by property, only when the server does not have it yet. Give it back with
+  `insert(json:type:id:tag:assets:)`. A server that downloads files one at a time asks `session.hasAsset(_:)` with the name in the
+  JSON first. A value whose file is neither given nor here is saved with the failure `missingFile`, until the file arrives.
 - **A tag** is the server's own mark of a version, such as an ETag, and **the token** marks where its changes end. Both are
   kept with the server's `name`. Opened with a server of another name, the database forgets them, keeps every value and
   syncs them all. `removeTag(type:id:)`, `removeTags()` and `removeToken()` do the same for a server that lost its data.

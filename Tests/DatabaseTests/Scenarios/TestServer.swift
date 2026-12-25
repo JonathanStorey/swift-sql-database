@@ -49,6 +49,9 @@ struct Note: Codable, Equatable, Identifiable, Sendable {
 /// ``refuseNextSave(of:with:type:)``, act in the middle of a sync with ``whileFetching(_:)`` and ``whileSending(_:)``, which can
 /// also throw ``Offline`` there, and make every request one that may fail with ``State/faults``.
 ///
+/// It keeps the files of a value's assets by name, as a bucket for files would, and fails a scenario when a value it saves names one it
+/// was never sent. ``State/files`` says how a device gets them back.
+///
 /// It keeps a relationship as a record like any other. ``ColumnServer`` keeps the same service's as columns.
 final class TestServer: SyncableServer {
     /// A record's address: its type and its id, as uploads have them.
@@ -72,6 +75,15 @@ final class TestServer: SyncableServer {
         var tag: Data { TestServer.tag(version) }
     }
 
+    enum Files: Sendable {
+        /// With their values, every time.
+        case all
+        /// One at a time, for the names a device does not have.
+        case missing
+        /// Not at all, as when a download of one failed.
+        case none
+    }
+
     /// Everything the server holds.
     struct State: Sendable {
         var records: [Key: Record] = [:]
@@ -92,6 +104,12 @@ final class TestServer: SyncableServer {
         var isContested: Bool = false
         /// Whether a relationship is removed from a column only of the version its tag names, as of any other value.
         var checksColumns: Bool = false
+        /// The bytes of each file, by the name that the JSON has for it.
+        var blobs: [String: Data] = [:]
+        /// How the files of the changes in a page are sent.
+        var files: Files = .all
+        /// How many files were sent here and there, so a scenario can tell that none went twice.
+        var transfers: (up: Int, down: Int) = (up: 0, down: 0)
         /// What happens after the next page of changes, and while the next page of uploads is in flight.
         fileprivate var whileFetching: (@Sendable () throws -> Void)?
         fileprivate var whileSending: (@Sendable () throws -> Void)?
@@ -134,9 +152,9 @@ final class TestServer: SyncableServer {
     // MARK: SyncableServer
 
     func fetchChanges(_ session: Database.Session) async throws {
-        try await fetchChanges(session) { (batch: inout Database.Batch, key: Key, record: Record) -> Void in
+        try await fetchChanges(session) { (batch: inout Database.Batch, key: Key, record: Record, assets: [String: URL]) -> Void in
             if let json: String = record.json {
-                batch.insert(json: json, type: key.type, id: key.id, tag: record.tag)
+                batch.insert(json: json, type: key.type, id: key.id, tag: record.tag, assets: assets)
             } else {
                 batch.delete(type: key.type, id: key.id, tag: record.tag)
             }
@@ -148,7 +166,7 @@ final class TestServer: SyncableServer {
     }
 
     /// Saves every change since the session's token, a page at a time, each record as `insert` gives it to the batch.
-    func fetchChanges(_ session: Database.Session, _ insert: @Sendable (inout Database.Batch, Key, Record) -> Void) async throws {
+    func fetchChanges(_ session: Database.Session, _ insert: @Sendable (inout Database.Batch, Key, Record, [String: URL]) -> Void) async throws {
         while true {
             let start: Int = try await session.token.map { (token: Data) -> Int in TestServer.version(token) } ?? 0
             if with({ $0.fails() }) { throw Offline() }
@@ -156,8 +174,13 @@ final class TestServer: SyncableServer {
             let page: [(key: Key, record: Record)] = Array(all.changes.prefix(pageSize ?? .max))
             let isLast: Bool = page.count == all.changes.count
             let token: Int = isLast ? all.token : page.last?.record.sequence ?? all.token
+            let folder: URL = URL.temporaryDirectory.appending(path: UUID().uuidString)
+            defer { try? FileManager.default.removeItem(at: folder) }
+            var files: [[String: URL]] = []
+            for (_, record): (Key, Record) in page { files.append(try await download(record, to: folder, for: session)) }
+            let downloads: [[String: URL]] = files
             try await session.transaction { (batch: inout Database.Batch) throws -> Void in
-                for (key, record): (Key, Record) in page { insert(&batch, key, record) }
+                for ((key, record), assets): ((key: Key, record: Record), [String: URL]) in zip(page, downloads) { insert(&batch, key, record, assets) }
                 batch.insert(token: TestServer.tag(token))
             }
             try with { (state: inout State) -> (@Sendable () throws -> Void)? in
@@ -166,6 +189,30 @@ final class TestServer: SyncableServer {
             }?()
             if isLast { return }
         }
+    }
+
+    /// The names of the files in `json`, by property.
+    static func assets(in json: String?) -> [String: String] {
+        guard let json, let fields: [String: Any] = try? JSONSerialization.jsonObject(with: Data(json.utf8)) as? [String: Any] else { return [:] }
+        return fields.compactMapValues { (value: Any) -> String? in (value as? String).flatMap { $0.hasSuffix(".asset") ? $0 : nil } }
+    }
+
+    /// Writes the files of `record` to `folder`, as a download does, and returns them by property.
+    private func download(_ record: Record, to folder: URL, for session: Database.Session) async throws -> [String: URL] {
+        var files: [String: URL] = [:]
+        for (property, name): (String, String) in TestServer.assets(in: record.json) {
+            let mode: Files = with { $0.files }
+            if mode == .none { continue }
+            if mode == .missing, try await session.hasAsset(name) { continue }
+            guard let bytes: Data = with({ $0.blobs[name] }) else { continue }
+            if with({ $0.fails() }) { throw Offline() }
+            try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+            let file: URL = folder.appending(path: UUID().uuidString)
+            try bytes.write(to: file)
+            files[property] = file
+            with { $0.transfers.down += 1 }
+        }
+        return files
     }
 
     /// Sends one page of uploads, and saves the answers together.
@@ -198,14 +245,24 @@ final class TestServer: SyncableServer {
     /// the service has.
     /// - Throws: ``Offline`` when the network fails, whether `upload` was saved or not.
     func save(_ upload: Database.Upload, inColumns: Bool = false) throws -> Database.Upload.Answer {
-        try with { (state: inout State) throws -> Database.Upload.Answer in
+        let assets: [String: Data] = try upload.assets.mapValues { (file: URL) throws -> Data in try Data(contentsOf: file) }
+        return try with { (state: inout State) throws -> Database.Upload.Answer in
             if state.fails() { throw Offline() }
+            state.transfers.up += assets.count
             let verb: String = switch upload.change { case .insert: "insert"; case .update: "update"; case .delete: "delete" }
             state.log.append("\(verb) \(upload.relationship?.property ?? upload.type)")
             if let answer: Database.Upload.Answer = state.answers[upload.key] { return answer }
             if let refusal: Database.Upload.Answer = state.refusals.removeValue(forKey: Key(type: upload.type, id: upload.id)) { return refusal }
+            let names: [String: String] = switch upload.change {
+            case .insert(let json), .update(let json, _): TestServer.assets(in: json)
+            case .delete: [:]
+            }
+            for (property, bytes): (String, Data) in assets {
+                if let name: String = names[property] { state.blobs[name] = bytes } else { Issue.record("\(property) of \(upload.id) has a file but no name.") }
+            }
             let answer: Database.Upload.Answer = inColumns && upload.relationship != nil ? try state.relate(upload) : state.save(upload, inColumns: inColumns)
             if case .saved = answer {
+                for (property, name): (String, String) in names where state.blobs[name] == nil { Issue.record("The file \(name) of \(property) was never sent.") }
                 state.saves += 1
                 state.answers[upload.key] = answer
             }
@@ -337,9 +394,9 @@ extension TestServer.State {
     init(service: TestServer) { self.service = service }
 
     func fetchChanges(_ session: Database.Session) async throws {
-        try await service.fetchChanges(session) { (batch: inout Database.Batch, key: TestServer.Key, record: TestServer.Record) -> Void in
+        try await service.fetchChanges(session) { (batch: inout Database.Batch, key: TestServer.Key, record: TestServer.Record, assets: [String: URL]) -> Void in
             guard let json: String = record.json else { return batch.delete(type: key.type, id: key.id, tag: record.tag) }
-            batch.insert(json: json, type: key.type, id: key.id, tag: record.tag)
+            batch.insert(json: json, type: key.type, id: key.id, tag: record.tag, assets: assets)
             // Every column, as an empty one says that the book no longer refers to anything.
             guard key.type == "ServerScenarios.Book" else { return }
             for property: String in ["author", "tags"] {

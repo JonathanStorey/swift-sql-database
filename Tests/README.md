@@ -92,7 +92,8 @@ Each scenario plays a story with a `TestServer` and one or more `TestDevice`s.
 `TestServer` is a `SyncableServer` in memory, written with the public surface alone, as an app's would be: versions as tags, a
 change feed with sequence tokens, and an idempotency key kept for each save. A scenario can make it write as another device or
 app version, refuse a save, act in the middle of a sync (`whileFetching`, `whileSending`), send small pages, and fail at random
-(`faults`, the same each time for a seed). `ColumnServer` keeps the same service's relationships as columns.
+(`faults`, the same each time for a seed). It keeps the files of assets, sends them back with every value, one at a time or not at all
+(`files`), and fails a scenario when a value names a file it was never sent. `ColumnServer` keeps the same service's relationships as columns.
 
 A device holds a `Database` in memory or on a file, opened with that server, and the context the app edits in. Its operations are
 what an app does: `insert`, `edit`, `delete`, the drafting forms `draft`, `draftEdit`, `save`, and `sync`, `register` and
@@ -277,6 +278,28 @@ base branch as `Scenario <name>`. A test with arguments keeps one entry per argu
 - `forgettingTheServerLetsGoOfItsFiles`
 - `aDatabaseInMemoryRemovesItsFiles`
 - `noFileIsLostOrLeftOver(seed:)`: two contexts, a server and launches at random, some files missing: every file a version names is there with the right bytes, and none is left over.
+
+### Sending files (`@Asset`, through the server)
+- `aFileReachesTheOtherDevice`
+- `aFileArrivesBeforeTheAppEverUsesItsType`
+- `anEditOfTheTitleSendsNoFile`
+- `aRemovedFileIsRemovedElsewhere`
+- `aFileWhoseAnswerWasLostIsNotLost`
+- `aFileReplacedDuringItsUploadIsSentNext`: and the one on its way is kept until it is answered.
+- `aServerThatLostItsDataGetsEveryFileAgain`
+- `drawingsMadeOnTwoDevicesMerge`
+- `ofTwoPhotosTheDeviceThatSyncsLastKeepsItsOwn`: without waiting for a file that does not merge.
+- `aFileThatDidNotArriveIsMissingUntilItDoes`
+- `aPageWithAMissingFileCanBeEdited`
+- `aDrawingWaitsForTheOneItMergesWith`
+- `theAppCanEditWhileADrawingWaits(givingUp:)`: what is saved meanwhile merges too, and letting go of the drawing ends the wait.
+- `aDraftWaitsForTheDrawingItMergesWith(isEditedBefore:)`
+- `aDraftSavedDuringAnUploadWaitsForTheDrawingItMergesWith`
+- `aFileTheAppLostStaysMissingThroughADownload`
+- `aFileLostDuringAnUploadStaysMissingThroughItsAnswer`
+- `aFileIsNamedForTheBytesThatCame`
+- `onlyTheLastVersionsFilesAreKept`
+- `everyStrokeSurvivesAFailingNetwork(seed:)`: three devices draw and save at random while files come late or not at all: every stroke ends on every device, and no file is left over.
 
 ### At volume (1,000 values, on files)
 - `aThousandNotesReachASecondDeviceOnFiles`: one save, upload and download of 1,000 notes.

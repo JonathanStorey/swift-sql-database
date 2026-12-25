@@ -74,6 +74,7 @@ extension Database {
                         let schema: Schema? = local ?? connection.schemas.values.first { (schema: Schema) -> Bool in schema.table == table }
                             ?? (table == Relationship.table ? connection.schema(for: Relationship.self) : nil)
                         if let schema { try connection.register(schema) }
+                        let received: [Row.ID: [String: URL]] = drafts.received[table] ?? [:]
                         try drafts.forEachRow(in: table) { (draft: Row) throws -> Void in
                             let stored: Row? = try connection.fetch(id: draft.id, in: table)
                             if draft.upload == nil {
@@ -112,10 +113,18 @@ extension Database {
                                         // ran, an undo or a deletion included, was made from what was sent, so it
                                         // waits to upload with nothing to merge.
                                         row.ours = visible == upload.sent ? nil : visible
+                                        let (base, theirs): (Data?, Data?) = (row.base, row.theirs)
                                         row.theirs = upload.sent == Row.tombstone ? nil : upload.sent
                                         row.base = nil
+                                        if row.ours != nil, let base, let theirs, let sent: Data = row.theirs {
+                                            // A change made meanwhile waits to merge with a file the server had before, which what was
+                                            // sent names too: see `Row.merging(_:using:)`.
+                                            let (old, new): ([String: String], [String: String]) = (Row.assetPaths(in: base), Row.assetPaths(in: theirs))
+                                            row.base = try Row.replacing(Set(new.keys.filter { (name: String) -> Bool in old[name] != new[name] }), of: sent, with: base)
+                                        }
                                         row.tag = tag
-                                        row.failure = nil
+                                        // The app still has to hear of a file that was gone when it saved again meanwhile.
+                                        if row.failure != .missingFile { row.failure = nil }
                                     } else if visible == upload.sent {
                                         // Saved, and a newer server version arrived while it was in flight, made from
                                         // what was sent, with nothing changed here since: that version is the value.
@@ -158,10 +167,19 @@ extension Database {
                                 return try connection.persist(row, over: stored, in: table, using: schema)
                             }
                             // The server's version, or its deletion.
-                            let theirs: Data? = draft.theirs
+                            var theirs: Data? = draft.theirs
+                            // Asked before this version's files arrive: with all others here, the one missing is one the app saved, and
+                            // only the app answers for it.
+                            let isAppsFile: Bool = if let stored, stored.failure == .missingFile, stored.base == nil, let directory: URL = connection.assetsDirectory {
+                                stored.missingAssets(in: directory).isEmpty
+                            } else {
+                                false
+                            }
+                            let files: [String: URL] = received[draft.id] ?? [:]
+                            if let document: Data = theirs, !files.isEmpty { theirs = try connection.adopt(files, for: document, of: draft.id, in: table) }
                             var written: Row? = nil
                             if var row: Row = stored {
-                                if theirs != row.theirs || row.failure == .invalidData { row.failure = nil }
+                                if theirs != row.theirs || row.failure == .invalidData || row.failure == .missingFile { row.failure = nil }
                                 if row.upload != nil {
                                     // An upload is in flight, and only its answer says whether this version already
                                     // holds what was sent: it waits beside the app's value, unmerged, from the version
@@ -193,10 +211,11 @@ extension Database {
                             } else if let theirs {
                                 written = Row(id: draft.id, schema: nil, modified: Date(), theirs: theirs, tag: tag)
                             }
-                            guard let row: Row = written else { return }
+                            guard var row: Row = written else { return }
                             if let schema {
-                                try connection.reconcile(row, over: stored, using: schema)
+                                try connection.reconcile(row, over: stored, using: schema, refusal: isAppsFile ? .missingFile : nil)
                             } else {
+                                if isAppsFile { row.failure = .missingFile }
                                 // A type not registered yet: stored as the server sent it, merged once it is.
                                 try connection.persist(row, over: stored, in: table, using: schema)
                             }

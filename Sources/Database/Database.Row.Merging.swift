@@ -174,12 +174,14 @@ extension Database.Row {
         // The value to write, and whether it is anything but the draft exactly as the app encoded it.
         let value: Data?
         var merged: Bool = false
+        // What the server's version was before it changed a file that is not here yet, for the draft's own to merge with later.
+        var awaiting: Data?
         switch Outcome(ours: draft.status, theirs: theirChange) {
         case .theirs:
             // Nothing new, unless a merge with the server failed under this row: the app writing its version again,
             // such as deleting again over a local merge conflict, settles that merge as the app chose. So does writing it over a
             // server's version that could not be read, which it replaces.
-            guard failure != nil, base != nil || failure == .invalidData else { return nil }
+            guard failure != nil, failure != .missingFile, base != nil || failure == .invalidData else { return nil }
             value = draft.value
         case .ours, .editedOverDeletion:
             // The app's edit over a deletion restores the value, so an edit is not lost to a delete.
@@ -196,6 +198,10 @@ extension Database.Row {
             // adding one like each, adds up. A draft is never an echo of the row it saves over. Favoring ours settles
             // every conflict with the draft's side instead of throwing.
             value = try merge(ours, stored, from: ancestor, using: entry)
+            if let assets: Database.Assets = entry.assets, let theirs, base == nil {
+                let awaited: Set<String> = assets.awaited(ours, stored, from: ancestor).intersection(assets.awaited(ours, theirs, from: ancestor))
+                if !awaited.isEmpty { awaiting = try Self.replacing(awaited, of: theirs, with: ancestor) }
+            }
             if value == stored { return nil }
             merged = true
         }
@@ -230,11 +236,16 @@ extension Database.Row {
         written.modified = draft.modified
         written.failure = nil
         // Writing over a merge with the server that failed settles it as the app chose, or it would fail again.
-        if failure != nil { written.base = nil }
+        // One that waits for a file goes on waiting: the app may not know yet, and what the other device added would be lost.
+        if failure != nil, failure != .missingFile { written.base = nil }
         // Ours only while it differs from the server's version; nothing of its own is in sync, and needs no base.
         // `theirs` is not its version now when that could not be read, so even an equal value is a change to upload.
         written.ours = value == theirs && failure != .invalidData ? nil : (value ?? Self.tombstone)
         if written.ours == nil { written.base = nil }
+        if let awaiting, written.ours != nil {
+            written.base = awaiting
+            written.failure = .missingFile
+        }
         return written
     }
 
@@ -253,6 +264,8 @@ extension Database.Row {
         var draft: Database.Row = self
         do {
             guard let written: Database.Row = try current.merging(self, using: entry) else { return nil }
+            // Its save leaves the merge to wait for the server's file, which this would forget.
+            guard written.failure != .missingFile else { return self }
             draft.ours = written.value ?? Self.tombstone
             draft.base = current.value
             draft.schema = written.value != nil && written.schema == nil ? Self.merged : (current.value == nil ? nil : current.schema)
@@ -398,6 +411,8 @@ extension Database.Row {
             guard let ours: Data = value, let theirs: Data = theirs else {
                 preconditionFailure("An inserted or updated side has a value.")
             }
+            // Merging without a file would lose what the server's side added to it, so the versions wait for it.
+            guard entry.assets?.awaited(ours, theirs, from: ancestor).isEmpty ?? true else { throw .missingFile }
             guard let encoded: Data = try? merge(ours, theirs, from: ancestor, using: entry) else { throw .serverMergeConflict }
             merged = encoded
         }

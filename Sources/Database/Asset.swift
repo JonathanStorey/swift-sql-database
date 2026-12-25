@@ -56,8 +56,8 @@ public struct Asset<Value>: Hashable, Sendable, JSONAnnotatable {
         set { projectedValue = newValue.flatMap(Self.data(of:))?.writtenToTemporaryFile() }
     }
 
-    /// Marks the property in the schema of its type, as `"x-asset": true`.
-    public static var annotations: Set<JSONAnnotation> { [.keyword("asset")] }
+    /// Marks the property in the schema of its type, as `"x-asset": true`, or `"x-asset": "mergeable"` for content that merges.
+    public static var annotations: Set<JSONAnnotation> { [.keyword("asset", values: Value.self is any Mergeable.Type ? ["mergeable"] : [])] }
 }
 
 extension Asset {

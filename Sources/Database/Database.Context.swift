@@ -627,11 +627,15 @@ extension Database.Context {
     }
 
     /// As ``insert(json:id:tag:type:)`` for JSONB, or for nil as ``delete(id:tag:type:)``.
-    func insert(theirs: Data?, id: Database.Row.ID, tag: Data, type: String) throws {
+    func insert(theirs: Data?, id: Database.Row.ID, tag: Data, type: String, assets: [String: URL] = [:]) throws {
         try requireOpen()
         try validate(type)
         let draft: Database.Row = Database.Row(id: id, schema: nil, modified: Date(), theirs: theirs, tag: tag)
-        try drafts.connection.withLock { (drafts: inout Database.Connection) throws -> Void in try drafts.insert(draft, into: type) }
+        try drafts.connection.withLock { (drafts: inout Database.Connection) throws -> Void in
+            try drafts.insert(draft, into: type)
+            // Those of a version this one replaces go with it.
+            if !assets.isEmpty || drafts.received[type] != nil { drafts.received[type, default: [:]][id] = assets.isEmpty ? nil : assets }
+        }
     }
 
     /// Receives a version of the record with `id` that cannot be read, for `failure`. On save the row keeps its value, stamped,

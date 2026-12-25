@@ -12,8 +12,8 @@ extension Database {
     public struct Batch {
         /// One change, as ``Session`` makes it.
         enum Change {
-            /// The server's version of a value, as JSONB, its deletion for nil, or why it cannot be read.
-            case download(Result<Data?, Failure>, type: String, id: String, tag: Data)
+            /// The server's version of a value, as JSONB, its deletion for nil, or why it cannot be read, with the files that came with it.
+            case download(Result<Data?, Failure>, type: String, id: String, tag: Data, assets: [String: URL] = [:])
             case answer(Upload.Answer, upload: Upload)
             case replacement(targets: [Relationship.End], property: String, source: Relationship.End, added: Date, tag: Data)
             /// Forgets the tag of one value, or for nil of every value, and the token.
@@ -40,11 +40,14 @@ extension Database {
         ///   - id: The value's id as text, as its ``Upload`` has it.
         ///   - tag: What the server needs to tell this version from the next, handed back with the next upload, such as an ETag.
         ///     Empty for a server that keeps none.
-        public mutating func insert(json: String, type: String, id: String, tag: Data) {
+        ///   - assets: The files of its `@Asset` properties, by property, as its ``Upload`` had them. Each is copied, so a temporary one may go
+        ///     once ``Session/transaction(_:)`` returns. Give those that ``Session/hasAsset(_:)`` does not find, or all. A value whose file is
+        ///     neither given nor here is saved, with a ``Failure/missingFile`` until a later call for it gives the file.
+        public mutating func insert(json: String, type: String, id: String, tag: Data, assets: [String: URL] = [:]) {
             let theirs: Data? = try? JSONBEncoder().encode(parsing: json)
             // `null` is no value, nor the deletion that `delete(type:id:tag:)` is.
             let isValue: Bool = theirs != nil && theirs != Row.tombstone
-            changes.append(.download(isValue ? .success(theirs) : .failure(.invalidData), type: type, id: id, tag: tag))
+            changes.append(.download(isValue ? .success(theirs) : .failure(.invalidData), type: type, id: id, tag: tag, assets: assets))
         }
 
         /// The server's version of a relationship, for one that keeps each as a record but not as its JSON. One that does not keep
