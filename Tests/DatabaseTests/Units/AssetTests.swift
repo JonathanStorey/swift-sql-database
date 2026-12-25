@@ -81,9 +81,9 @@ func file(_ bytes: Data) throws -> URL {
         for (url, text): (URL, String) in try [(directory.appending(path: path), path), (directory.appending(path: "x"), nil), (file(bytes), nil)].map({ ($0.0, $0.1 ?? $0.0.absoluteString) }) {
             var note: Attached = Attached()
             note.$attachment = url
-            let encoded: Data = try JSONBEncoder(assetsDirectory: directory).encode(note)
+            let encoded: Data = try JSONBEncoder(assets: Database.Assets(directory: directory, properties: [:])).encode(note)
             #expect(try JSONBDecoder().decode(JSONRepresentation.self, from: encoded) == ["attachment": .string(text)])
-            #expect(try JSONBDecoder(assetsDirectory: directory).decode(Attached.self, from: encoded).$attachment?.absoluteString == url.absoluteString)
+            #expect(try JSONBDecoder(assets: Database.Assets(directory: directory, properties: [:])).decode(Attached.self, from: encoded).$attachment?.absoluteString == url.absoluteString)
         }
     }
 

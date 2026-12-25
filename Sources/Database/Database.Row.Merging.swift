@@ -64,19 +64,21 @@ extension Database.Row {
     /// - Throws: An error decoding a version as JSON, or merging or encoding the result.
     private func merge(_ ours: Data, _ theirs: Data, from base: Data?, using entry: Database.Schema) throws -> Data {
         let decoder: JSONBDecoder = JSONBDecoder()
-        let versions: [JSONRepresentation] = try [theirs, base, ours].compactMap { (version: Data?) throws -> JSONRepresentation? in try version.map { (version: Data) throws -> JSONRepresentation in try decoder.decode(JSONRepresentation.self, from: version) } }
-        let files: [JSONRepresentation] = entry.assets.map { (assets: Database.Assets) -> [JSONRepresentation] in versions.map(assets.resolving) } ?? versions
-        var merged: JSONRepresentation = if files.count == 3 {
-            try entry.merge.merge(base: entry.assets?.emptying(files[1], where: files[2], files[0]) ?? files[1], ours: files[2], theirs: files[0])
+        let mine: JSONRepresentation = try decoder.decode(JSONRepresentation.self, from: ours)
+        let yours: JSONRepresentation = try decoder.decode(JSONRepresentation.self, from: theirs)
+        let original: JSONRepresentation? = if let base { try decoder.decode(JSONRepresentation.self, from: base) } else { nil }
+        guard let assets: Database.Assets = entry.assets else {
+            let merged: JSONRepresentation = if let original { try entry.merge.merge(base: original, ours: mine, theirs: yours) } else { try entry.merge.merge(ours: mine, theirs: yours) }
+            return try JSONBEncoder().encode(merged)
+        }
+        let merged: JSONRepresentation = if let original {
+            try entry.merge.merge(base: assets.emptying(assets.resolving(original), where: mine, yours), ours: assets.resolving(mine), theirs: assets.resolving(yours))
         } else {
-            try entry.merge.merge(ours: files[1], theirs: files[0])
+            try entry.merge.merge(ours: assets.resolving(mine), theirs: assets.resolving(yours))
         }
-        if let assets: Database.Assets = entry.assets {
-            let adopted: (document: JSONRepresentation, isMissing: Bool) = try assets.adopting(merged, of: id, in: entry.table, keeping: versions)
-            guard !adopted.isMissing else { throw Database.Failure.missingFile }
-            merged = adopted.document
-        }
-        return try JSONBEncoder().encode(merged)
+        let adopted: (document: JSONRepresentation, isMissing: Bool) = try assets.adopting(merged, of: id, in: entry.table, keeping: [yours] + (original.map { [$0] } ?? []) + [mine])
+        guard !adopted.isMissing else { throw Database.Failure.missingFile }
+        return try JSONBEncoder().encode(adopted.document)
     }
 
     /// How the row differs from its own ancestor, worked out from its fields alone.
@@ -302,7 +304,7 @@ extension Database.Row {
     /// The stored row's value as `type`, settled in memory without writing anything, or nil when deleted, unreadable,
     /// or another record's. A draft keeps its checkout in `base`, so a context decodes drafts directly instead.
     func read<T: Codable & SendableMetatype>(_ type: T.Type, using entry: Database.Schema) -> T? {
-        guard needsResolution(using: entry) else { return try? decode(type, assetsDirectory: entry.assets?.directory) }
+        guard needsResolution(using: entry) else { return try? decode(type, assets: entry.assets) }
         return resolve(as: type, using: entry).value
     }
 
@@ -320,7 +322,7 @@ extension Database.Row {
                 return mismatches(bytes, using: entry)
             }) {
                 row.failure = .schemaMismatch
-                return (row, try? decode(type, assetsDirectory: entry.assets?.directory))
+                return (row, try? decode(type, assets: entry.assets))
             }
             do throws(Database.Failure) { try row.merge(using: entry) }
             catch { row.failure = error }
@@ -330,10 +332,10 @@ extension Database.Row {
             let decoded: T
             var describes: Bool = row.schema == entry.id
             if describes {
-                decoded = try JSONBDecoder(assetsDirectory: entry.assets?.directory).decode(type, from: bytes)
+                decoded = try JSONBDecoder(assets: entry.assets).decode(type, from: bytes)
             } else {
                 // An unknown field requires preserving the original document on the next edit.
-                let checked: (value: T, readsEveryKey: Bool) = try JSONBDecoder(assetsDirectory: entry.assets?.directory).decode(type, checking: bytes)
+                let checked: (value: T, readsEveryKey: Bool) = try JSONBDecoder(assets: entry.assets).decode(type, checking: bytes)
                 decoded = checked.value
                 describes = checked.readsEveryKey
             }
@@ -347,7 +349,7 @@ extension Database.Row {
             if needsMerge, row.value != value {
                 row = self
                 row.failure = .schemaMismatch
-                return (row, try? decode(type, assetsDirectory: entry.assets?.directory))
+                return (row, try? decode(type, assets: entry.assets))
             }
             row.schema = nil
             // Broken whatever the type is what the row says already.

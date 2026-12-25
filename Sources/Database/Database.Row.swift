@@ -125,13 +125,13 @@ extension Database {
             }
         }
 
-        /// Decodes the document as `type`, whose `@Asset` files are in `assetsDirectory`.
+        /// Decodes the document as `type`, with its `@Asset` properties, `assets`, if any.
         /// - Throws: `DecodingError.valueNotFound` for a deleted row, or the decoder's error.
-        func decode<T: Decodable>(_ type: T.Type = T.self, assetsDirectory: URL? = nil) throws -> T {
+        func decode<T: Decodable>(_ type: T.Type = T.self, assets: Database.Assets? = nil) throws -> T {
             guard let value: Data = value else {
                 throw DecodingError.valueNotFound(type, .init(codingPath: [], debugDescription: "The row \(id) is deleted."))
             }
-            return try JSONBDecoder(assetsDirectory: assetsDirectory).decode(type, from: value)
+            return try JSONBDecoder(assets: assets).decode(type, from: value)
         }
     }
 }

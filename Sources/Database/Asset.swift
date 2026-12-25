@@ -88,7 +88,7 @@ extension Asset: Codable {
         let container: any SingleValueDecodingContainer = try decoder.singleValueContainer()
         // As a `URL`, which the schema tells.
         projectedValue = container.decodeNil() ? nil : try container.decode(URL.self)
-        if let directory: URL = (decoder as? JSONBDecoding)?.assetsDirectory, let path: String = projectedValue?.relativeString, path.isAssetPath {
+        if let directory: URL = (decoder as? JSONBDecoding)?.assets?.directory, let path: String = projectedValue?.relativeString, path.isAssetPath {
             projectedValue = directory.appending(path: path)
         }
     }
@@ -96,7 +96,7 @@ extension Asset: Codable {
     public func encode(to encoder: any Encoder) throws {
         var container: any SingleValueEncodingContainer = encoder.singleValueContainer()
         guard let projectedValue else { return try container.encodeNil() }
-        if let path: String = (encoder as? JSONBEncoding)?.assetsDirectory.flatMap({ (directory: URL) -> String? in projectedValue.assetPath(in: directory) }) {
+        if let path: String = ((encoder as? JSONBEncoding)?.assets?.directory).flatMap({ (directory: URL) -> String? in projectedValue.assetPath(in: directory) }) {
             try container.encode(path)
         } else {
             try container.encode(projectedValue)

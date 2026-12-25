@@ -74,6 +74,8 @@ extension Database {
                         let schema: Schema? = local ?? connection.schemas.values.first { (schema: Schema) -> Bool in schema.table == table }
                             ?? (table == Relationship.table ? connection.schema(for: Relationship.self) : nil)
                         if let schema { try connection.register(schema) }
+                        // A type not registered yet may have files too.
+                        let assets: Assets? = if let schema { schema.assets } else { connection.assetsDirectory.map { (directory: URL) -> Assets in Assets(directory: directory, properties: [:]) } }
                         let received: [Row.ID: [String: URL]] = drafts.received[table] ?? [:]
                         try drafts.forEachRow(in: table) { (draft: Row) throws -> Void in
                             let stored: Row? = try connection.fetch(id: draft.id, in: table)
@@ -151,7 +153,7 @@ extension Database {
                                 } else {
                                     if let refusal { row.failure = refusal }
                                     if let schema { assert(row.stampHolds(using: schema), "A schema was stamped on \(row.id) without validating it.") }
-                                    try connection.persist(row, over: stored, in: table, using: schema)
+                                    try connection.persist(row, over: stored, in: table, using: assets)
                                 }
                                 return
                             }
@@ -164,14 +166,14 @@ extension Database {
                                 row.tag = tag
                                 row.upload = nil
                                 row.failure = failure
-                                return try connection.persist(row, over: stored, in: table, using: schema)
+                                return try connection.persist(row, over: stored, in: table, using: assets)
                             }
                             // The server's version, or its deletion.
                             var theirs: Data? = draft.theirs
                             // Asked before this version's files arrive: with all others here, the one missing is one the app saved, and
                             // only the app answers for it.
-                            let isAppsFile: Bool = if let stored, stored.failure == .missingFile, stored.base == nil, let directory: URL = connection.assetsDirectory {
-                                stored.missingAssets(in: directory).isEmpty
+                            let isAppsFile: Bool = if let stored, stored.failure == .missingFile, stored.base == nil, let assets {
+                                stored.missingAssets(in: assets.directory).isEmpty
                             } else {
                                 false
                             }
@@ -211,13 +213,14 @@ extension Database {
                             } else if let theirs {
                                 written = Row(id: draft.id, schema: nil, modified: Date(), theirs: theirs, tag: tag)
                             }
-                            guard var row: Row = written else { return }
+                            guard let row: Row = written else { return }
                             if let schema {
                                 try connection.reconcile(row, over: stored, using: schema, refusal: isAppsFile ? .missingFile : nil)
                             } else {
-                                if isAppsFile { row.failure = .missingFile }
+                                var stamped: Row = row
+                                if isAppsFile { stamped.failure = .missingFile }
                                 // A type not registered yet: stored as the server sent it, merged once it is.
-                                try connection.persist(row, over: stored, in: table, using: schema)
+                                try connection.persist(stamped, over: stored, in: table, using: assets)
                             }
                         }
                     }

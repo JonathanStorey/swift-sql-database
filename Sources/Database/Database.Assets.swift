@@ -50,7 +50,9 @@ extension Database {
     /// note says which: it is written before a save copies a file or lets go of one, and the first launch a day later asks the
     /// row, and removes the file if none of its versions names it. So a save that fails or never ends leaves nothing for good,
     /// and what an app still shows of an old version stays for that day.
-    struct Assets: Sendable {
+    ///
+    /// A class, so that what holds one for a type holds one reference, and nothing for a type with none.
+    final class Assets: Sendable {
         let directory: URL
         /// The names of the properties, in the JSON, and whether the content of each merges.
         let properties: [String: Bool]
@@ -65,15 +67,20 @@ extension Database {
 
         /// Those of `schema`, nil when it has none or nothing is stored.
         /// - Throws: `DecodingError` for one that is not on the stored value itself, as a server keeps each beside the record.
-        init?(_ schema: JSONSchema, directory: URL?) throws {
-            /// How many are at any depth of `json`.
-            func count(in json: JSONRepresentation) -> Int {
-                switch json {
-                case .object(let fields): fields.reduce(0) { $0 + ($1.key == "x-asset" ? 1 : 0) + count(in: $1.value) }
-                case .array(let elements): elements.reduce(0) { $0 + count(in: $1) }
+        convenience init?(_ schema: JSONSchema, directory: @autoclosure () -> URL?) throws {
+            /// How many are at any depth of `schema`.
+            func count(in schema: JSONSchema) -> Int {
+                switch schema {
+                case .annotated(let schema, let annotations): count(in: schema) + (annotations.contains(.keyword("asset")) ? 1 : 0)
+                case .optional(let schema), .array(let schema), .set(let schema): count(in: schema)
+                case .dictionary(let values, let keys), .keyValuePairs(let values, let keys): count(in: values) + count(in: keys)
+                case .tuple(let elements): elements.reduce(0) { $0 + count(in: $1) }
+                case .object(let fields, _): fields.reduce(0) { $0 + count(in: $1.value) }
                 default: 0
                 }
             }
+            let all: Int = count(in: schema)
+            guard all > 0 else { return nil }
             var properties: [String: Bool] = [:]
             if case .object(let fields, _) = schema {
                 for (name, value): (String, JSONSchema) in fields {
@@ -82,10 +89,10 @@ extension Database {
                     properties[name] = values.contains("mergeable")
                 }
             }
-            guard count(in: schema.json) == properties.count else {
+            guard all == properties.count else {
                 throw DecodingError.dataCorrupted(.init(codingPath: [], debugDescription: "An @Asset belongs on the stored value itself, not on a type nested in it."))
             }
-            guard !properties.isEmpty, let directory else { return nil }
+            guard let directory: URL = directory() else { return nil }
             self.init(directory: directory, properties: properties)
         }
 
@@ -280,13 +287,13 @@ extension Database.Connection {
         return adopted == original ? document : try JSONBEncoder().encode(adopted)
     }
 
-    /// Notes each file that `stored` names and `written`, about to take its place in `table`, does not. Nothing for a type known to have none.
-    func noteAssets(of stored: Database.Row?, replacedBy written: Database.Row?, in table: String, using schema: Database.Schema?) throws(DatabaseError) {
-        guard let stored, let assetsDirectory, schema == nil || schema?.assets != nil else { return }
+    /// Notes each file that `stored` names and `written`, about to take its place in `table`, does not. Nothing without `assets`, for a type that has none.
+    func noteAssets(of stored: Database.Row?, replacedBy written: Database.Row?, in table: String, using assets: Database.Assets?) throws(DatabaseError) {
+        guard let assets, let stored else { return }
         let paths: Set<String> = stored.assetPaths
         guard !paths.isEmpty else { return }
         do {
-            for path: String in paths.subtracting(written?.assetPaths ?? []) { try Database.Assets.note(path, of: stored.id, in: table, at: assetsDirectory) }
+            for path: String in paths.subtracting(written?.assetPaths ?? []) { try Database.Assets.note(path, of: stored.id, in: table, at: assets.directory) }
         } catch {
             throw DatabaseError(code: SQLITE_IOERR, message: "The files of a \(table) could not be changed: \(error)")
         }

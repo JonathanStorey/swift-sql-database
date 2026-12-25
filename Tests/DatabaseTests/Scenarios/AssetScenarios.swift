@@ -349,6 +349,7 @@ extension Scenarios {
                 for _ in 0..<2 {
                     #expect(try context.fetch(Page.self, where: #Predicate { $0.$scan == nil }).map(\.id) == ["p2"])
                     #expect(try context.fetch(Page.self, where: #Predicate { $0.$scan != nil }).map(\.id) == ["p1"])
+                    #expect(try context.fetch(Page.self, where: #Predicate { $0.$scan != nil }).map(\.scan) == [Data([1])])
                     let bytes: Data = Data([1])
                     #expect(throws: DatabaseError.self) { try context.fetch(Page.self, where: #Predicate { $0.scan == bytes }) }
                     try context.save()
