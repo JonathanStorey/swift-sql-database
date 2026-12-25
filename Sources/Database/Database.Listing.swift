@@ -240,12 +240,13 @@ extension Database.Connection {
         for column: String in predicate?.equalities ?? [] where try isIndexed([column], of: table) { return indexed }
         for column: String in predicate?.orderings ?? [] where try isIndexed([column], of: table) { return indexed }
         if !order.isEmpty, try isIndexed([Database.indexColumns(sortedBy: order)[0]], of: table) { return indexed }
-        guard let predicate, predicate.condition.contains(Self.document) else { return (shown, Self.test(predicate, isIndexed: false)) }
-        for name: String in try builtIndexes(on: table) {
+        // No index holds what an `||` tests of each side, or a test that reads no stored value or more than those.
+        guard let predicate, !predicate.testsValue, !predicate.values.isEmpty else { return (shown, Self.test(predicate, isIndexed: false)) }
+        for name: String in try builtIndexes(on: table) where predicate.values.values.allSatisfy({ (value: String) -> Bool in name.contains(value) }) {
             // Its columns, as it spells them: SQLite reads text from an index only where the test names the collation too.
             var test: String = predicate.condition
             var rest: String = test
-            for value: String in predicate.values.values where name.contains(value) {
+            for value: String in predicate.values.values {
                 let collated: String = value + " COLLATE SWIFT"
                 rest = rest.replacingOccurrences(of: value, with: "")
                 if name.contains(collated) {
