@@ -621,7 +621,7 @@ import Versioning
         #expect(try pending(in: database).count == 1)
         #expect(throws: DatabaseError.self) {
             try receive(in: database) { (context: Database.Context) -> Void in
-                try context.insert(json: "{}", id: key, tag: Data([1]), type: "_token")
+                try context.insert(json: "{}", id: key, tag: Data([1]), type: "_server")
             }
         }
     }

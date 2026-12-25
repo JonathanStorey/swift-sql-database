@@ -130,7 +130,7 @@ import Versioning
             try context.insert(json: "not JSON", id: .string("n2"), tag: Data([2]), type: "Note")
         }
         #expect(try context.drafts.fetch(id: .string("n2"), in: "Note") == nil)
-        #expect(throws: DatabaseError.self) { try context.delete(id: .string("n3"), tag: Data([3]), type: "_token") }
+        #expect(throws: DatabaseError.self) { try context.delete(id: .string("n3"), tag: Data([3]), type: "_server") }
     }
 
     @Test func confirmationsAndRefusalsAreDraftsUntilSaved() throws {

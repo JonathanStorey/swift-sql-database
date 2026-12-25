@@ -575,7 +575,7 @@ extension Database.Connection {
 extension Database.Context {
     // MARK: Reading for a server
 
-    /// The rows to upload, oldest change first, with the table each belongs to, each with its ``Database/Row/upload``:
+    /// The rows to upload, in an order that a server with foreign keys can save them in, with the table each belongs to, each with its ``Database/Row/upload``:
     /// what to send, the key to send it under, and the tag the save must name.
     ///
     ///     let pending: [(type: String, row: Database.Row)] = try context.fetchPending(limit: 400)
@@ -594,14 +594,17 @@ extension Database.Context {
     ///
     /// `type` is a table name, as ``Database/tableName(for:)`` writes it, to fetch from one type; nil fetches from
     /// every type. `limit` caps the rows read from each table, and the whole result; nil, or a negative limit, reads
-    /// them all.
+    /// them all. Rows in `excluded`, by type and id, are left out and get no upload while they have the tag it gives.
+    ///
+    /// Values made or edited come first, then relationships, deleted relationships and deleted values, each oldest change
+    /// first, so a relationship never comes before a value it needs, nor a value's deletion before those of its relationships.
     ///
     /// This skips failures and pending merges. If another connection downloads unregistered records, register their
     /// types again before collecting uploads to settle that work. Making new uploads writes the container, so this
     /// waits on its writer.
     /// - Throws: A ``DatabaseError`` for a table name that is empty, holds a double quote, or begins with `sqlite_` or `_`,
     ///   or a database error.
-    func fetchPending(type: String? = nil, limit: Int? = nil) throws -> [(type: String, row: Database.Row)] {
+    func fetchPending(type: String? = nil, limit: Int? = nil, excluding excluded: [String: [Database.Row.ID: Data?]] = [:]) throws -> [(type: String, row: Database.Row)] {
         try requireOpen()
         if let type { try validate(type) }
         return try container.transaction { (connection: inout Database.Connection) throws -> [(type: String, row: Database.Row)] in
@@ -609,28 +612,34 @@ extension Database.Context {
             // One table, or every table the container has created.
             let tables: [String] = try type.map { (type: String) -> [String] in [type] } ?? connection.tables()
 
-            // Unanswered uploads, then rows with a change and none in flight, each through its partial index on
-            // `modified`.
+            // Unanswered uploads, then rows with a change and none in flight, those made or edited apart from those deleted, so
+            // a limit never leaves out one that goes before another: each through its partial index on `modified`.
             var found: [(type: String, row: Database.Row)] = []
             for table: String in tables {
-                let sending: String = #"SELECT schema, modified, failure, ours, theirs, base, tag, upload, id FROM main."\#(table)" WHERE upload IS NOT NULL ORDER BY modified LIMIT ?1"#
-                let ready: String = #"SELECT schema, modified, failure, ours, theirs, base, tag, upload, id FROM main."\#(table)" WHERE ours IS NOT NULL AND failure IS NULL AND base IS NULL AND upload IS NULL ORDER BY modified LIMIT ?1"#
-                for sql: String in [sending, ready] {
-                    guard let statement: OpaquePointer = try connection.statement(ifTablesExist: sql) else { break }
+                let excluded: [Database.Row.ID: Data?] = excluded[table] ?? [:]
+                for condition: String in ["upload IS NOT NULL", "\(Database.Connection.isReady) AND ours <> x'00'", "\(Database.Connection.isReady) AND ours = x'00'"] {
+                    guard let statement: OpaquePointer = try connection.statement(ifTablesExist: #"SELECT schema, modified, failure, ours, theirs, base, tag, upload, id FROM main."\#(table)" WHERE \#(condition) ORDER BY modified LIMIT ?1"#) else { break }
                     defer { sqlite3_reset(statement) }
                     // A negative limit is no limit.
-                    let bound: Int32 = sqlite3_bind_int64(statement, 1, Int64(limit ?? -1))
+                    let bound: Int32 = sqlite3_bind_int64(statement, 1, limit.map { (limit: Int) -> Int64 in limit < 0 ? -1 : Int64(limit + excluded.count) } ?? -1)
                     guard bound == SQLITE_OK else { throw DatabaseError(code: bound, handle: handle) }
                     var stepped: Int32 = sqlite3_step(statement)
                     while stepped == SQLITE_ROW {
-                        found.append((type: table, row: Database.Connection.row(try Database.Connection.rowID(statement, 8), from: statement)))
+                        let row: Database.Row = Database.Connection.row(try Database.Connection.rowID(statement, 8), from: statement)
+                        if excluded[row.id] != .some(row.tag) { found.append((type: table, row: row)) }
                         stepped = sqlite3_step(statement)
                     }
                     guard stepped == SQLITE_DONE else { throw DatabaseError(code: stepped, handle: handle) }
                 }
             }
-            // Unanswered uploads first, then by change; only those handed out get a new upload.
-            found.sort { ($0.row.upload == nil ? 1 : 0, $0.row.modified) < ($1.row.upload == nil ? 1 : 0, $1.row.modified) }
+            /// Where a row goes: unanswered uploads first, then by what it does, then by when it changed.
+            func place(_ pending: (type: String, row: Database.Row)) -> (Int, Int, Date) {
+                let isDeletion: Bool = (pending.row.upload?.sent ?? pending.row.ours) == Database.Row.tombstone
+                let isRelationship: Bool = pending.type == Database.Relationship.table
+                return (pending.row.upload == nil ? 1 : 0, isDeletion ? (isRelationship ? 2 : 3) : (isRelationship ? 1 : 0), pending.row.modified)
+            }
+            found.sort { place($0) < place($1) }
+            // Only those handed out get a new upload.
             if let limit, limit >= 0, found.count > limit { found.removeLast(found.count - limit) }
             for index: Int in found.indices where found[index].row.upload == nil {
                 let row: Database.Row = found[index].row
@@ -656,7 +665,7 @@ extension Database.Context {
         try requireOpen()
         return try drafts.connection.withLock { (drafts: inout Database.Connection) throws -> Data? in
             guard let handle: OpaquePointer = drafts.handle else { throw DatabaseError.closed }
-            guard let statement: OpaquePointer = try drafts.statement(ifTablesExist: #"SELECT token FROM container."_token""#) else { return nil }
+            guard let statement: OpaquePointer = try drafts.statement(ifTablesExist: #"SELECT token FROM container."_server""#) else { return nil }
             defer { sqlite3_reset(statement) }
             let stepped: Int32 = sqlite3_step(statement)
             if stepped == SQLITE_DONE { return nil }

@@ -293,4 +293,6 @@ later or in reverse, relaunch, a newer app saving a field this one lacks), then 
 - `UsageTests`: The public surface alone, through a plain `import Database`, as an app uses it.
 - `SyncTests`: Downloads, merges waiting on a type, uploads and confirmations through a context.
 - `UploadTests`: The changes a server is given to save, of values and relationships.
+- `ServerScenarios`, in `Scenarios`: Databases syncing through a `SyncableServer`, one that keeps relationships as records and one
+  that keeps them as columns, written with the public surface alone.
 - `UUIDTests`: Reading and writing a `UUID`'s text, against Foundation.

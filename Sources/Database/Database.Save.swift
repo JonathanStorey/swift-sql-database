@@ -37,7 +37,7 @@ extension Database {
     /// was sent. A refusal is stamped only while the row still holds what was refused; a new server version clears
     /// any failure. A row left with neither `ours` nor `theirs` is removed.
     ///
-    /// The token is kept in this database's own `_token` table, which no type's table can be named, in the same
+    /// The token is kept in this database's own `_server` table, which no type's table can be named, in the same
     /// transaction as the changes it ends; a nil token forgets it.
     ///
     /// All or nothing: on any error nothing is written, the drafts stay, and the error is thrown.
@@ -197,30 +197,8 @@ extension Database {
                         try connection.settleRelationships(deleted: deleted, contested: contested, removed: removed, added: added, knowing: known)
                     }
 
-                    // The token, with the changes it ends, in a table of one row.
-                    guard let handle: OpaquePointer = connection.handle else { throw DatabaseError.closed }
-                    if let token {
-                        let sql: String = token == nil
-                            ? #"DELETE FROM "_token""#
-                            : #"INSERT INTO "_token" (id, token) VALUES (1, ?1) ON CONFLICT (id) DO UPDATE SET token = excluded.token"#
-                        var compiled: OpaquePointer? = try connection.statement(ifTablesExist: sql)
-                        // With no table yet, there is nothing to forget.
-                        if compiled == nil, token != nil {
-                            let create: String = #"CREATE TABLE "_token" (id INTEGER PRIMARY KEY CHECK (id = 1), token BLOB NOT NULL) STRICT"#
-                            let created: Int32 = sqlite3_exec(handle, create, nil, nil, nil)
-                            guard created == SQLITE_OK else { throw DatabaseError(code: created, handle: handle) }
-                            compiled = try connection.statement(sql)
-                        }
-                        if let statement: OpaquePointer = compiled {
-                            defer { sqlite3_reset(statement); sqlite3_clear_bindings(statement) }
-                            if let token {
-                                let code: Int32 = Database.Connection.bind(token, to: statement, at: 1)
-                                guard code == SQLITE_OK else { throw DatabaseError(code: code, handle: handle) }
-                            }
-                            let stepped: Int32 = sqlite3_step(statement)
-                            guard stepped == SQLITE_DONE else { throw DatabaseError(code: stepped, handle: handle) }
-                        }
-                    }
+                    // The token, with the changes it ends.
+                    if let token { try connection.setServer("token", to: token) }
                     return !connection.changed.isEmpty
                 }
             } catch let failure as Failure {

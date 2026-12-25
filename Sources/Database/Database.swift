@@ -78,26 +78,41 @@ public final class Database: Sendable {
     let indexes: Mutex<IndexRequests> = Mutex((asked: [:], wanted: [:]))
     /// The main context, created the first time it is asked for.
     let main: Mutex<Context?> = Mutex(nil)
+    /// The server this syncs with, if any, and what it works with.
+    let remote: Mutex<(server: any SyncableServer, session: Session)?> = Mutex(nil)
     /// The URI a context attaches this database by, read-only: its file's, or its shared database in memory's.
     let readOnlyURI: String
 
-    /// Opens the database file at `url`, creating it if it does not exist.
-    public convenience init(at url: URL) throws {
+    /// Opens the database file at `url`, creating it if it does not exist, to sync with `server`, if any, by ``sync()``.
+    ///
+    /// Opened with another server than the last, by its ``SyncableServer/name``, it keeps its values and syncs them all with
+    /// the new one. Opened with none, it remembers the last.
+    public convenience init(at url: URL, server: (any SyncableServer)? = nil) throws {
         let path: String = url.path(percentEncoded: false)
         // A URI's path is percent-encoded, so a `?` or `#` in a file's name stays part of it.
         let encoded: String = path.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? path
         try self.init(path: path, readOnlyURI: "file:\(encoded)?mode=ro")
+        if let server { open(server) }
     }
 
     /// Opens an empty database in memory, which lasts until it and every context made for it are gone.
     ///
-    /// Unlike a file's, its contexts wait to read while another saves.
-    public convenience init() throws {
+    /// Unlike a file's, its contexts wait to read while another saves. It syncs with `server`, if any, by ``sync()``.
+    public convenience init(server: (any SyncableServer)? = nil) throws {
         // Shared under a name no other database has, through SQLite's `memdb`, which shares a database in memory
         // among the process's connections when its name begins with `/`: so a context attaches it as it attaches a
         // file, and reads it in the same queries as its drafts. It has no write-ahead log, so a read waits on a write.
         let name: String = "/\(UUID().uuidString)"
         try self.init(path: "file:\(name)?vfs=memdb", readOnlyURI: "file:\(name)?vfs=memdb&mode=ro")
+        if let server { open(server) }
+    }
+
+    /// Makes the session `server` works with, and starts it in the background: ``sync()`` waits for that, and tries again if it
+    /// failed.
+    private func open(_ server: any SyncableServer) {
+        let session: Session = Session(self)
+        remote.withLock { (remote: inout (server: any SyncableServer, session: Session)?) -> Void in remote = (server: server, session: session) }
+        Task { () async -> Void in try? await session.start(server) }
     }
 
     /// Opens the database at `path`, a file's path or a `file:` URI, which a context attaches by `readOnlyURI`; a

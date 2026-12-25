@@ -212,6 +212,9 @@ extension Database {
             undated + #"\#("\(end).id".sql()) = ?1 AND \#("\(end).type".sql()) = ?2"#
         }.joined(separator: " UNION ALL ")
 
+        /// The query for every relationship that a property, `?3`, of a value has.
+        static let held: String = undated + #""source.id" = ?1 AND "source.type" = ?2 AND property = ?3"#
+
         /// The query for one relationship that refers to a value, and is not its own.
         static let referring: String = #"SELECT 1 FROM main."\#(table)" WHERE "target.id" = ?1 AND "target.type" = ?2 AND NOT ("source.id" = ?1 AND "source.type" = ?2) LIMIT 1"#
 
@@ -694,6 +697,18 @@ extension Database.Connection {
             if stepped == SQLITE_ROW { return true }
         }
         return false
+    }
+
+    /// Every relationship that `property` of `source` has here.
+    mutating func relationships(of source: Database.Relationship.End, property: String) throws -> [Database.Relationship.Undated] {
+        guard try statement(ifTablesExist: Database.Relationship.held) != nil else { return [] }
+        return try relationships(Database.Relationship.held) { (statement: OpaquePointer) -> Int32 in
+            var code: Int32 = SQLITE_OK
+            for (index, text): (Int, String) in [source.id, source.type, property].enumerated() where code == SQLITE_OK {
+                code = sqlite3_bind_text(statement, Int32(index + 1), text, Int32(text.utf8.count), Self.transient)
+            }
+            return code
+        }
     }
 
     /// Whether the row with `id` in `table` of `database` holds a value, which is not read, or nil when there is no row.

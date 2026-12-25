@@ -30,7 +30,7 @@ import CSQLite
                 guard code == SQLITE_OK else { throw DatabaseError(code: code, handle: connection.handle!) }
             }
         }
-        try execute("CREATE TEMP TRIGGER reject BEFORE UPDATE ON _token BEGIN SELECT RAISE(ABORT,'stop'); END")
+        try execute("CREATE TEMP TRIGGER reject BEFORE UPDATE ON _server BEGIN SELECT RAISE(ABORT,'stop'); END")
         #expect(throws: DatabaseError.self) { try inbox.save() }
         #expect(try reader.fetchCount(Note.self) == 0)
         #expect(try db.fetch(id: .string("other"), in: "Other") == nil)
