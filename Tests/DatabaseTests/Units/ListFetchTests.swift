@@ -553,11 +553,13 @@ import Versioning
     }
 
     /// A range reads its index only when that finds few, and a page that walks its sort's index too far ends from the table, with the same values.
-    @Test func manyValuesAreReadFromTheTable() throws {
+    /// The score follows the order the items were added in, all of them or each of twenty runs, as dates from as many devices do.
+    @Test(arguments: [1, 20]) func manyValuesAreReadFromTheTable(runs: Int) throws {
         let database: Database = try Database()
         let items: [Item] = (1...3_000).map { (id: Int) -> Item in
             var item: Item = PredicateTests.items[0]
-            (item.id, item.rank, item.score, item.tags) = (id, id * 37 % 3_000, Double(id), id > 2_990 || id <= 2 ? ["z"] : [])
+            (item.id, item.rank, item.score, item.tags) = (id, id * 2_203 % 3_000, Double((id - 1) % (3_000 / runs) * runs + (id - 1) / (3_000 / runs) + 1), [])
+            if item.score > 2_990 || item.score <= 2 { item.tags = ["z"] }
             return item
         }
         database.mainContext.insert(items)
@@ -582,12 +584,11 @@ import Versioning
                 #expect(try isWhole(#Predicate { $0.rank > rank }) == isMany)
                 #expect(try isWhole(#Predicate { $0.rank > rank }, isCount: true) == false)
             }
-            // The score follows the order they were added in.
             #expect(try isWhole(#Predicate { $0.score > 300 }) == false)
             #expect(try context.fetch(Item.self, where: #Predicate { $0.score > 300 }).count == 2_700)
             // Two at the start of the walk, and the others past where it stops.
             for limit: Int in [1, 2, 3, 12, 50] {
-                #expect(try context.fetch(Item.self, where: #Predicate { $0.tags.contains("z") }, sortedBy: byScore, limit: limit).map(\.id) == Array(([1, 2] + (2_991...3_000)).prefix(limit)))
+                #expect(try context.fetch(Item.self, where: #Predicate { $0.tags.contains("z") }, sortedBy: byScore, limit: limit).map(\.score) == Array(([1, 2] + (2_991...3_000)).prefix(limit)).map(Double.init))
             }
         }
     }

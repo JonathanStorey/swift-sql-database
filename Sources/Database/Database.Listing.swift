@@ -263,35 +263,17 @@ extension Database.Connection {
             defer { sqlite3_reset(rows) }
             return sqlite3_step(rows) == SQLITE_ROW ? Double(sqlite3_column_int64(rows, 0)) : 0
         }
-        /// Whether `list`, a query that reads what `predicate` does, finds at most `most` values.
-        func isShort(_ list: String, _ predicate: PredicateSQL, most: Int64, _ connection: inout Database.Connection) throws -> Bool {
+        /// `selecting` over the first `limit` rows of `list`, a query that reads what `predicate` does.
+        func count(_ list: String, _ predicate: PredicateSQL, limit: Int64, selecting: String = "count(*)", _ connection: inout Database.Connection) throws -> Int64 {
             guard let handle: OpaquePointer = connection.handle else { throw DatabaseError.closed }
             // Its last parameter is one past the predicate's, as a list's limit is.
-            let count: OpaquePointer = try connection.statement(listing: connection.related(to: predicate) + "SELECT count(*) FROM (\(list) LIMIT ?\(predicate.arguments.count + 1))")
+            let count: OpaquePointer = try connection.statement(listing: connection.related(to: predicate) + "SELECT \(selecting) FROM (\(list) LIMIT ?\(predicate.arguments.count + 1))")
             defer { sqlite3_reset(count); sqlite3_clear_bindings(count) }
-            let code: Int32 = try Self.bind(predicate.arguments + [most + 1], to: count)
+            let code: Int32 = try Self.bind(predicate.arguments + [limit], to: count)
             guard code == SQLITE_OK else { throw DatabaseError(code: code, handle: handle) }
             let stepped: Int32 = sqlite3_step(count)
             guard stepped == SQLITE_ROW else { throw DatabaseError(code: stepped, handle: handle) }
-            return sqlite3_column_int64(count, 0) <= most
-        }
-        /// Whether the first rows `list` finds, by their numbers, mostly lie beside the one before, so opening them reads the same page.
-        func isInOrder(_ list: String, _ predicate: PredicateSQL, _ connection: inout Database.Connection) throws -> Bool {
-            guard let handle: OpaquePointer = connection.handle else { throw DatabaseError.closed }
-            let statement: OpaquePointer = try connection.statement(listing: connection.related(to: predicate) + list + " LIMIT ?\(predicate.arguments.count + 1)")
-            defer { sqlite3_reset(statement); sqlite3_clear_bindings(statement) }
-            let code: Int32 = try Self.bind(predicate.arguments + [Int64(200)], to: statement)
-            guard code == SQLITE_OK else { throw DatabaseError(code: code, handle: handle) }
-            var (last, near, read): (Int64, Int, Int) = (0, 0, 0)
-            var stepped: Int32 = sqlite3_step(statement)
-            while stepped == SQLITE_ROW {
-                let row: Int64 = sqlite3_column_int64(statement, 0)
-                if (row - last).magnitude <= 8 { near += 1 }
-                (last, read) = (row, read + 1)
-                stepped = sqlite3_step(statement)
-            }
-            guard stepped == SQLITE_DONE else { throw DatabaseError(code: stepped, handle: handle) }
-            return near * 2 > read
+            return sqlite3_column_int64(count, 0)
         }
         let saved: String = #"container."\#(table)""#
         // Whether an index serves each side of an `||`.
@@ -307,15 +289,15 @@ extension Database.Connection {
             isPage = try isIndexed((predicate?.equalities ?? []) + [first], of: table) || isIndexed([first], of: table)
         }
         if let limit, isPage || order.isEmpty && predicate?.choices.isEmpty == false {
-            let count: Double = try rows(saved, &self)
-            let most: Int64 = Int64((Double(limit) * count).squareRoot())
+            let all: Double = try rows(saved, &self)
+            let most: Int64 = Int64((Double(limit) * all).squareRoot())
             if let query: PredicateSQL = predicate {
-                if isPage, isServed, try isShort("SELECT 1 FROM \(shown) WHERE \(query.condition)", query, most: most, &self) { return indexed(query) }
+                if isPage, isServed, try count("SELECT 1 FROM \(shown) WHERE \(query.condition)", query, limit: most + 1, &self) <= most { return indexed(query) }
                 let walking: PredicateSQL = isPage ? query.walking ?? query : query
                 // A test that must fail, as `isEmpty` is, usually does for few, and is made of each, as is one whose list is read
                 // from every relationship, which counting it would read too.
                 let isListed: Bool = try walking.choices.contains { (choice: (listed: String, list: String, tested: String, isWhole: Bool)) throws -> Bool in
-                    try !choice.isWhole && !walking.condition.contains("(NOT " + choice.listed) && isShort(choice.list, walking, most: most, &self)
+                    try !choice.isWhole && !walking.condition.contains("(NOT " + choice.listed) && count(choice.list, walking, limit: most + 1, &self) <= most
                 }
                 if isPage, isListed { return indexed(walking) }
                 if !isListed { predicate = walking.testingEach }
@@ -323,7 +305,7 @@ extension Database.Connection {
             if isPage {
                 // Drafts and settled rows are read whole before the first, which says nothing of how far the walk went.
                 // Testing a relationship of each takes more.
-                var steps: Double = count * (predicate?.choices.isEmpty ?? true ? 1 : 40)
+                var steps: Double = all * (predicate?.choices.isEmpty ?? true ? 1 : 40)
                 if changed.contains(table) { steps += try rows(#"main."\#(table)""#, &self) * 40 }
                 if settled.contains(table) { steps += try rows(#"temp."\#(table).settled""#, &self) * 40 }
                 return indexed(predicate, steps: Int32(clamping: Int64(steps) + 1_000), most: selected?.walking == nil || changed.contains(table) || settled.contains(table) ? nil : most)
@@ -339,9 +321,11 @@ extension Database.Connection {
         if isServed || range != nil {
             if isCount || limit != nil && order.isEmpty { return indexed(predicate) }
             let found: String = isServed ? predicate.condition : Self.test(nil) + " AND " + (range.flatMap { (range: String) -> String? in predicate.ranges[range] } ?? predicate.condition)
-            if try isShort("SELECT 1 FROM \(shown) WHERE \(found)", predicate, most: Int64(rows(saved, &self) / 5), &self) { return indexed(predicate) }
-            // Values that follow the order they were added in, as dates do, are opened in the table's order.
-            return try !isServed && isInOrder("SELECT rowid FROM \(shown) WHERE \(found)", predicate, &self) ? indexed(predicate) : Self.whole(table, where: predicate)
+            let few: Int64 = Int64(try rows(saved, &self) / 5)
+            if try count("SELECT 1 FROM \(shown) WHERE \(found)", predicate, limit: few + 1, &self) <= few { return indexed(predicate) }
+            // Values that follow the order they were added in, as dates do, are opened in the table's order: the first 200 lie in few
+            // groups of 16 rows, about a page each, where scattered ones have a group each.
+            return try !isServed && count("SELECT rowid AS row FROM \(shown) WHERE \(found)", predicate, limit: 200, selecting: "count(DISTINCT row / 16)", &self) < 50 ? indexed(predicate) : Self.whole(table, where: predicate)
         }
         // No index holds what an `||` tests of each side, or a test that reads no stored value or more than those.
         guard !predicate.testsValue, !predicate.values.isEmpty else { return Self.whole(table, where: predicate) }
