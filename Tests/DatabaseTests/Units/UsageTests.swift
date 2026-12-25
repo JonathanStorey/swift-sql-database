@@ -1,6 +1,7 @@
 import Database
 import Foundation
 import Testing
+import Versioning
 
 /// The public surface alone, as an app that writes `import Database` sees it: this file must never import it
 /// `@testable`.
@@ -138,8 +139,8 @@ import Testing
         let snapshots: [Database.Snapshot] = try [Database.Snapshot(person, tag: Data()), Database.Snapshot(errand, tag: Data())]
         let ends: [Database.Relationship.End] = snapshots.map { Database.Relationship.End(type: $0.type, id: $0.id) }
         let snapshot: Database.Snapshot = try Database.Snapshot(Database.Relationship(source: ends[1], property: "assignee", target: ends[0]), tag: Data())
-        #expect(snapshot.isRelationship && !snapshots[0].isRelationship)
-        #expect(try snapshot.decode(Database.Relationship.self).target.id == person.id.uuidString)
-        #expect(try snapshots[0].decode() == person)
+        #expect(snapshots[0].relationship == nil && !snapshot.isDeleted)
+        #expect(snapshot.relationship?.target.id == person.id.uuidString)
+        #expect(snapshots[0].id == .string(person.id.uuidString))
     }
 }

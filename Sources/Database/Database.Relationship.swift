@@ -96,8 +96,8 @@ extension Database {
     /// When two devices point one `@Reference` at different values, those are two relationships. Both arrive everywhere, and
     /// every device keeps the one added last.
     ///
-    /// An app never uses one: `context.fetch(book.author)` reads what it refers to. It is public for a server, which decodes it
-    /// from a ``Snapshot`` and makes it again for one it fetches.
+    /// An app never uses one: `context.fetch(book.author)` reads what it refers to. It is public for a server, which reads it
+    /// from a ``Snapshot/relationship`` and makes it again for one it downloads.
     public struct Relationship: Codable, Identifiable, Sendable {
         /// A value at one end.
         public struct End: Codable, Hashable, Sendable {
