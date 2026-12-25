@@ -97,10 +97,10 @@ struct PredicateSQL {
     /// The last test written of a value's own id.
     fileprivate var idTest: String? = nil
     /// Whether the predicate asks for values by their ids, so a query comes to those few and no others.
-    private var isByID: Bool = false
+    private(set) var isByID: Bool = false
     /// The SQL of each stored value of the predicate's own value read so far, by key path: finding a key path's place
     /// in the JSON costs microseconds, and an index column reads the same value its test does.
-    private var values: [AnyKeyPath: String] = [:]
+    private(set) var values: [AnyKeyPath: String] = [:]
 
     /// `predicate` as a condition on the JSONB that the SQL `document` holds, such as a column of each row. Its name
     /// must not be one of `json_each`'s columns, such as `value`, which a list's subquery would read instead.
@@ -143,6 +143,9 @@ struct PredicateSQL {
 extension PredicateSQL {
     /// Whether a row whose JSONB is `document` holds a value, not a deletion. Every list and count tests it in these words, which lets
     /// an index leave deletions out and a count read that index alone: see ``Database/index(_:on:)``.
+    ///
+    /// In other words, such as `+coalesce(ours, theirs)`, it keeps SQLite off those indexes. It would else read a whole table through
+    /// one that serves nothing the query asks, for the deletions it leaves out, and open each row out of order.
     static func isValue(_ document: String) -> String { "\(document) IS NOT NULL AND \(document) != x'00'" }
 
     /// The one row whose id is bound to `?1`, by whoever steps the query.

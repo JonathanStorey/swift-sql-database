@@ -248,6 +248,86 @@ import Versioning
         #expect(try context.fetchCount(Item.self, where: predicate) == PredicateTests.items.count { (item: Item) -> Bool in item.rank > 0 })
     }
 
+    /// A fetch reads the container through an index only when that searches, sorts or answers its test: through any other, SQLite would
+    /// open every row out of order.
+    @Test func aWholeTableIsReadInItsOwnOrder() throws {
+        let database: Database = try PredicateTests.database()
+        let context: Database.Context = Database.Context(database)
+        /// The indexes on the items' `columns`, by how each begins, that `read` goes through, as SQLite plans each statement it leaves.
+        func indexes(on columns: [String] = ["rank", "title"], _ read: () throws -> Void) throws -> Set<String> {
+            context.drafts.connection.withLock { (drafts: inout Database.Connection) -> Void in
+                for statement: OpaquePointer in drafts.statements.values { sqlite3_stmt_status(statement, SQLITE_STMTSTATUS_RUN, 1) }
+            }
+            try read()
+            return context.drafts.connection.withLock { (drafts: inout Database.Connection) -> Set<String> in
+                var names: Set<String> = []
+                for (sql, kept): (String, OpaquePointer) in drafts.statements where sqlite3_stmt_status(kept, SQLITE_STMTSTATUS_RUN, 0) > 0 && !sql.contains("sqlite_schema") {
+                    var statement: OpaquePointer? = nil
+                    sqlite3_prepare_v2(drafts.handle, "EXPLAIN QUERY PLAN " + sql, -1, &statement, nil)
+                    defer { sqlite3_finalize(statement) }
+                    while sqlite3_step(statement) == SQLITE_ROW {
+                        let step: String = String(cString: sqlite3_column_text(statement, 3))
+                        for column: String in columns where step.contains("INDEX Item(") && step.contains("'$.\(column)") { names.insert(column) }
+                    }
+                }
+                return names
+            }
+        }
+        /// Whether a count reads a value from the JSON of a row rather than from an index, as SQLite compiles it.
+        func readsJSON(_ predicate: Predicate<Item>) throws -> Bool {
+            _ = try indexes { _ = try context.fetchCount(Item.self, where: predicate) }
+            return context.drafts.connection.withLock { (drafts: inout Database.Connection) -> Bool in
+                drafts.statements.filter { (sql: String, kept: OpaquePointer) -> Bool in sql.contains("AS shown") && sqlite3_stmt_status(kept, SQLITE_STMTSTATUS_RUN, 0) > 0 }.contains { (sql: String, _: OpaquePointer) -> Bool in
+                    var statement: OpaquePointer? = nil
+                    sqlite3_prepare_v2(drafts.handle, "EXPLAIN " + sql, -1, &statement, nil)
+                    defer { sqlite3_finalize(statement) }
+                    while sqlite3_step(statement) == SQLITE_ROW { if let operand: UnsafePointer<UInt8> = sqlite3_column_text(statement, 5), String(cString: operand).hasPrefix("->>") { return true } }
+                    return false
+                }
+            }
+        }
+        let byScore: [SortDescriptor<Item>] = [SortDescriptor(\Item.score)]
+        let whole: [Predicate<Item>?] = [
+            nil,
+            #Predicate<Item> { $0.tags.contains("a") },
+            #Predicate<Item> { $0.subtitle == nil },
+            #Predicate<Item> { $0.rank != 0 && $0.tags.contains("a") },
+            #Predicate<Item> { $0.rank > 0 || $0.tags.contains("a") },
+        ]
+        func check() throws {
+            for predicate: Predicate<Item>? in whole {
+                #expect(try indexes { _ = try context.fetch(Item.self, where: predicate) }.isEmpty)
+                #expect(try indexes { _ = try context.fetch(Item.self, where: predicate, sortedBy: byScore, limit: 2) }.isEmpty)
+                if predicate != nil { #expect(try indexes { _ = try context.fetchCount(Item.self, where: predicate) }.isEmpty) }
+            }
+        }
+        try check()
+        // An index on the rank, and one on the title.
+        let title: String = "Plan"
+        for _ in 0..<2 {
+            _ = try context.fetch(Item.self, where: #Predicate { $0.rank > 2 })
+            _ = try context.fetch(Item.self, where: #Predicate { $0.title == title })
+        }
+        try database.commit()
+        // Whichever of the shapes above asked for one of their own, too.
+        #expect(ListFetchTests.built(on: database).count >= 2)
+        for isDrafted: Bool in [false, true] {
+            if isDrafted { context.insert(PredicateTests.items[1]) }
+            try check()
+            // Any will do, and the shapes above may have others built.
+            #expect(try !indexes(on: [""]) { _ = try context.fetchCount(Item.self) }.isEmpty)
+            #expect(try indexes { _ = try context.fetch(Item.self, where: #Predicate { $0.rank > 2 }) } == ["rank"])
+            #expect(try indexes { _ = try context.fetch(Item.self, where: #Predicate { $0.title == title }) } == ["title"])
+            #expect(try indexes { _ = try context.fetch(Item.self, where: #Predicate { $0.title == title || $0.rank > 2 }) } == ["rank", "title"])
+            #expect(try indexes { _ = try context.fetch(Item.self, sortedBy: [SortDescriptor(\Item.rank)], limit: 2) } == ["rank"])
+            // Each is tested in the index, and only those found are opened.
+            #expect(try indexes { _ = try context.fetch(Item.self, where: #Predicate { $0.title.contains("la") }) } == ["title"])
+            #expect(try indexes { _ = try context.fetchCount(Item.self, where: #Predicate { $0.title.contains("la") }) } == ["title"])
+            // Only the draft's own value is read from its row.
+            #expect(try readsJSON(#Predicate { $0.title.contains("la") }) == isDrafted)
+        }
+    }
+
     @Test func eachSideOfAnOrGetsAnIndex() throws {
         let database: Database = try PredicateTests.database()
         let context: Database.Context = Database.Context(database)
