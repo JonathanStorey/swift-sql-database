@@ -3,9 +3,9 @@ import SQLite3
 #else
 import CSQLite
 #endif
-import Foundation
+public import Foundation
 import Synchronization
-import Versioning
+public import Versioning
 
 extension Database {
     /// What a type says of its relationships: by property, the type each refers to and its table, whether it refers to one
@@ -95,27 +95,38 @@ extension Database {
     ///
     /// When two devices point one `@Reference` at different values, those are two relationships. Both arrive everywhere, and
     /// every device keeps the one added last.
-    struct Relationship: Codable, Identifiable, Sendable {
+    ///
+    /// An app never uses one: `context.fetch(book.author)` reads what it refers to. It is public for a server, which reads it
+    /// from an ``Upload/relationship`` and makes it again for one it downloads.
+    public struct Relationship: Codable, Identifiable, Sendable {
         /// A value at one end.
-        struct End: Codable, Hashable, Sendable {
-            /// The value's table: see ``Database/tableName(for:)``.
-            let type: String
-            /// The value's id as text: see ``Database/Row/ID/text``.
-            let id: String
+        public struct End: Codable, Hashable, Sendable {
+            /// The name of the value's type: see ``Upload/type``.
+            public let type: String
+            /// The value's id as text: see ``Upload/id``.
+            public let id: String
+
+            /// The value of `type` with `id`, both as its ``Upload`` has them.
+            public init(type: String, id: String) {
+                self.type = type
+                self.id = id
+            }
         }
 
         /// The checksum of everything but `added`.
-        let id: UUID
+        public let id: UUID
         /// The value whose property refers to `target`.
-        let source: End
+        public let source: End
         /// The name of the source's property, in its JSON.
-        let property: String
+        public let property: String
         /// The value the property refers to.
-        let target: End
+        public let target: End
         /// When it was made, which orders a `@References` and decides between values two devices gave one `@Reference`.
-        let added: Date
+        public let added: Date
 
-        init(source: End, property: String, target: End, added: Date = Date()) {
+        /// The relationship that the property `property` of `source` has with `target`. Its id follows from them, so a server
+        /// that keeps only these makes the same relationship again.
+        public init(source: End, property: String, target: End, added: Date = Date()) {
             // Each length is digested with its text, so no two relationships spell the same.
             var digester: Digester = Digester()
             for text: String in [source.type, source.id, property, target.type, target.id] { digester.combine(text) }
@@ -207,6 +218,12 @@ extension Database {
             ["source", "target"].map { (end: String) -> String in query + #"\#("\(end).id".sql()) = ?1 AND \#("\(end).type".sql()) = ?2"# }.joined(separator: " UNION ALL ")
         }
 
+        /// The query for every relationship that a property, `?3`, of a value has, or had until it was deleted here, which the server
+        /// does not know yet. Those are few, and the index of what waits to upload has them all.
+        static let held: String = undated + #""source.id" = ?1 AND "source.type" = ?2 AND property = ?3 UNION ALL SELECT id, "#
+            + ["source.type", "source.id", "property", "target.type", "target.id"].map { (field: String) -> String in "theirs ->> '$.\(field)'" }.joined(separator: ", ")
+            + #" FROM main."\#(table)" INDEXED BY "\#(table).ready" WHERE ours = x'00' AND failure IS NULL AND base IS NULL AND theirs ->> '$.source.id' = ?1 AND theirs ->> '$.source.type' = ?2 AND theirs ->> '$.property' = ?3"#
+
         /// The query for one relationship that refers to a value, and is not its own.
         static let referring: String = #"SELECT 1 FROM main."\#(table)" WHERE "target.id" = ?1 AND "target.type" = ?2 AND NOT ("source.id" = ?1 AND "source.type" = ?2) LIMIT 1"#
 
@@ -223,13 +240,13 @@ extension Database {
 /// Two versions of one relationship differ only in when it was made, so the later one wins, as the last device to add it
 /// meant it to be last. A version only one side changed is that side's.
 extension Database.Relationship: Mergeable {
-    func merging(with theirs: Self, from base: Self) -> Self {
+    public func merging(with theirs: Self, from base: Self) -> Self {
         if theirs.added == base.added { return self }
         if added == base.added { return theirs }
         return merging(with: theirs)
     }
 
-    func merging(with theirs: Self) -> Self {
+    public func merging(with theirs: Self) -> Self {
         theirs.added > added ? theirs : self
     }
 }
@@ -689,6 +706,18 @@ extension Database.Connection {
             if stepped == SQLITE_ROW { return true }
         }
         return false
+    }
+
+    /// Every relationship that `property` of `source` has here, or had until it was deleted, if that has not been uploaded.
+    mutating func relationships(of source: Database.Relationship.End, property: String) throws -> [Database.Relationship.Undated] {
+        guard try statement(ifTablesExist: Database.Relationship.held) != nil else { return [] }
+        return try relationships(Database.Relationship.held) { (statement: OpaquePointer) -> Int32 in
+            var code: Int32 = SQLITE_OK
+            for (index, text): (Int, String) in [source.id, source.type, property].enumerated() where code == SQLITE_OK {
+                code = sqlite3_bind_text(statement, Int32(index + 1), text, Int32(text.utf8.count), Self.transient)
+            }
+            return code
+        }
     }
 
     /// Whether the row with `id` in `table` of `database` holds a value, which is not read, or nil when there is no row.

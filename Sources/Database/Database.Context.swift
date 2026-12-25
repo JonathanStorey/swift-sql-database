@@ -88,8 +88,8 @@ extension Database {
             self.init(container, owner: container)
         }
 
-        /// The main context of `container`, which `container` owns, so it does not keep `container` alive.
-        convenience init(mainOf container: Database) {
+        /// A context that `container` owns, its main one or its server's, so it does not keep `container` alive.
+        convenience init(ownedBy container: Database) {
             self.init(container, owner: nil)
         }
 
@@ -131,7 +131,7 @@ extension Database {
         main.withLock { (main: inout Context?) -> Context in
             if let main { return main }
             // Created on first use.
-            let context: Context = Context(mainOf: self)
+            let context: Context = Context(ownedBy: self)
             main = context
             return context
         }
@@ -622,9 +622,23 @@ extension Database.Context {
     /// - Throws: `DecodingError` when `json` is not JSON, or a ``DatabaseError`` for a table name that is empty,
     ///   holds a double quote, or begins with `sqlite_` or `_`.
     func insert(json: String, id: Database.Row.ID, tag: Data, type: String) throws {
+        try insert(theirs: try JSONBEncoder().encode(parsing: json), id: id, tag: tag, type: type)
+    }
+
+    /// As ``insert(json:id:tag:type:)`` for JSONB, or for nil as ``delete(id:tag:type:)``.
+    func insert(theirs: Data?, id: Database.Row.ID, tag: Data, type: String) throws {
         try requireOpen()
         try validate(type)
-        let draft: Database.Row = Database.Row(id: id, schema: nil, modified: Date(), theirs: try JSONBEncoder().encode(parsing: json), tag: tag)
+        let draft: Database.Row = Database.Row(id: id, schema: nil, modified: Date(), theirs: theirs, tag: tag)
+        try drafts.connection.withLock { (drafts: inout Database.Connection) throws -> Void in try drafts.insert(draft, into: type) }
+    }
+
+    /// Receives a version of the record with `id` that cannot be read, for `failure`. On save the row keeps its value, stamped,
+    /// and uploads nothing until the server sends another version or the app saves the value again, over this one.
+    func insert(failure: Database.Failure, id: Database.Row.ID, tag: Data, type: String) throws {
+        try requireOpen()
+        try validate(type)
+        let draft: Database.Row = Database.Row(id: id, schema: nil, modified: Date(), failure: failure, theirs: Database.Row.unreadable, tag: tag)
         try drafts.connection.withLock { (drafts: inout Database.Connection) throws -> Void in try drafts.insert(draft, into: type) }
     }
 
@@ -633,10 +647,7 @@ extension Database.Context {
     /// which stamps ``Database/Failure/deletedOnServer`` so the app can restore it or let it go.
     /// - Throws: A ``DatabaseError`` for a table name that is empty, holds a double quote, or begins with `sqlite_` or `_`.
     func delete(id: Database.Row.ID, tag: Data, type: String) throws {
-        try requireOpen()
-        try validate(type)
-        let draft: Database.Row = Database.Row(id: id, schema: nil, modified: Date(), tag: tag)
-        try drafts.connection.withLock { (drafts: inout Database.Connection) throws -> Void in try drafts.insert(draft, into: type) }
+        try insert(theirs: nil, id: id, tag: tag, type: type)
     }
 
     /// Receives the server's answer that it saved `row`'s upload, as ``fetchPending(type:limit:)`` handed it out,

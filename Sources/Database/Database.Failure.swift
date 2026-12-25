@@ -16,7 +16,8 @@ extension Database {
         /// app cannot read back.
         case schemaMismatch
         /// The stored value is broken whatever the app's type: an object with a key twice, or an identified array
-        /// with an element id twice. An app update never reads it, so the app fetches the record again or writes a
+        /// with an element id twice, or a server's version that is not JSON, beside which the last one that was is kept. An app
+        /// update never reads it, so the app fetches the record again or writes a
         /// new value over it.
         case invalidData
 
@@ -32,5 +33,11 @@ extension Database {
         case serverValidationFailed
         /// The value exceeds the server's size limit for one record.
         case recordTooLarge
+        /// The server refused the record for a reason of its own.
+        case serverRejected
+
+        // MARK: Download (server to disk)
+
+        // A version from the server that is not JSON is `invalidData`.
     }
 }

@@ -130,4 +130,19 @@ import Testing
             #expect(!description.localizedCaseInsensitiveContains("sql"), "\(description)")
         }
     }
+
+    /// What a server's own package does with an upload and a relationship, with no more than an app sees.
+    @Test func aServerReadsUploads() {
+        func request(for upload: Database.Upload) -> String {
+            switch upload.change {
+            case .insert(let json): "POST \(upload.type) \(json) \(upload.key)"
+            case .update(let json, let tag): "PUT \(upload.type)/\(upload.id) \(json) \(tag)"
+            case .delete(let tag): "DELETE \(upload.type)/\(upload.id) \(tag) \(upload.relationship?.property ?? "")"
+            }
+        }
+        // Only the database makes an upload, so that this compiles is the test.
+        _ = request(for:)
+        let relationship: Database.Relationship = Database.Relationship(source: .init(type: "Errand", id: "E1"), property: "assignee", target: .init(type: "Person", id: "P1"))
+        #expect(relationship.target.id == "P1")
+    }
 }

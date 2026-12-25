@@ -171,8 +171,9 @@ extension Database.Row {
         switch Outcome(ours: draft.status, theirs: theirChange) {
         case .theirs:
             // Nothing new, unless a merge with the server failed under this row: the app writing its version again,
-            // such as deleting again over a local merge conflict, settles that merge as the app chose.
-            guard failure != nil, base != nil else { return nil }
+            // such as deleting again over a local merge conflict, settles that merge as the app chose. So does writing it over a
+            // server's version that could not be read, which it replaces.
+            guard failure != nil, base != nil || failure == .invalidData else { return nil }
             value = draft.value
         case .ours, .editedOverDeletion:
             // The app's edit over a deletion restores the value, so an edit is not lost to a delete.
@@ -225,7 +226,8 @@ extension Database.Row {
         // Writing over a merge with the server that failed settles it as the app chose, or it would fail again.
         if failure != nil { written.base = nil }
         // Ours only while it differs from the server's version; nothing of its own is in sync, and needs no base.
-        written.ours = value == theirs ? nil : (value ?? Self.tombstone)
+        // `theirs` is not its version now when that could not be read, so even an equal value is a change to upload.
+        written.ours = value == theirs && failure != .invalidData ? nil : (value ?? Self.tombstone)
         if written.ours == nil { written.base = nil }
         return written
     }
@@ -329,7 +331,8 @@ extension Database.Row {
                 return (row, try? decode(type))
             }
             row.schema = nil
-            row.failure = .schemaMismatch
+            // Broken whatever the type is what the row says already.
+            if row.failure != .invalidData { row.failure = .schemaMismatch }
             return (row, nil)
         }
     }
