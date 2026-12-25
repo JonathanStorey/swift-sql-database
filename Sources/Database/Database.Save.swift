@@ -100,6 +100,8 @@ extension Database {
                                 // The server's answer to an upload. One to an upload no longer in flight, such as the
                                 // answer to a send repeated after a lost one, was already received.
                                 guard var row: Row = stored, row.upload?.key == upload.key else { return }
+                                // A deletion that arrived meanwhile waited for this answer, and may now take the value.
+                                if table != Relationship.table, row.tag != upload.tag, row.theirs == nil { deleted.append((table: table, id: draft.id, isLocal: false)) }
                                 row.upload = nil
                                 let visible: Data = row.value ?? Row.tombstone
                                 var refusal: Failure? = nil

@@ -68,7 +68,7 @@ BENCHMARK=1 BENCHMARK_BASELINE=/tmp/base.json swift test -c release -Xswiftc -en
 - `person`, `order`, `everything`, `profile`: `JSONBEncoder` and `JSONBDecoder` on four sample types, from a flat record to a large nested profile.
 - `syncPerson`: Per row: server JSON to JSONB, a download received, a download saved, fetching pending uploads.
 - `registerPerson`: A download of a new or the same version, with and without the type registered; a full reconcile and a launch with every row settled, per row.
-- `syncNotes`: Each step of a sync, per note: open a database, first use of a type, insert, fetch pending, `Row.json`, server save, confirm, download, first read, fetch every row.
+- `syncNotes`: Each step of a sync, per note: open a database, first use of a type, insert, ask for the uploads, server save, confirm, download, first read, fetch every row.
 - `savePerson`: Context insert (first touch with and without a stored row, again with the draft kept), fetch through a draft and from the container, save new, save edits, insert and save one at a time, a save that changes nothing. Each in memory and on a file.
 - `listPerson`: On a 10,000-row file: translating a predicate, filtering and sorting per row (with and without 50 drafts), the first page of 50 (also after a commit and with drafts), a page by name scanning and through its index, its second fetch and the commit that builds its index, a lookup by name, an indexed count, and a single-row save with and without the page's index.
 - `insertPeople`: 1,000 rows inserted in one call against one call each: new, over stored rows, and again over their drafts.
@@ -87,15 +87,18 @@ BENCHMARK=1 BENCHMARK_BASELINE=/tmp/base.json swift test -c release -Xswiftc -en
 
 ## Scenarios
 
-Each scenario plays a story with a `TestServer` (in memory, versions as tags, a change feed with sequence tokens,
-injected writes from other devices or app versions, refusals) and one or more `TestDevice`s. A device holds a
-`Database` in memory or on a file, its sync adapter's context (`inbox`), and the app's main context. Its operations
-are what an app and its adapter do: `insert`, `edit`, `delete`, the drafting forms `draft`, `draftEdit`, `save`, and
-`sync`, `pull`, `push`, `upload`, `confirm`, `register`, `relaunch` (a file is closed and opened again). `pending()`
-hands out uploads, as an adapter does just before sending them, so checks use `waiting()`, which reads what the next
-push would send without handing anything out. The server keeps each save's idempotency key, so an upload sent again
-after a lost answer is answered as the first send was, and `push` sends again while an answer saved something and a
-change still waits.
+Each scenario plays a story with a `TestServer` and one or more `TestDevice`s.
+
+`TestServer` is a `SyncableServer` in memory, written with the public surface alone, as an app's would be: versions as tags, a
+change feed with sequence tokens, and an idempotency key kept for each save. A scenario can make it write as another device or
+app version, refuse a save, act in the middle of a sync (`whileFetching`, `whileSending`), send small pages, and fail at random
+(`faults`, the same each time for a seed). `ColumnServer` keeps the same service's relationships as columns.
+
+A device holds a `Database` in memory or on a file, opened with that server, and the context the app edits in. Its operations are
+what an app does: `insert`, `edit`, `delete`, the drafting forms `draft`, `draftEdit`, `save`, and `sync`, `register` and
+`relaunch` (a file is closed and opened again). `sync` is `Database.sync()`. A scenario can also take one step of it at a time,
+through the device's `Database.Session`: `pull`, `push`, `upload` and `confirm`. `waiting()` reads what the next sync would send
+without handing anything out.
 
 With `BENCHMARK=1`, each scenario is timed as a whole, fresh server and devices included, and compared with the
 base branch as `Scenario <name>`. A test with arguments keeps one entry per argument, as `Scenario <name> [seed 7]`.
@@ -177,7 +180,7 @@ base branch as `Scenario <name>`. A test with arguments keeps one entry per argu
 - `aMergeThatArrivedBeforeTheTypeWasRegisteredSettlesAtLaunch`
 - `aLaunchWithNothingChangedFindsEveryNoteSettled`
 - `aRelaunchFromTheFileKeepsWhatWasSavedAndDropsDrafts`
-- `aPageWithARecordThatIsNotJSONRollsBackWhole`
+- `aRecordThatIsNotJSONHoldsUpNothing`
 
 ### Reading
 - `aReadDuringASyncSeesOnlyWhatWasCommitted`
@@ -229,7 +232,17 @@ base branch as `Scenario <name>`. A test with arguments keeps one entry per argu
 - `aBookEditedElsewhereWaitsForTheApp(phoneFirst:)`: an edit against a rule's deletion waits as any does.
 - `anAuthorKeptHasTheirBooks(phoneFirst:isKept:)`: a deletion in doubt gives the relationships back if the app keeps the author, and not one it took away before.
 - `aBookGivenAwayMeanwhileDoesNotComeBack(phoneFirst:)`: it stays with its new author.
-- `devicesDeletingAtRandomConverge(seed:)`: three devices relate, move, edit, delete, resolve and sync at random, then agree.
+- `devicesDeletingAtRandomConverge(seed:isReliable:)`: three devices relate, move, edit, delete, resolve and sync at random, then agree, also over a network that fails, in small pages, with apps that quit.
+
+### Interrupting (something happens in the middle of a sync)
+- `aDownloadCutShortContinuesWhereItStopped`
+- `whatIsSavedDuringASyncGoesWithIt`
+- `aConflictIsMergedWithinOneSync`
+- `answersLostWithTheAppCountOnce`
+- `aBookDeletedBeforeItsAnswerTakesItsRelationships`
+- `aServerThatLostItsDataIsFilledAgain`
+- `devicesSyncingAtOnceCountEveryLike`: four devices on files, each in a task of its own.
+- `anAppThatNeverWaitsForItsSyncsLosesNothing`: an app that edits without a pause while its syncs run.
 
 ### Quarantining (a record whose JSON names another id, or cannot be read)
 - `aRecordNamingAnotherIDIsQuarantinedUntilCorrected(registeredFirst:)`
@@ -294,5 +307,5 @@ later or in reverse, relaunch, a newer app saving a field this one lacks), then 
 - `SyncTests`: Downloads, merges waiting on a type, uploads and confirmations through a context.
 - `UploadTests`: The changes a server is given to save, of values and relationships.
 - `ServerScenarios`, in `Scenarios`: Databases syncing through a `SyncableServer`, one that keeps relationships as records and one
-  that keeps them as columns, written with the public surface alone.
+  that keeps them as columns, written with the public surface alone, one story at a time and at random over a network that fails.
 - `UUIDTests`: Reading and writing a `UUID`'s text, against Foundation.

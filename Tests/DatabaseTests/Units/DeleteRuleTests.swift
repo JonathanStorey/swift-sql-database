@@ -338,8 +338,8 @@ import Versioning
     struct Named: Codable, Identifiable, Sendable { var id: Int; var name: String }
 
     /// A launch that has used only the author's type still knows what the books' types say.
-    @Test func rulesRunInALaunchThatNeverUsedTheOtherTypes() throws {
-        try Scenarios.onFile { (url: URL) throws -> Void in
+    @Test func rulesRunInALaunchThatNeverUsedTheOtherTypes() async throws {
+        try await Scenarios.onFile { (url: URL) async throws -> Void in
             try { () throws -> Void in
                 let first: Database = try Database(at: url)
                 let context: Database.Context = Database.Context(first)
@@ -360,8 +360,8 @@ import Versioning
     }
 
     /// A context that never used the type of the value it is given still runs that type's rule.
-    @Test func anotherContextTakesAValueOut() throws {
-        try Scenarios.onFile { (url: URL) throws -> Void in
+    @Test func anotherContextTakesAValueOut() async throws {
+        try await Scenarios.onFile { (url: URL) async throws -> Void in
             try { () throws -> Void in
                 let first: Database = try Database(at: url)
                 let context: Database.Context = Database.Context(first)

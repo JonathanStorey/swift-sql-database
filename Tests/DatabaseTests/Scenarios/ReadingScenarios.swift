@@ -1,6 +1,7 @@
 import Foundation
 @testable import Database
 import Testing
+import Versioning
 
 extension Scenarios {
     /// Reads made while a sync's transaction is open: a context reads the container through its file, attached
@@ -10,7 +11,7 @@ extension Scenarios {
     /// that needed that lock could never finish, so each finishing at all shows it did not wait.
     @Suite struct Reading {
         /// Runs `story` with a phone whose database is a file, holding the synced note n1, then removes the file.
-        static func onDisk(_ story: (TestServer, TestDevice) throws -> Void) throws {
+        static func onDisk(_ story: (TestServer, TestDevice) async throws -> Void) async throws {
             let path: String = FileManager.default.temporaryDirectory.appending(path: "\(UUID().uuidString).sqlite").path(percentEncoded: false)
             defer {
                 for suffix: String in ["", "-wal", "-shm"] { try? FileManager.default.removeItem(atPath: path + suffix) }
@@ -18,8 +19,8 @@ extension Scenarios {
             let server: TestServer = TestServer()
             let phone: TestDevice = try TestDevice(server, at: URL(filePath: path))
             try phone.insert(Note(id: "n1", title: "Title", body: "Body"))
-            try phone.sync()
-            try story(server, phone)
+            try await phone.sync()
+            try await story(server, phone)
         }
 
         /// Has another device write a thousand new notes and an edit of n1's title, then writes them in the caller's
@@ -33,16 +34,16 @@ extension Scenarios {
             for change: (key: TestServer.Key, record: TestServer.Record) in page.changes {
                 guard let json: String = change.record.json else { continue }
                 let row: Database.Row = Database.Row(
-                    id: change.key.id, schema: nil, modified: Date(),
+                    id: .string(change.key.id), schema: nil, modified: Date(),
                     theirs: try JSONBEncoder().encode(parsing: json), tag: TestServer.tag(change.record.version)
                 )
                 try connection.insert(row, into: change.key.type)
             }
         }
 
-        @Test func aReadDuringASyncSeesOnlyWhatWasCommitted() throws {
-            try Scenarios.play(iterations: 10) {
-                try Reading.onDisk { (server: TestServer, phone: TestDevice) throws -> Void in
+        @Test func aReadDuringASyncSeesOnlyWhatWasCommitted() async throws {
+            try await Scenarios.play(iterations: 10) {
+                try await Reading.onDisk { (server: TestServer, phone: TestDevice) throws -> Void in
                     let database: Database = phone.database
                     try database.transaction { (connection: inout Database.Connection) -> Void in
                         try Reading.downloadAThousandNotes(from: server, into: &connection)
@@ -63,13 +64,13 @@ extension Scenarios {
             let server: TestServer = TestServer()
             let phone: TestDevice = try TestDevice(server, at: URL(filePath: path))
             try phone.insert(Note(id: "n1", title: "Title"))
-            try phone.sync()
+            try await phone.sync()
             for index: Int in 0..<1_000 {
                 server.write(#"{"id":"d\#(index)","title":"Downloaded \#(index)","body":"","likes":0}"#, id: "d\(index)")
             }
             try await withThrowingTaskGroup(of: Void.self) { group in
                 // The sync adapter downloads on another thread, in its own context.
-                group.addTask { try phone.pull() }
+                group.addTask { try await phone.pull() }
                 // The app edits, inserts, lists and saves in its main context meanwhile.
                 group.addTask {
                     for index: Int in 0..<20 {
@@ -86,14 +87,14 @@ extension Scenarios {
             #expect(try phone.note("n1")?.likes.rawValue == 20)
             #expect(try phone.note("d999")?.title == "Downloaded 999")
             #expect(try phone.note("a19")?.title == "App 19")
-            try phone.push()
+            try await phone.push()
             #expect(server.noteIDs.count == 1_021)
             #expect(try phone.waiting().isEmpty)
         }
 
-        @Test func aDraftMadeDuringASyncKeepsTheSyncsChangesOnSave() throws {
-            try Scenarios.play(iterations: 10) {
-                try Reading.onDisk { (server: TestServer, phone: TestDevice) throws -> Void in
+        @Test func aDraftMadeDuringASyncKeepsTheSyncsChangesOnSave() async throws {
+            try await Scenarios.play(iterations: 10) {
+                try await Reading.onDisk { (server: TestServer, phone: TestDevice) throws -> Void in
                     try phone.database.transaction { (connection: inout Database.Connection) -> Void in
                         try Reading.downloadAThousandNotes(from: server, into: &connection)
                         // The draft starts from the last commit, before the sync's edit.
@@ -105,7 +106,7 @@ extension Scenarios {
                     #expect(try phone.note("n1") == Note(id: "n1", title: "Title", body: "Drafted"))
                     try phone.save()
                     #expect(try phone.note("n1") == merged)
-                    try phone.sync()
+                    try await phone.sync()
                     #expect(try server.note("n1") == merged)
                 }
             }

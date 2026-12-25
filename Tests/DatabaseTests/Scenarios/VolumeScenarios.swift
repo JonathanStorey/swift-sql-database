@@ -9,9 +9,9 @@ extension Scenarios {
     @Suite struct AtVolume {
         static let count: Int = 1_000
 
-        @Test func aThousandNotesReachASecondDeviceOnFiles() throws {
-            try Scenarios.play(iterations: 3) {
-                try Scenarios.onFile { (url: URL) throws -> Void in
+        @Test func aThousandNotesReachASecondDeviceOnFiles() async throws {
+            try await Scenarios.play(iterations: 3) {
+                try await Scenarios.onFile { (url: URL) async throws -> Void in
                     let server: TestServer = TestServer()
                     let phone: TestDevice = try TestDevice(server, at: url)
                     let mac: TestDevice = try TestDevice(server, at: url.deletingLastPathComponent().appending(path: "Mac.sqlite"))
@@ -19,8 +19,8 @@ extension Scenarios {
                         phone.draft(Note(id: "n\(index)", title: "Note \(index)", body: "Written on the phone"))
                     }
                     try phone.save()
-                    try phone.sync()
-                    try mac.sync()
+                    try await phone.sync()
+                    try await mac.sync()
                     #expect(server.changes(since: 0).changes.count == AtVolume.count)
                     #expect(try phone.waiting().isEmpty)
                     #expect(try mac.notes().count == AtVolume.count)
@@ -30,9 +30,9 @@ extension Scenarios {
         }
 
         /// A thousand films with a shelf and two genres each, imported in one call: three thousand relationships.
-        @Test func aThousandLinkedFilmsReachASecondDeviceOnFiles() throws {
-            try Scenarios.play(iterations: 1) {
-                try Scenarios.onFile { (url: URL) throws -> Void in
+        @Test func aThousandLinkedFilmsReachASecondDeviceOnFiles() async throws {
+            try await Scenarios.play(iterations: 1) {
+                try await Scenarios.onFile { (url: URL) async throws -> Void in
                     let server: TestServer = TestServer()
                     let phone: TestDevice = try TestDevice(server, at: url)
                     let mac: TestDevice = try TestDevice(server, at: url.deletingLastPathComponent().appending(path: "Mac.sqlite"))
@@ -42,8 +42,8 @@ extension Scenarios {
                         LinkedFilm(id: "f\(index)", shelf: shelves[index % 10], genres: [genres[index % 20], genres[(index + 1) % 20]])
                     })
                     try phone.save()
-                    try phone.sync()
-                    try mac.sync()
+                    try await phone.sync()
+                    try await mac.sync()
                     let (shelf, genre): (LinkedShelf, LinkedGenre) = (shelves[3], genres[7])
                     for device: TestDevice in [phone, mac] {
                         #expect(try device.app.fetchCount(LinkedFilm.self) == AtVolume.count)
@@ -57,9 +57,9 @@ extension Scenarios {
             }
         }
 
-        @Test func theFirstPageAfterAThousandWaitingMergesShowsThemMerged() throws {
-            try Scenarios.play(iterations: 3) {
-                try Scenarios.onFile { (url: URL) throws -> Void in
+        @Test func theFirstPageAfterAThousandWaitingMergesShowsThemMerged() async throws {
+            try await Scenarios.play(iterations: 3) {
+                try await Scenarios.onFile { (url: URL) async throws -> Void in
                     let server: TestServer = TestServer()
                     let phone: TestDevice = try TestDevice(server, at: url)
                     let mac: TestDevice = try TestDevice(server, at: url.deletingLastPathComponent().appending(path: "Mac.sqlite"))
@@ -67,8 +67,8 @@ extension Scenarios {
                         phone.draft(Note(id: "n\(index)", title: "Note \(index)"))
                     }
                     try phone.save()
-                    try phone.sync()
-                    try mac.sync()
+                    try await phone.sync()
+                    try await mac.sync()
                     // The phone edits every title and quits before it sends them.
                     for index: Int in 0..<AtVolume.count {
                         try phone.draftEdit(note: "n\(index)") { $0.title = "Phone's note \(index)" }
@@ -81,8 +81,8 @@ extension Scenarios {
                         try mac.draftEdit(note: "n\(index)") { $0.body = "Mac's body" }
                     }
                     try mac.save()
-                    try mac.sync()
-                    try phone.pull()
+                    try await mac.sync()
+                    try await phone.pull()
                     #expect(try phone.row("n0")?.needsMerge == true)
 
                     // The first page settles the waiting merges in memory, and writes none.
@@ -92,8 +92,8 @@ extension Scenarios {
                     #expect(try phone.row("n0")?.needsMerge == true)
                     // Registering settles them on disk, and the next sync sends each merge once.
                     try phone.register()
-                    try phone.sync()
-                    try mac.sync()
+                    try await phone.sync()
+                    try await mac.sync()
                     #expect(try mac.note("n999") == Note(id: "n999", title: "Phone's note 999", body: "Mac's body"))
                     #expect(try phone.waiting().isEmpty)
                 }

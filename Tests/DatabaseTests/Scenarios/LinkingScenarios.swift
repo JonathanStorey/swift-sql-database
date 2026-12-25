@@ -105,76 +105,74 @@ extension Scenarios {
     /// beside the values, and the devices agree on it whatever each did meanwhile.
     @Suite struct Linking {
         /// Two devices that both hold the book "b1" by "ann", and the authors "ann" and "bob".
-        static func pair() throws -> (server: TestServer, phone: TestDevice, mac: TestDevice) {
+        static func pair() async throws -> (server: TestServer, phone: TestDevice, mac: TestDevice) {
             let server: TestServer = TestServer()
             let phone: TestDevice = try TestDevice(server)
             let mac: TestDevice = try TestDevice(server)
             phone.app.insert(LinkedAuthor(id: "bob", name: "bob"))
             phone.app.insert(LinkedBook(id: "b1", title: "Emma", author: LinkedAuthor(id: "ann", name: "ann")))
             try phone.save()
-            try phone.sync()
-            try mac.sync()
+            try await phone.sync()
+            try await mac.sync()
             return (server: server, phone: phone, mac: mac)
         }
 
         /// Syncs until both have heard everything, then checks that they agree with each other and with the server, that
         /// nothing waits, and that no link is left from or to a value that is gone.
-        static func settle(_ server: TestServer, _ devices: TestDevice...) throws {
-            for _ in 0..<3 { for device: TestDevice in devices { try device.sync() } }
+        static func settle(_ server: TestServer, _ devices: TestDevice...) async throws {
+            for _ in 0..<3 { for device: TestDevice in devices { try await device.sync() } }
             let books: String = Database.tableName(for: LinkedBook.self)
             let authors: String = Database.tableName(for: LinkedAuthor.self)
             let held: [Set<UUID>] = try devices.map { (device: TestDevice) throws -> Set<UUID> in Set(try device.relationships().map(\.id)) }
-            let live: Set<TestServer.Key> = server.state.withLock { (state: inout TestServer.State) -> Set<TestServer.Key> in
-                Set(state.records.filter { $0.value.json != nil }.keys)
-            }
+            let live: Set<TestServer.Key> = server.live
             #expect(held.allSatisfy { (ids: Set<UUID>) -> Bool in ids == held[0] })
             #expect(live.count { (key: TestServer.Key) -> Bool in key.type == Database.Relationship.table } == held[0].count)
             for relationship: Database.Relationship in try devices[0].relationships() {
-                #expect(live.contains(TestServer.Key(type: books, id: .string(relationship.source.id))))
-                #expect(live.contains(TestServer.Key(type: authors, id: .string(relationship.target.id))))
+                #expect(relationship.source.type == books && live.contains(relationship.source))
+                #expect(relationship.target.type == authors && live.contains(relationship.target))
             }
             for device: TestDevice in devices { #expect(try device.waiting().isEmpty) }
         }
 
-        @Test func aLinkReachesTheOtherDevice() throws {
-            try Scenarios.play {
-                let (server, phone, mac): (TestServer, TestDevice, TestDevice) = try Self.pair()
+        @Test func aLinkReachesTheOtherDevice() async throws {
+            try await Scenarios.play {
+                let (server, phone, mac): (TestServer, TestDevice, TestDevice) = try await Self.pair()
                 #expect(try mac.author(ofBook: "b1") == "ann")
                 let before: Int = server.saves
                 try mac.link(book: "b1", to: "bob")
-                try mac.sync()
+                try await mac.sync()
                 // The new link and the deletion of the old one: neither the book nor an author is sent.
                 #expect(server.saves == before + 2)
-                try phone.sync()
+                try await phone.sync()
                 #expect(try phone.author(ofBook: "b1") == "bob")
-                try Self.settle(server, phone, mac)
+                try await Self.settle(server, phone, mac)
             }
         }
 
-        @Test func aRemovedLinkIsRemovedOnTheOtherDevice() throws {
-            try Scenarios.play {
-                let (server, phone, mac): (TestServer, TestDevice, TestDevice) = try Self.pair()
+        @Test func aRemovedLinkIsRemovedOnTheOtherDevice() async throws {
+            try await Scenarios.play {
+                let (server, phone, mac): (TestServer, TestDevice, TestDevice) = try await Self.pair()
                 let book: LinkedBook = try #require(try phone.app.fetch(LinkedBook.self, id: "b1"))
                 try phone.app.remove(LinkedAuthor(id: "ann", name: "ann"), from: book.author)
                 try phone.save()
-                try phone.sync()
-                try mac.sync()
+                try await phone.sync()
+                try await mac.sync()
                 #expect(try mac.author(ofBook: "b1") == nil)
                 #expect(try mac.app.fetchCount(LinkedAuthor.self) == 2)
-                try Self.settle(server, phone, mac)
+                try await Self.settle(server, phone, mac)
             }
         }
 
         /// Linking changes neither value, so an edit to the book on one device and a link on the other never meet.
-        @Test func aLinkAndAnEditOfTheSameBookBothSurvive() throws {
-            try Scenarios.play {
-                let (server, phone, mac): (TestServer, TestDevice, TestDevice) = try Self.pair()
+        @Test func aLinkAndAnEditOfTheSameBookBothSurvive() async throws {
+            try await Scenarios.play {
+                let (server, phone, mac): (TestServer, TestDevice, TestDevice) = try await Self.pair()
                 try phone.link(book: "b1", to: "bob")
                 var book: LinkedBook = try #require(try mac.app.fetch(LinkedBook.self, id: "b1"))
                 book.title = "Emma, revised"
                 mac.app.insert(book)
                 try mac.save()
-                try Self.settle(server, phone, mac)
+                try await Self.settle(server, phone, mac)
                 for device: TestDevice in [phone, mac] {
                     #expect(try device.app.fetch(LinkedBook.self, id: "b1")?.title == "Emma, revised")
                     #expect(try device.author(ofBook: "b1") == "bob")
@@ -182,79 +180,79 @@ extension Scenarios {
             }
         }
 
-        @Test func twoDevicesLinkingOneBookAgreeOnTheLast() throws {
-            try Scenarios.play {
-                let (server, phone, mac): (TestServer, TestDevice, TestDevice) = try Self.pair()
+        @Test func twoDevicesLinkingOneBookAgreeOnTheLast() async throws {
+            try await Scenarios.play {
+                let (server, phone, mac): (TestServer, TestDevice, TestDevice) = try await Self.pair()
                 try phone.link(book: "b1", to: "carol")
                 try mac.link(book: "b1", to: "bob")
                 // The later link wins, though the earlier one syncs last.
-                try mac.sync()
-                try Self.settle(server, phone, mac)
+                try await mac.sync()
+                try await Self.settle(server, phone, mac)
                 for device: TestDevice in [phone, mac] { #expect(try device.author(ofBook: "b1") == "bob") }
                 // Clearing it does not bring the other back.
                 let book: LinkedBook = try #require(try phone.app.fetch(LinkedBook.self, id: "b1"))
                 try phone.app.remove(LinkedAuthor(id: "bob", name: "bob"), from: book.author)
                 try phone.save()
-                try Self.settle(server, phone, mac)
+                try await Self.settle(server, phone, mac)
                 for device: TestDevice in [phone, mac] { #expect(try device.author(ofBook: "b1") == nil) }
                 #expect(try phone.relationships().isEmpty)
             }
         }
 
         /// Deleting the author two devices last agreed on leaves the book with none, not with the one that lost.
-        @Test func deletingTheAuthorThatWonLeavesNone() throws {
-            try Scenarios.play {
-                let (server, phone, mac): (TestServer, TestDevice, TestDevice) = try Self.pair()
+        @Test func deletingTheAuthorThatWonLeavesNone() async throws {
+            try await Scenarios.play {
+                let (server, phone, mac): (TestServer, TestDevice, TestDevice) = try await Self.pair()
                 try phone.link(book: "b1", to: "carol")
                 try mac.link(book: "b1", to: "bob")
-                try Self.settle(server, phone, mac)
+                try await Self.settle(server, phone, mac)
                 phone.app.delete(LinkedAuthor.self, id: "bob")
                 try phone.save()
-                try Self.settle(server, phone, mac)
+                try await Self.settle(server, phone, mac)
                 for device: TestDevice in [phone, mac] { #expect(try device.author(ofBook: "b1") == nil) }
                 #expect(try mac.relationships().isEmpty)
             }
         }
 
-        @Test func aLinkAddedWhileAnotherDeviceRemovedTheOldOneStays() throws {
-            try Scenarios.play {
-                let (server, phone, mac): (TestServer, TestDevice, TestDevice) = try Self.pair()
+        @Test func aLinkAddedWhileAnotherDeviceRemovedTheOldOneStays() async throws {
+            try await Scenarios.play {
+                let (server, phone, mac): (TestServer, TestDevice, TestDevice) = try await Self.pair()
                 try mac.link(book: "b1", to: "bob")
                 let book: LinkedBook = try #require(try phone.app.fetch(LinkedBook.self, id: "b1"))
                 try phone.app.remove(LinkedAuthor(id: "ann", name: "ann"), from: book.author)
                 try phone.save()
-                try Self.settle(server, phone, mac)
+                try await Self.settle(server, phone, mac)
                 for device: TestDevice in [phone, mac] { #expect(try device.author(ofBook: "b1") == "bob") }
             }
         }
 
         /// One device clears the author while the other clears it and gives the same one again. The two touch one
         /// relationship, and the one given again stays, with nothing left waiting for the app.
-        @Test(arguments: [true, false]) func anAuthorGivenAgainOutlivesItsRemovalElsewhere(removalFirst: Bool) throws {
-            try Scenarios.play {
-                let (server, phone, mac): (TestServer, TestDevice, TestDevice) = try Self.pair()
+        @Test(arguments: [true, false]) func anAuthorGivenAgainOutlivesItsRemovalElsewhere(removalFirst: Bool) async throws {
+            try await Scenarios.play {
+                let (server, phone, mac): (TestServer, TestDevice, TestDevice) = try await Self.pair()
                 for device: TestDevice in [phone, mac] {
                     let book: LinkedBook = try #require(try device.app.fetch(LinkedBook.self, id: "b1"))
                     try device.app.remove(LinkedAuthor(id: "ann", name: "ann"), from: book.author)
                     try device.save()
                 }
                 try mac.link(book: "b1", to: "ann")
-                for _ in 0..<4 { for device: TestDevice in removalFirst ? [phone, mac] : [mac, phone] { try device.sync() } }
+                for _ in 0..<4 { for device: TestDevice in removalFirst ? [phone, mac] : [mac, phone] { try await device.sync() } }
                 for device: TestDevice in [phone, mac] {
                     #expect(try device.author(ofBook: "b1") == "ann")
                     #expect(try device.relationships().count == 1)
                     #expect(try device.app.failures(of: Database.Relationship.self).isEmpty)
                 }
-                try Self.settle(server, phone, mac)
+                try await Self.settle(server, phone, mac)
             }
         }
 
-        @Test func deletingAnAuthorClearsItOnEveryDevice() throws {
-            try Scenarios.play {
-                let (server, phone, mac): (TestServer, TestDevice, TestDevice) = try Self.pair()
+        @Test func deletingAnAuthorClearsItOnEveryDevice() async throws {
+            try await Scenarios.play {
+                let (server, phone, mac): (TestServer, TestDevice, TestDevice) = try await Self.pair()
                 phone.app.delete(LinkedAuthor.self, id: "ann")
                 try phone.save()
-                try Self.settle(server, phone, mac)
+                try await Self.settle(server, phone, mac)
                 for device: TestDevice in [phone, mac] {
                     #expect(try device.author(ofBook: "b1") == nil)
                     #expect(try device.app.fetch(LinkedBook.self, id: "b1") != nil)
@@ -263,27 +261,27 @@ extension Scenarios {
             }
         }
 
-        @Test func anAuthorDeletedWhileTheBookMovedToAnotherKeepsTheMove() throws {
-            try Scenarios.play {
-                let (server, phone, mac): (TestServer, TestDevice, TestDevice) = try Self.pair()
+        @Test func anAuthorDeletedWhileTheBookMovedToAnotherKeepsTheMove() async throws {
+            try await Scenarios.play {
+                let (server, phone, mac): (TestServer, TestDevice, TestDevice) = try await Self.pair()
                 phone.app.delete(LinkedAuthor.self, id: "ann")
                 try phone.save()
                 try mac.link(book: "b1", to: "bob")
-                try Self.settle(server, phone, mac)
+                try await Self.settle(server, phone, mac)
                 for device: TestDevice in [phone, mac] { #expect(try device.author(ofBook: "b1") == "bob") }
             }
         }
 
         /// The phone deletes an author before it hears that the mac gave a new book to them, in both sync orders.
-        @Test(arguments: [true, false]) func aBookByAnAuthorDeletedElsewhereHasNone(deletionFirst: Bool) throws {
-            try Scenarios.play(variant: "\(deletionFirst)") {
-                let (server, phone, mac): (TestServer, TestDevice, TestDevice) = try Self.pair()
+        @Test(arguments: [true, false]) func aBookByAnAuthorDeletedElsewhereHasNone(deletionFirst: Bool) async throws {
+            try await Scenarios.play(variant: "\(deletionFirst)") {
+                let (server, phone, mac): (TestServer, TestDevice, TestDevice) = try await Self.pair()
                 phone.app.delete(LinkedAuthor.self, id: "ann")
                 try phone.save()
                 mac.app.insert(LinkedBook(id: "b2", title: "Persuasion", author: LinkedAuthor(id: "ann", name: "ann")))
                 try mac.save()
-                if deletionFirst { try phone.sync() } else { try mac.sync() }
-                try Self.settle(server, phone, mac)
+                if deletionFirst { try await phone.sync() } else { try await mac.sync() }
+                try await Self.settle(server, phone, mac)
                 for device: TestDevice in [phone, mac] {
                     #expect(try device.app.fetch(LinkedBook.self, id: "b2")?.title == "Persuasion")
                     #expect(try device.author(ofBook: "b2") == nil)
@@ -293,25 +291,26 @@ extension Scenarios {
         }
 
         /// A link can arrive in an earlier page than the values it joins, and nothing drops it.
-        @Test func aLinkThatArrivesBeforeItsValuesWaitsForThem() throws {
-            try Scenarios.play {
-                let (server, _, _): (TestServer, TestDevice, TestDevice) = try Self.pair()
+        @Test func aLinkThatArrivesBeforeItsValuesWaitsForThem() async throws {
+            try await Scenarios.play {
+                let (server, _, _): (TestServer, TestDevice, TestDevice) = try await Self.pair()
                 let changes: [(key: TestServer.Key, record: TestServer.Record)] = server.changes(since: 0).changes
                 let late: TestDevice = try TestDevice(server)
                 for isRelationship: Bool in [true, false] {
-                    for (key, record): (TestServer.Key, TestServer.Record) in changes where (key.type == Database.Relationship.table) == isRelationship {
-                        try late.inbox.insert(json: #require(record.json), id: key.id, tag: TestServer.tag(record.version), type: key.type)
+                    try await late.session.transaction { (batch: inout Database.Batch) throws -> Void in
+                        for (key, record): (TestServer.Key, TestServer.Record) in changes where (key.type == Database.Relationship.table) == isRelationship {
+                            batch.insert(json: try #require(record.json), type: key.type, id: key.id, tag: record.tag)
+                        }
                     }
-                    try late.inbox.save()
                     #expect(try late.author(ofBook: "b1") == (isRelationship ? nil : "ann"))
                 }
                 #expect(try late.waiting().isEmpty)
             }
         }
 
-        @Test func linksSurviveARelaunch() throws {
-            try Scenarios.play(iterations: 10) {
-                try Scenarios.onFile { (url: URL) throws -> Void in
+        @Test func linksSurviveARelaunch() async throws {
+            try await Scenarios.play(iterations: 10) {
+                try await Scenarios.onFile { (url: URL) async throws -> Void in
                     let server: TestServer = TestServer()
                     let phone: TestDevice = try TestDevice(server, at: url)
                     phone.app.insert(LinkedBook(id: "b1", title: "Emma", author: LinkedAuthor(id: "ann", name: "ann")))
@@ -322,22 +321,22 @@ extension Scenarios {
                     phone.app.delete(LinkedAuthor.self, id: "ann")
                     try phone.save()
                     #expect(try phone.relationships().isEmpty)
-                    try Self.settle(server, phone)
+                    try await Self.settle(server, phone)
                 }
             }
         }
 
         /// A launch that has changed no relationship merges those that arrive, as no app can register their type.
-        @Test func aRelationshipMergesInALaunchThatMadeNone() throws {
-            try Scenarios.play(iterations: 10) {
-                try Scenarios.onFile { (url: URL) throws -> Void in
+        @Test func aRelationshipMergesInALaunchThatMadeNone() async throws {
+            try await Scenarios.play(iterations: 10) {
+                try await Scenarios.onFile { (url: URL) async throws -> Void in
                     let server: TestServer = TestServer()
                     let (phone, mac): (TestDevice, TestDevice) = (try TestDevice(server, at: url), try TestDevice(server))
                     let ann: LinkedAuthor = LinkedAuthor(id: "ann", name: "ann")
                     phone.app.insert(LinkedBook(id: "b1", title: "Emma", author: ann))
                     try phone.save()
-                    try phone.sync()
-                    try mac.sync()
+                    try await phone.sync()
+                    try await mac.sync()
                     // Both remove the author, and the mac gives the same one again.
                     for device: TestDevice in [phone, mac] {
                         let book: LinkedBook = try #require(try device.app.fetch(LinkedBook.self, id: "b1"))
@@ -345,52 +344,52 @@ extension Scenarios {
                         try device.save()
                     }
                     try mac.link(book: "b1", to: "ann")
-                    try mac.sync()
+                    try await mac.sync()
                     try phone.relaunch()
-                    try phone.sync()
+                    try await phone.sync()
                     #expect(try phone.author(ofBook: "b1") == "ann")
-                    try Self.settle(server, phone, mac)
+                    try await Self.settle(server, phone, mac)
                 }
             }
         }
 
         /// Two devices that both hold the people "ann" and "bob" and the passports "p1" and "p2", none linked.
-        static func owners() throws -> (server: TestServer, phone: TestDevice, mac: TestDevice) {
+        static func owners() async throws -> (server: TestServer, phone: TestDevice, mac: TestDevice) {
             let server: TestServer = TestServer()
             let phone: TestDevice = try TestDevice(server)
             let mac: TestDevice = try TestDevice(server)
             for id: String in ["ann", "bob"] { phone.app.insert(LinkedPerson(id: id)) }
             for id: String in ["p1", "p2"] { phone.app.insert(LinkedPassport(id: id)) }
             try phone.save()
-            try phone.sync()
-            try mac.sync()
+            try await phone.sync()
+            try await mac.sync()
             return (server: server, phone: phone, mac: mac)
         }
 
         /// Each device gives one passport to another person, one of them from the passport's side. The later has it.
-        @Test func onePassportGivenToTwoPeopleGoesToTheLast() throws {
-            try Scenarios.play {
-                let (_, phone, mac): (TestServer, TestDevice, TestDevice) = try Self.owners()
+        @Test func onePassportGivenToTwoPeopleGoesToTheLast() async throws {
+            try await Scenarios.play {
+                let (_, phone, mac): (TestServer, TestDevice, TestDevice) = try await Self.owners()
                 let ann: LinkedPerson = try #require(try phone.app.fetch(LinkedPerson.self, id: "ann"))
                 try phone.app.insert(LinkedPassport(id: "p1"), into: ann.passport)
                 try phone.save()
                 let passport: LinkedPassport = try #require(try mac.app.fetch(LinkedPassport.self, id: "p1"))
                 try mac.app.insert(LinkedPerson(id: "bob"), into: passport.owner)
                 try mac.save()
-                try mac.sync()
-                for _ in 0..<3 { for device: TestDevice in [phone, mac] { try device.sync() } }
+                try await mac.sync()
+                for _ in 0..<3 { for device: TestDevice in [phone, mac] { try await device.sync() } }
                 for device: TestDevice in [phone, mac] { #expect(try device.passports() == ["bob": "p1"]) }
                 // Deleting the person who won leaves the passport with none, not with the one who lost.
                 phone.app.delete(LinkedPerson.self, id: "bob")
                 try phone.save()
-                for _ in 0..<3 { for device: TestDevice in [phone, mac] { try device.sync() } }
+                for _ in 0..<3 { for device: TestDevice in [phone, mac] { try await device.sync() } }
                 for device: TestDevice in [phone, mac] { #expect(try device.passports().isEmpty) }
                 #expect(try mac.relationships().isEmpty)
             }
         }
 
         /// Two devices that both hold the film "f1" on no shelf, the shelves "s1" and "s2", and the genres "a" to "d".
-        static func films() throws -> (server: TestServer, phone: TestDevice, mac: TestDevice) {
+        static func films() async throws -> (server: TestServer, phone: TestDevice, mac: TestDevice) {
             let server: TestServer = TestServer()
             let phone: TestDevice = try TestDevice(server)
             let mac: TestDevice = try TestDevice(server)
@@ -398,15 +397,15 @@ extension Scenarios {
             for id: String in ["s1", "s2"] { phone.app.insert(LinkedShelf(id: id)) }
             for id: String in ["a", "b", "c", "d"] { phone.app.insert(LinkedGenre(id: id)) }
             try phone.save()
-            try phone.sync()
-            try mac.sync()
+            try await phone.sync()
+            try await mac.sync()
             return (server: server, phone: phone, mac: mac)
         }
 
         /// Many films imported together bring the shelves and genres they were made with, each once, to the other device.
-        @Test func filmsImportedTogetherArriveWithTheirLists() throws {
-            try Scenarios.play(iterations: 10) {
-                let (server, phone, mac): (TestServer, TestDevice, TestDevice) = try Self.films()
+        @Test func filmsImportedTogetherArriveWithTheirLists() async throws {
+            try await Scenarios.play(iterations: 10) {
+                let (server, phone, mac): (TestServer, TestDevice, TestDevice) = try await Self.films()
                 let genres: [LinkedGenre] = ["a", "b", "new"].map { (id: String) -> LinkedGenre in LinkedGenre(id: id) }
                 let films: [LinkedFilm] = (1...30).map { (index: Int) -> LinkedFilm in
                     LinkedFilm(id: "f\(index)", shelf: index.isMultiple(of: 3) ? nil : LinkedShelf(id: "s\(index % 3)"), genres: Array(genres.prefix(index % 4)))
@@ -418,10 +417,10 @@ extension Scenarios {
                 // The same import again changes nothing.
                 phone.app.insert(films)
                 try phone.save()
-                try phone.sync()
+                try await phone.sync()
                 let saves: Int = server.saves
-                try mac.sync()
-                for device: TestDevice in [phone, mac] { try device.sync() }
+                try await mac.sync()
+                for device: TestDevice in [phone, mac] { try await device.sync() }
                 #expect(server.saves == saves)
                 let new: LinkedGenre = genres[2]
                 for device: TestDevice in [phone, mac] {
@@ -433,15 +432,15 @@ extension Scenarios {
         }
 
         /// Both add to one list: every value is there on both, one both added once, where the later put it.
-        @Test func whatTwoDevicesAddToOneListAllStays() throws {
-            try Scenarios.play {
-                let (_, phone, mac): (TestServer, TestDevice, TestDevice) = try Self.films()
+        @Test func whatTwoDevicesAddToOneListAllStays() async throws {
+            try await Scenarios.play {
+                let (_, phone, mac): (TestServer, TestDevice, TestDevice) = try await Self.films()
                 for (device, ids): (TestDevice, [String]) in [(phone, ["a", "b"]), (mac, ["c", "a", "d"])] {
                     let film: LinkedFilm = try #require(try device.app.fetch(LinkedFilm.self, id: "f1"))
                     for id: String in ids { try device.app.insert(LinkedGenre(id: id), into: film.genres) }
                     try device.save()
                 }
-                for _ in 0..<3 { for device: TestDevice in [phone, mac] { try device.sync() } }
+                for _ in 0..<3 { for device: TestDevice in [phone, mac] { try await device.sync() } }
                 for device: TestDevice in [phone, mac] {
                     #expect(try device.films() == ["f1": "none: b c a d"])
                     #expect(try device.relationships().count == 4)
@@ -451,21 +450,21 @@ extension Scenarios {
                 let film: LinkedFilm = try #require(try mac.app.fetch(LinkedFilm.self, id: "f1"))
                 try mac.app.remove(LinkedGenre(id: "a"), from: film.genres)
                 try mac.save()
-                for _ in 0..<2 { for device: TestDevice in [mac, phone] { try device.sync() } }
+                for _ in 0..<2 { for device: TestDevice in [mac, phone] { try await device.sync() } }
                 for device: TestDevice in [phone, mac] { #expect(try device.films() == ["f1": "none: b c d"]) }
             }
         }
 
         /// One device removes a value from a list while the other removes it and adds it again. The two touch one
         /// relationship, and the one made again stays, last, with nothing left waiting for the app.
-        @Test(arguments: [true, false]) func aValueAddedAgainOutlivesItsRemovalElsewhere(removalFirst: Bool) throws {
-            try Scenarios.play {
-                let (_, phone, mac): (TestServer, TestDevice, TestDevice) = try Self.films()
+        @Test(arguments: [true, false]) func aValueAddedAgainOutlivesItsRemovalElsewhere(removalFirst: Bool) async throws {
+            try await Scenarios.play {
+                let (_, phone, mac): (TestServer, TestDevice, TestDevice) = try await Self.films()
                 let film: LinkedFilm = try #require(try phone.app.fetch(LinkedFilm.self, id: "f1"))
                 for id: String in ["a", "b"] { try phone.app.insert(LinkedGenre(id: id), into: film.genres) }
                 try phone.save()
-                try phone.sync()
-                try mac.sync()
+                try await phone.sync()
+                try await mac.sync()
                 try phone.app.remove(LinkedGenre(id: "a"), from: film.genres)
                 try phone.save()
                 let same: LinkedFilm = try #require(try mac.app.fetch(LinkedFilm.self, id: "f1"))
@@ -473,7 +472,7 @@ extension Scenarios {
                 try mac.save()
                 try mac.app.insert(LinkedGenre(id: "a"), into: same.genres)
                 try mac.save()
-                for _ in 0..<4 { for device: TestDevice in removalFirst ? [phone, mac] : [mac, phone] { try device.sync() } }
+                for _ in 0..<4 { for device: TestDevice in removalFirst ? [phone, mac] : [mac, phone] { try await device.sync() } }
                 for device: TestDevice in [phone, mac] {
                     #expect(try device.films() == ["f1": "none: b a"])
                     #expect(try device.relationships().count == 2)
@@ -484,60 +483,59 @@ extension Scenarios {
         }
 
         /// One device removes a value from a list while the other adds another: both hold.
-        @Test func aRemovalAndAnAdditionToOneListBothHold() throws {
-            try Scenarios.play {
-                let (_, phone, mac): (TestServer, TestDevice, TestDevice) = try Self.films()
+        @Test func aRemovalAndAnAdditionToOneListBothHold() async throws {
+            try await Scenarios.play {
+                let (_, phone, mac): (TestServer, TestDevice, TestDevice) = try await Self.films()
                 let film: LinkedFilm = try #require(try phone.app.fetch(LinkedFilm.self, id: "f1"))
                 for id: String in ["a", "b"] { try phone.app.insert(LinkedGenre(id: id), into: film.genres) }
                 try phone.save()
-                try phone.sync()
-                try mac.sync()
+                try await phone.sync()
+                try await mac.sync()
                 try phone.app.remove(LinkedGenre(id: "a"), from: film.genres)
                 try phone.save()
                 let same: LinkedFilm = try #require(try mac.app.fetch(LinkedFilm.self, id: "f1"))
                 try mac.app.insert(LinkedGenre(id: "c"), into: same.genres)
                 try mac.save()
-                for _ in 0..<3 { for device: TestDevice in [phone, mac] { try device.sync() } }
+                for _ in 0..<3 { for device: TestDevice in [phone, mac] { try await device.sync() } }
                 for device: TestDevice in [phone, mac] { #expect(try device.films() == ["f1": "none: b c"]) }
             }
         }
 
         /// Each device puts one film on another shelf. The later has it, and the link that lost is deleted everywhere.
-        @Test func oneFilmPutOnTwoShelvesIsOnTheLast() throws {
-            try Scenarios.play {
-                let (server, phone, mac): (TestServer, TestDevice, TestDevice) = try Self.films()
+        @Test func oneFilmPutOnTwoShelvesIsOnTheLast() async throws {
+            try await Scenarios.play {
+                let (server, phone, mac): (TestServer, TestDevice, TestDevice) = try await Self.films()
                 for (device, id): (TestDevice, String) in [(phone, "s1"), (mac, "s2")] {
                     let shelf: LinkedShelf = try #require(try device.app.fetch(LinkedShelf.self, id: id))
                     try device.app.insert(LinkedFilm(id: "f1"), into: shelf.films)
                     try device.save()
                 }
-                for _ in 0..<3 { for device: TestDevice in [mac, phone] { try device.sync() } }
+                for _ in 0..<3 { for device: TestDevice in [mac, phone] { try await device.sync() } }
                 for device: TestDevice in [phone, mac] {
                     #expect(try device.films() == ["f1": "s2: "])
                     #expect(try device.relationships().count == 1)
                 }
-                let live: Int = server.state.withLock { (state: inout TestServer.State) -> Int in
-                    state.records.count { $0.key.type == Database.Relationship.table && $0.value.json != nil }
-                }
+                let live: Int = server.live.count { $0.type == Database.Relationship.table }
                 #expect(live == 1)
             }
         }
 
         /// A list counts only the values that are here, as a link can arrive in an earlier page than its value.
-        @Test func aListLeavesOutValuesNotHereYet() throws {
-            try Scenarios.play {
-                let (server, phone, _): (TestServer, TestDevice, TestDevice) = try Self.films()
+        @Test func aListLeavesOutValuesNotHereYet() async throws {
+            try await Scenarios.play {
+                let (server, phone, _): (TestServer, TestDevice, TestDevice) = try await Self.films()
                 let film: LinkedFilm = try #require(try phone.app.fetch(LinkedFilm.self, id: "f1"))
                 for id: String in ["a", "b"] { try phone.app.insert(LinkedGenre(id: id), into: film.genres) }
                 try phone.save()
-                try phone.sync()
+                try await phone.sync()
                 let changes: [(key: TestServer.Key, record: TestServer.Record)] = server.changes(since: 0).changes
                 let late: TestDevice = try TestDevice(server)
                 for isGenre: Bool in [false, true] {
-                    for (key, record): (TestServer.Key, TestServer.Record) in changes where (key.type == Database.tableName(for: LinkedGenre.self)) == isGenre {
-                        try late.inbox.insert(json: #require(record.json), id: key.id, tag: TestServer.tag(record.version), type: key.type)
+                    try await late.session.transaction { (batch: inout Database.Batch) throws -> Void in
+                        for (key, record): (TestServer.Key, TestServer.Record) in changes where (key.type == Database.tableName(for: LinkedGenre.self)) == isGenre {
+                            batch.insert(json: try #require(record.json), type: key.type, id: key.id, tag: record.tag)
+                        }
                     }
-                    try late.inbox.save()
                     let film: LinkedFilm = try #require(try late.app.fetch(LinkedFilm.self, id: "f1"))
                     #expect(try late.app.fetch(film.genres).map(\.id) == (isGenre ? ["a", "b"] : []))
                     #expect(try late.app.fetchCount(film.genres) == (isGenre ? 2 : 0))
@@ -546,10 +544,10 @@ extension Scenarios {
         }
 
         /// Three devices fill, move, empty, delete and sync at random from every side, then agree on every list and its order.
-        @Test(arguments: 1...12 as ClosedRange<UInt64>) func devicesFillingListsAtRandomConverge(seed: UInt64) throws {
-            try Scenarios.play(variant: "seed \(seed)", iterations: 4) {
+        @Test(arguments: 1...12 as ClosedRange<UInt64>) func devicesFillingListsAtRandomConverge(seed: UInt64) async throws {
+            try await Scenarios.play(variant: "seed \(seed)", iterations: 4) {
                 var random: SeededGenerator = SeededGenerator(state: seed)
-                let (server, phone, mac): (TestServer, TestDevice, TestDevice) = try Self.films()
+                let (server, phone, mac): (TestServer, TestDevice, TestDevice) = try await Self.films()
                 let devices: [TestDevice] = [phone, mac, try TestDevice(server)]
                 for _ in 0..<150 {
                     let device: TestDevice = devices.randomElement(using: &random)!
@@ -569,12 +567,12 @@ extension Scenarios {
                     case 8:
                         if Bool.random(using: &random) { device.app.delete(LinkedGenre.self, id: genre.id) } else { device.app.delete(LinkedShelf.self, id: shelf.id) }
                     case 9: device.app.delete(LinkedFilm.self, id: film.id)
-                    default: try device.sync()
+                    default: try await device.sync()
                     }
                     try device.save()
                     _ = try device.films()
                 }
-                for _ in 0..<5 { for device: TestDevice in devices { try device.sync() } }
+                for _ in 0..<5 { for device: TestDevice in devices { try await device.sync() } }
                 let seen: Set<[String: String]> = Set(try devices.map { (device: TestDevice) throws -> [String: String] in try device.films() })
                 #expect(seen.count == 1, "devices show \(seen)")
                 let held: [Set<UUID>] = try devices.map { (device: TestDevice) throws -> Set<UUID> in Set(try device.relationships().map(\.id)) }
@@ -588,10 +586,10 @@ extension Scenarios {
         }
 
         /// Three devices pair, part, delete and sync at random from either side, then agree.
-        @Test(arguments: 1...12 as ClosedRange<UInt64>) func devicesPairingAtRandomConverge(seed: UInt64) throws {
-            try Scenarios.play(variant: "seed \(seed)", iterations: 5) {
+        @Test(arguments: 1...12 as ClosedRange<UInt64>) func devicesPairingAtRandomConverge(seed: UInt64) async throws {
+            try await Scenarios.play(variant: "seed \(seed)", iterations: 5) {
                 var random: SeededGenerator = SeededGenerator(state: seed)
-                let (server, phone, mac): (TestServer, TestDevice, TestDevice) = try Self.owners()
+                let (server, phone, mac): (TestServer, TestDevice, TestDevice) = try await Self.owners()
                 let devices: [TestDevice] = [phone, mac, try TestDevice(server)]
                 for _ in 0..<150 {
                     let device: TestDevice = devices.randomElement(using: &random)!
@@ -609,12 +607,12 @@ extension Scenarios {
                         try device.app.remove(person, from: passport.owner)
                     case 7: device.app.delete(LinkedPerson.self, id: person.id)
                     case 8: device.app.delete(LinkedPassport.self, id: passport.id)
-                    default: try device.sync()
+                    default: try await device.sync()
                     }
                     try device.save()
                     _ = try device.passports()
                 }
-                for _ in 0..<4 { for device: TestDevice in devices { try device.sync() } }
+                for _ in 0..<4 { for device: TestDevice in devices { try await device.sync() } }
                 let seen: Set<[String: String]> = Set(try devices.map { (device: TestDevice) throws -> [String: String] in try device.passports() })
                 #expect(seen.count == 1, "devices show \(seen)")
                 let held: [Set<UUID>] = try devices.map { (device: TestDevice) throws -> Set<UUID> in Set(try device.relationships().map(\.id)) }
@@ -624,10 +622,10 @@ extension Scenarios {
 
         /// While three devices fill, move, empty, delete and sync at random, saved or not, every predicate that reads a relationship selects
         /// what the fetch of that relationship shows, whatever has yet to merge, arrive or save.
-        @Test(arguments: 1...12 as ClosedRange<UInt64>) func predicatesSelectWhatFetchesShow(seed: UInt64) throws {
-            try Scenarios.play(variant: "seed \(seed)", iterations: 2) {
+        @Test(arguments: 1...12 as ClosedRange<UInt64>) func predicatesSelectWhatFetchesShow(seed: UInt64) async throws {
+            try await Scenarios.play(variant: "seed \(seed)", iterations: 2) {
                 var random: SeededGenerator = SeededGenerator(state: seed)
-                let (server, phone, mac): (TestServer, TestDevice, TestDevice) = try Self.films()
+                let (server, phone, mac): (TestServer, TestDevice, TestDevice) = try await Self.films()
                 let devices: [TestDevice] = [phone, mac, try TestDevice(server)]
                 for person: String in ["ann", "bob"] { phone.app.insert(LinkedPerson(id: person)) }
                 for _ in 0..<100 {
@@ -650,7 +648,7 @@ extension Scenarios {
                         app.delete(LinkedPerson.self, id: person.id)
                         // Several at once, one of them with values of its own.
                         app.insert([film, LinkedFilm(id: "f\(Int.random(in: 1...3, using: &random))", shelf: shelf, genres: [genre])])
-                    default: try device.sync()
+                    default: try await device.sync()
                     }
                     if Bool.random(using: &random) { try device.save() }
 
@@ -685,15 +683,15 @@ extension Scenarios {
         }
 
         /// Three devices link, clear, delete and sync at random, then agree.
-        @Test(arguments: 1...12 as ClosedRange<UInt64>) func devicesLinkingAtRandomConverge(seed: UInt64) throws {
-            try Scenarios.play(variant: "seed \(seed)", iterations: 5) {
+        @Test(arguments: 1...12 as ClosedRange<UInt64>) func devicesLinkingAtRandomConverge(seed: UInt64) async throws {
+            try await Scenarios.play(variant: "seed \(seed)", iterations: 5) {
                 var random: SeededGenerator = SeededGenerator(state: seed)
                 let server: TestServer = TestServer()
                 let devices: [TestDevice] = try (0..<3).map { (_: Int) throws -> TestDevice in try TestDevice(server) }
                 let books: [String] = ["b1", "b2", "b3"]
                 for book: String in books { devices[0].app.insert(LinkedBook(id: book, title: book)) }
                 try devices[0].save()
-                for device: TestDevice in devices { try device.sync() }
+                for device: TestDevice in devices { try await device.sync() }
                 for _ in 0..<150 {
                     let device: TestDevice = devices.randomElement(using: &random)!
                     let author: String = ["ann", "bob", "carol", "dave"].randomElement(using: &random)!
@@ -707,10 +705,10 @@ extension Scenarios {
                     case 5:
                         device.app.delete(LinkedAuthor.self, id: author)
                         try device.save()
-                    default: try device.sync()
+                    default: try await device.sync()
                     }
                 }
-                for _ in 0..<4 { for device: TestDevice in devices { try device.sync() } }
+                for _ in 0..<4 { for device: TestDevice in devices { try await device.sync() } }
                 for book: String in books {
                     let seen: Set<String?> = Set(try devices.map { (device: TestDevice) throws -> String? in try device.author(ofBook: book) })
                     #expect(seen.count == 1, "\(book) has authors \(seen)")
