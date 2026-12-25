@@ -103,17 +103,13 @@ extension Database {
         public struct End: Codable, Hashable, Sendable {
             /// The name of the value's type: see ``Snapshot/type``.
             public let type: String
-            /// The value's id as text: a `String` or `UUID` as it is, and any other id as its JSON, such as `"7"`.
+            /// The value's id as text: see ``Snapshot/id``.
             public let id: String
 
-            init(type: String, id: String) {
+            /// The value of `type` with `id`, both as its ``Snapshot`` has them.
+            public init(type: String, id: String) {
                 self.type = type
                 self.id = id
-            }
-
-            /// The value of `type` with `id`, both as its ``Snapshot`` has them. A `UUID` must be in uppercase, as there.
-            public init(type: String, id: JSONRepresentation) {
-                self.init(type: type, id: id.text)
             }
         }
 

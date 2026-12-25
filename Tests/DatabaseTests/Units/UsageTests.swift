@@ -1,7 +1,6 @@
 import Database
 import Foundation
 import Testing
-import Versioning
 
 /// The public surface alone, as an app that writes `import Database` sees it: this file must never import it
 /// `@testable`.
@@ -136,11 +135,14 @@ import Versioning
     @Test func aServerMakesAndReadsSnapshots() throws {
         let person: Person = Person(name: "Ann")
         let errand: Errand = Errand(title: "Post office")
-        let snapshots: [Database.Snapshot] = try [Database.Snapshot(person, tag: Data()), Database.Snapshot(errand, tag: Data())]
+        let snapshots: [Database.Snapshot] = try [
+            Database.Snapshot(type: "Person", id: person.id.uuidString, json: String(decoding: JSONEncoder().encode(person), as: UTF8.self), tag: Data()),
+            Database.Snapshot(type: "Errand", id: errand.id.uuidString, json: String(decoding: JSONEncoder().encode(errand), as: UTF8.self), tag: Data())
+        ]
         let ends: [Database.Relationship.End] = snapshots.map { Database.Relationship.End(type: $0.type, id: $0.id) }
         let snapshot: Database.Snapshot = try Database.Snapshot(Database.Relationship(source: ends[1], property: "assignee", target: ends[0]), tag: Data())
         #expect(snapshots[0].relationship == nil && !snapshot.isDeleted)
         #expect(snapshot.relationship?.target.id == person.id.uuidString)
-        #expect(snapshots[0].id == .string(person.id.uuidString))
+        #expect(try JSONDecoder().decode(Person.self, from: Data(#require(snapshots[0].json).utf8)) == person)
     }
 }
