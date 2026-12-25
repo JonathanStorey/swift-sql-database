@@ -952,11 +952,10 @@ import Versioning
                 try context.remove(author, from: book.author)
                 if shown[book.id] == author.id { shown[book.id] = nil }
             case 7:
-                // A deletion is saved at once: until then, inserting the author again would keep its links.
+                // Inserted again before a save or after it, by the author itself or for a book, it has no links.
                 context.delete(Author.self, id: author.id)
                 shown = shown.filter { (_, id: Int) -> Bool in id != author.id }
-                try context.save()
-                saved = shown
+                if Bool.random(using: &random) { context.insert(author) }
             case 8:
                 try context.save()
                 saved = shown

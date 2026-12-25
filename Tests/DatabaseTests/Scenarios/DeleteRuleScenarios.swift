@@ -92,6 +92,46 @@ extension Scenarios {
             }
         }
 
+        /// An author deleted and inserted again in one save, as an import that replaces everything does, is a new one everywhere: the books
+        /// that were theirs go, as after a deletion saved first, and one another device adds meanwhile is the new one's.
+        @Test(arguments: [true, false]) func anAuthorInsertedAgainStartsOverOnBothDevices(phoneFirst: Bool) throws {
+            try Scenarios.play(variant: "\(phoneFirst)") {
+                let (server, phone, mac): (TestServer, TestDevice, TestDevice) = try Self.library()
+                phone.app.delete(RuledAuthor.self, id: "ann")
+                phone.app.insert(RuledAuthor(id: "ann", name: "Ann", books: [RuledBook(id: "b4")]))
+                let library: Set<String> = ["ann: b4", "bob: b3", "b3: two", "b4: ", "two"]
+                #expect(try phone.app.fetch(RuledBook.self).map(\.id).sorted() == ["b3", "b4"])
+                try phone.save()
+                #expect(try phone.library() == library)
+                try phone.relaunch()
+                #expect(try phone.library() == library)
+                let ann: RuledAuthor = try #require(try mac.app.fetch(RuledAuthor.self, id: "ann"))
+                try mac.app.insert(RuledBook(id: "late"), into: ann.books)
+                try mac.save()
+                try Self.settle(server, phone, mac, phoneFirst: phoneFirst, ["ann: b4 late", "bob: b3", "b3: two", "b4: ", "late: ", "two"])
+                #expect(try mac.app.fetch(RuledAuthor.self, id: "ann")?.name == "Ann")
+            }
+        }
+
+        /// The phone deletes an author the mac renamed, and its save says so. Inserting them again keeps them, with their books: that is the
+        /// app's answer, not a new author.
+        @Test func anAuthorKeptAfterAConflictKeepsTheirBooks() throws {
+            try Scenarios.play {
+                let (server, phone, mac): (TestServer, TestDevice, TestDevice) = try Self.library()
+                phone.app.delete(RuledAuthor.self, id: "ann")
+                mac.app.insert(RuledAuthor(id: "ann", name: "Anne"))
+                try mac.save()
+                try mac.sync()
+                try phone.sync()
+                #expect(throws: Database.Failure.localMergeConflict) { try phone.save() }
+                let ann: RuledAuthor = RuledAuthor(id: "ann", name: "Anne")
+                phone.app.insert(ann)
+                #expect(try phone.app.fetch(ann.books).map(\.id).sorted() == ["b1", "b2"])
+                try phone.save()
+                try Self.settle(server, phone, mac, phoneFirst: true, ["ann: b1 b2", "bob: b3", "b1: one two", "b2: ", "b3: two", "one", "two"])
+            }
+        }
+
         /// What another device wrote is never deleted by a rule it did not see: the late book stays, with no author.
         @Test(arguments: [true, false]) func aBookGivenToADeletedAuthorStays(phoneFirst: Bool) throws {
             try Scenarios.play(variant: "\(phoneFirst)") {

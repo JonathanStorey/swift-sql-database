@@ -280,7 +280,7 @@ later or in reverse, relaunch, a newer app saving a field this one lacks), then 
 - `RegistrationTests`: Registering a type, and its recovery after a failed commit.
 - `MainContextTests`: What a save from any context does to the main one: its drafts merge, and its observers are told.
 - `ViewTests`: On macOS, SwiftUI views and a property wrapper that read the main context from the environment.
-- `DeleteRuleTests`: `deleteRule:`: each rule, what keeps a value, moves within a save, rings, values never saved, types a launch has not used, relationships older than `from:`, what `.cascade` needs, and random changes against a model.
+- `DeleteRuleTests`: `deleteRule:`: each rule, what keeps a value, moves within a save, rings, values never saved, types a launch has not used, relationships older than `from:`, what `.cascade` needs, values deleted and inserted again before a save, and random changes against a model.
 - `ReferenceTests`: `@Reference`: which value a relationship belongs to, its id, relating, replacing, removing, deletions, ids of every kind, both sides of a pair with `from:`, misuse, and random changes against a model.
 - `ReferencesTests`: `@References`: order, removing, one to many and many to many from both sides, counting, reading many values' relationships together, competing relationships, those older than `from:`, a relaunch, a long list, many threads, and random changes against a model.
 - `RelatedPredicateTests`: predicates that read through `@Reference` and `@References`, each against the same test in Swift over the context's own fetches: ids of every kind, both sides, several relationships deep, drafts, waiting merges, pages read in either direction, the indexes they ask for, and what is refused.
