@@ -247,10 +247,10 @@ extension Database.Row {
     }
 
     /// The files in `directory` of what this row has in flight, by property, but for those the server's version has in the same property.
-    func unsentAssets(in directory: URL) -> [String: URL] {
+    func unsentAssets(in directory: @autoclosure () -> URL?) -> [String: URL] {
         guard let sent: Data = upload?.sent else { return [:] }
         let paths: [String: String] = Self.assetPaths(in: sent)
-        guard !paths.isEmpty else { return [:] }
+        guard !paths.isEmpty, let directory: URL = directory() else { return [:] }
         // The one it was made from, as well as one that arrived since.
         let known: [[String: String]] = [theirs, base].compactMap { $0 }.map(Self.assetPaths(in:))
         return paths.filter { (name: String, path: String) -> Bool in

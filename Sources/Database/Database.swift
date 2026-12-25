@@ -34,6 +34,9 @@ public final class Database: Sendable {
         /// Where the files of `@Asset` properties are kept, as text until a type has one: see ``Database/Assets``.
         var assetsPath: String?
         var assetsDirectory: URL? { assetsPath.map { (path: String) -> URL in URL(filePath: path, directoryHint: .isDirectory) } }
+        /// For a table whose type is not known, which may have files too: that folder, with no properties. Made once, as building a URL
+        /// costs more than the rest of a small save's work for files.
+        lazy var assets: Assets? = assetsDirectory.map { (directory: URL) -> Assets in Assets(directory: directory, properties: [:]) }
         var isDrafts: Bool = false
         var statements: [String: OpaquePointer] = [:]
         /// The schema of each type registered on this connection, keyed by the type: see ``register(_:)``.

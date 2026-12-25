@@ -338,7 +338,7 @@ extension Database.Connection {
     fileprivate mutating func removeTags(of row: (type: String, id: Database.Row.ID)? = nil) throws {
         guard let handle: OpaquePointer = handle else { throw DatabaseError.closed }
         let condition: String = row == nil ? "" : " AND id = ?1"
-        let assets: Database.Assets? = assetsDirectory.map { (directory: URL) -> Database.Assets in Database.Assets(directory: directory, properties: [:]) }
+        let assets: Database.Assets? = assets
         for table: String in try row.map({ (row: (type: String, id: Database.Row.ID)) -> [String] in [row.type] }) ?? tables() {
             // The server's versions go, and with them what only they named. A file still named is kept, whatever is noted.
             var forgotten: [Database.Row] = []

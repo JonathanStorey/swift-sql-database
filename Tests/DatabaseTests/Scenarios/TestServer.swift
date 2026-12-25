@@ -193,7 +193,7 @@ final class TestServer: SyncableServer {
 
     /// The names of the files in `json`, by property.
     static func assets(in json: String?) -> [String: String] {
-        guard let json, let fields: [String: Any] = try? JSONSerialization.jsonObject(with: Data(json.utf8)) as? [String: Any] else { return [:] }
+        guard let json, json.contains(".asset"), let fields: [String: Any] = try? JSONSerialization.jsonObject(with: Data(json.utf8)) as? [String: Any] else { return [:] }
         return fields.compactMapValues { (value: Any) -> String? in (value as? String).flatMap { $0.hasSuffix(".asset") ? $0 : nil } }
     }
 

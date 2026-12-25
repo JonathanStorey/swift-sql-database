@@ -75,7 +75,7 @@ extension Database {
                             ?? (table == Relationship.table ? connection.schema(for: Relationship.self) : nil)
                         if let schema { try connection.register(schema) }
                         // A type not registered yet may have files too.
-                        let assets: Assets? = if let schema { schema.assets } else { connection.assetsDirectory.map { (directory: URL) -> Assets in Assets(directory: directory, properties: [:]) } }
+                        let assets: Assets? = if let schema { schema.assets } else { connection.assets }
                         let received: [Row.ID: [String: URL]] = drafts.received[table] ?? [:]
                         try drafts.forEachRow(in: table) { (draft: Row) throws -> Void in
                             let stored: Row? = try connection.fetch(id: draft.id, in: table)

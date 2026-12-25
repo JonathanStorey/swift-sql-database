@@ -55,7 +55,7 @@ extension Database {
         /// What `row`, of the table `type`, has in flight, as ``Context/fetchPending(type:limit:)`` hands it out: what was sent,
         /// which the row's value may have moved past since, with its files in `assetsDirectory`. Nil when there is nothing to send.
         /// - Throws: `DecodingError` when what is stored is not valid.
-        init?(type: String, row: Row, assetsDirectory: URL? = nil) throws {
+        init?(type: String, row: Row, assetsDirectory: @autoclosure () -> URL? = nil) throws {
             guard let upload: Row.Upload = row.upload else { return nil }
             switch (try upload.json, upload.expected) {
             case (let json?, nil): change = .insert(json: json)
@@ -71,7 +71,7 @@ extension Database {
             key = upload.key
             self.type = type
             id = row.id.text
-            assets = assetsDirectory.map(row.unsentAssets) ?? [:]
+            assets = row.unsentAssets(in: assetsDirectory())
             pending = (id: row.id, upload: upload)
         }
     }
