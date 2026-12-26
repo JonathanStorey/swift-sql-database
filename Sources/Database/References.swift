@@ -3,22 +3,21 @@
 ///     struct Book: Codable, Identifiable {
 ///         var id: UUID = UUID()
 ///         var title: String
-///         @References var tags: [Tag] = []
+///         @References var tags: [Tag]
 ///     }
 ///
 ///     context.insert(book)
 ///     try context.insert(fiction, into: book.tags)
 ///     let tags: [Tag] = try context.fetch(book.tags)
 ///     try context.remove(fiction, from: book.tags)
+///     try context.removeAll(from: book.tags)
 ///
 /// As a ``Reference`` does, the property only names the relationship. It always reads an empty array, and the value's JSON
 /// never holds it: each one is saved and synced as a relationship, an object of its own. So what two devices add to one book's tags is all
 /// there on both, and neither changes the book. The values come in the order they were added, each once.
 ///
-/// It is read-only, as `book.tags.append(fiction)` could not reach the database. A value given others when it was made is
-/// linked to them by its first insert:
-///
-///     context.insert(Book(title: "Emma", tags: [fiction, classic]))
+/// It is read-only, as `book.tags.append(fiction)` could not reach the database. It takes no default, and a value cannot be
+/// made with others: insert the value, then the others into its property.
 ///
 /// When the other type refers back, one of the two properties names the other with `from:`, and both are then the same
 /// relationship. The other side is a ``Reference`` when each value has one owner, and another `@References` when it may have
@@ -26,18 +25,18 @@
 ///
 ///     struct Author: Codable, Identifiable {
 ///         var id: UUID = UUID()
-///         @References var books: [Book] = []
+///         @References var books: [Book]
 ///     }
 ///
 ///     struct Book: Codable, Identifiable {
 ///         var id: UUID = UUID()
-///         @Reference(from: \Author.books) var author: Author? = nil
-///         @References var tags: [Tag] = []
+///         @Reference(from: \Author.books) var author: Author?
+///         @References var tags: [Tag]
 ///     }
 ///
 ///     struct Tag: Codable, Identifiable {
 ///         var id: String
-///         @References(from: \Book.tags) var books: [Book] = []
+///         @References(from: \Book.tags) var books: [Book]
 ///     }
 ///
 /// It belongs on the stored value itself, not on a struct nested in one.
@@ -48,37 +47,38 @@ public struct References<Target: Codable & Identifiable & SendableMetatype> wher
     /// The property's name in the value's JSON, or nil in a value made in code, whose `origin` learns it.
     let property: String?
 
-    /// A relationship to `wrappedValue`, made when the value holding it is first inserted.
-    public init(wrappedValue: [Target]) {
-        self.init(origin: Self.origin(for: wrappedValue), property: nil)
+    /// A relationship to no value yet, which Swift gives a property on its own.
+    public init() {
+        // Swift finds it only here, not in an extension.
+        self.init(origin: Self.origin(), property: nil)
     }
 
-    /// A relationship to `wrappedValue`, which `deleteRule` may delete when the value holding it is deleted.
+    /// A relationship whose values `deleteRule` may delete when the value holding it is deleted.
     ///
-    ///     @References(deleteRule: .cascade) var books: [Book] = []
+    ///     @References(deleteRule: .cascade) var books: [Book]
     ///
     /// Of two sides that name each other, the one without `from:` has the rule.
-    public init(wrappedValue: [Target], deleteRule: DeleteRule) {
-        self.init(origin: Self.origin(for: wrappedValue, deleteRule: deleteRule), property: nil)
+    public init(deleteRule: DeleteRule) {
+        self.init(origin: Self.origin(deleteRule: deleteRule), property: nil)
     }
 
     /// The other side of `inverse`, the property of `Target` that refers to one of the type this is in.
     ///
-    ///     @References(from: \Book.author) var books: [Book] = []
+    ///     @References(from: \Book.author) var books: [Book]
     ///
     /// Only one of the two sides names the other. The first use of the type traps when `inverse` is not a relationship, refers
     /// to another type, names another side itself, or is named twice.
-    public init<Source: Codable & Identifiable & SendableMetatype>(wrappedValue: [Target], from inverse: KeyPath<Target, Source?>) where Source.ID: Codable {
-        self.init(origin: Self.origin(for: wrappedValue, inverse: { () throws -> Database.Inverse in try Self.inverse(inverse) }), property: nil)
+    public init<Source: Codable & Identifiable & SendableMetatype>(from inverse: KeyPath<Target, Source?>) where Source.ID: Codable {
+        self.init(origin: Self.origin(inverse: { () throws -> Database.Inverse in try Self.inverse(inverse) }), property: nil)
     }
 
     /// The other side of `inverse`, the property of `Target` that refers to many of the type this is in.
     ///
-    ///     @References(from: \Book.tags) var books: [Book] = []
+    ///     @References(from: \Book.tags) var books: [Book]
     ///
-    /// Otherwise as ``init(wrappedValue:from:)`` with a property that refers to one.
-    public init<Source: Codable & Identifiable & SendableMetatype>(wrappedValue: [Target], from inverse: KeyPath<Target, [Source]>) where Source.ID: Codable {
-        self.init(origin: Self.origin(for: wrappedValue, inverse: { () throws -> Database.Inverse in try Self.inverse(inverse) }), property: nil)
+    /// Otherwise as ``init(from:)`` with a property that refers to one.
+    public init<Source: Codable & Identifiable & SendableMetatype>(from inverse: KeyPath<Target, [Source]>) where Source.ID: Codable {
+        self.init(origin: Self.origin(inverse: { () throws -> Database.Inverse in try Self.inverse(inverse) }), property: nil)
     }
 
     init(origin: Origin, property: String?) {

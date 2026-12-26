@@ -287,9 +287,8 @@ extension Database.Context {
     public func insert<T: Codable & Identifiable & SendableMetatype>(_ value: T) where T.ID: Encodable {
         precondition(container.isOpen, "The database is closed.")
         let schema: Database.Schema = drafts.connection.withLock { (drafts: inout Database.Connection) -> Database.Schema in drafts.draftSchema(for: T.self) }
-        let (id, ours, pending): Encoded = encode(value, using: schema)
+        let (id, ours): Encoded = encode(value, using: schema)
         insert(ours: ours, id: id, as: T.self)
-        relate(pending)
     }
 
     /// Keeps each of `values` as a draft, in order, as ``insert(_:)`` keeps one, but faster: they are written together.
@@ -305,38 +304,28 @@ extension Database.Context {
             try drafts.connection.withLock { (drafts: inout Database.Connection) throws -> Void in
                 // One transaction for all they read and write. Nothing throws once it writes, as `snapshot(_:)` asks.
                 try drafts.snapshot { (drafts: inout Database.Connection) throws -> Void in
-                    for (id, ours, _): Encoded in encoded { Self.insert(ours: ours, id: id, as: T.self, drafts: &drafts) }
+                    for (id, ours): Encoded in encoded { Self.insert(ours: ours, id: id, as: T.self, drafts: &drafts) }
                 }
             }
         } catch {
             preconditionFailure("A context could not keep drafts: \(error)")
         }
-        for (_, _, pending): Encoded in encoded { relate(pending) }
     }
 
-    /// A value as its draft keeps it: its id, its JSONB, and the relationships it was made with, to keep once it is a draft.
-    private typealias Encoded = (id: Database.Row.ID, ours: Data, pending: [(Database.Context) throws -> Void])
+    /// A value as its draft keeps it: its id and its JSONB.
+    typealias Encoded = (id: Database.Row.ID, ours: Data)
 
     /// `value`, of the type of `schema`, as its draft keeps it.
-    private func encode<T: Codable & Identifiable & SendableMetatype>(_ value: T, using schema: Database.Schema) -> Encoded where T.ID: Encodable {
+    func encode<T: Codable & Identifiable & SendableMetatype>(_ value: T, using schema: Database.Schema) -> Encoded where T.ID: Encodable {
         let id: Database.Row.ID = Database.Row.ID(key: value.id, of: T.self)
         do {
-            guard !schema.relationships.isEmpty else { return (id: id, ours: try JSONBEncoder(assets: schema.assets).encode(value), pending: []) }
+            guard !schema.relationships.isEmpty else { return (id: id, ours: try JSONBEncoder(assets: schema.assets).encode(value)) }
             // Encoding tells each relationship which value it belongs to.
             let linking: Linking = Linking(value: (type: schema.table, id: id.text, relationships: schema.relationships))
             let ours: Data = try Linking.$current.withValue(linking) { () throws -> Data in try JSONBEncoder(assets: schema.assets).encode(value) }
-            return (id: id, ours: ours, pending: linking.pending)
+            return (id: id, ours: ours)
         } catch {
             preconditionFailure("A \(T.self) cannot be stored: \(error)")
-        }
-    }
-
-    /// Keeps the relationships a value was made with, once it is a draft.
-    private func relate(_ pending: [(Database.Context) throws -> Void]) {
-        do {
-            for relate: (Database.Context) throws -> Void in pending { try relate(self) }
-        } catch {
-            preconditionFailure("A context could not keep a relationship: \(error)")
         }
     }
 

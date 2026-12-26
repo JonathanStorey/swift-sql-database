@@ -53,8 +53,9 @@ import Testing
         let context: Database.Context = database.mainContext
         let ann: Person = Person(name: "Ann")
         let bob: Person = Person(name: "Bob")
-        let errand: Errand = Errand(title: "Post office", assignee: ann)
+        let errand: Errand = Errand(title: "Post office")
         context.insert(errand)
+        try context.insert(ann, into: errand.assignee)
         try context.save()
         #expect(try context.fetch(errand.assignee) == ann)
 
@@ -72,29 +73,32 @@ import Testing
     struct Album: Codable, Equatable, Identifiable {
         var id: Int
         var title: String
-        @References(deleteRule: .cascade) var songs: [Song] = []
+        @References(deleteRule: .cascade) var songs: [Song]
     }
 
     struct Song: Codable, Equatable, Identifiable {
         var id: Int
         var title: String
-        @Reference(from: \Album.songs) var album: Album? = nil
-        @References(deleteRule: .deleteOrphans) var moods: [Mood] = []
+        @Reference(from: \Album.songs) var album: Album?
+        @References(deleteRule: .deleteOrphans) var moods: [Mood]
     }
 
     struct Mood: Codable, Equatable, Identifiable {
         var id: String
-        @References(from: \Song.moods) var songs: [Song] = []
+        @References(from: \Song.moods) var songs: [Song]
     }
 
     @Test func anAppInsertsFindsAndDeletesManyTogether() throws {
         let database: Database = try Database()
         let context: Database.Context = database.mainContext
         let (calm, loud): (Mood, Mood) = (Mood(id: "calm"), Mood(id: "loud"))
-        let songs: [Song] = [Song(id: 1, title: "Dawn", moods: [calm]), Song(id: 2, title: "Noon", moods: [calm, loud]), Song(id: 3, title: "Dusk", moods: [calm])]
-        let album: Album = Album(id: 1, title: "Day", songs: Array(songs.prefix(2)))
+        let songs: [Song] = [Song(id: 1, title: "Dawn"), Song(id: 2, title: "Noon"), Song(id: 3, title: "Dusk")]
+        let album: Album = Album(id: 1, title: "Day")
         context.insert(songs)
         context.insert([album, Album(id: 2, title: "Night")])
+        for song: Song in songs { try context.insert(calm, into: song.moods) }
+        try context.insert(loud, into: songs[1].moods)
+        try context.insert(Array(songs.prefix(2)), into: album.songs)
         try context.save()
 
         let byTitle: [SortDescriptor<Song>] = [SortDescriptor(\.title)]

@@ -21,15 +21,15 @@ import Versioning
 struct Author: Codable, Equatable, Identifiable {
     var id: UUID = UUID()
     var name: String
-    @References(deleteRule: .cascade) var books: [Book] = []
+    @References(deleteRule: .cascade) var books: [Book]
 }
 
 struct Book: Codable, Equatable, Identifiable {
     var id: UUID = UUID()
     var title: String
     var pages: Int = 100
-    @Reference(from: \Author.books) var author: Author? = nil
-    @References(deleteRule: .deleteOrphans) var tags: [Tag] = []
+    @Reference(from: \Author.books) var author: Author?
+    @References(deleteRule: .deleteOrphans) var tags: [Tag]
 }
 
 struct Tag: Codable, Equatable, Identifiable {
@@ -387,7 +387,9 @@ for device: Database in [phone, mac] { try device.register(Author.self, Book.sel
 
 try step("The phone saves a page with a drawing, and a book with an author") {
     phone.mainContext.insert(Page(id: "plan", title: "Plan", drawing: Drawing(rawValue: Data([1]))))
-    phone.mainContext.insert(Book(title: "Middlemarch", author: Author(name: "George")))
+    let book: Book = Book(title: "Middlemarch")
+    phone.mainContext.insert(book)
+    try phone.mainContext.insert(Author(name: "George"), into: book.author)
     try phone.mainContext.save()
 }
 try await sync(phone, "The phone")

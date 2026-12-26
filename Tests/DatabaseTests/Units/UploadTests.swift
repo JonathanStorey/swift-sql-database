@@ -139,8 +139,9 @@ import Versioning
     /// which they were, also once the server deleted it too.
     @Test func aRelationshipIsAnUploadOfItsOwn() throws {
         let jane: Author = Author(id: 7, name: "Jane")
-        let book: Book = Book(title: "Emma", author: jane)
+        let book: Book = Book(title: "Emma")
         app.insert(book)
+        try app.insert(jane, into: book.author)
         try app.save()
         let uploads: [Database.Upload] = try upload(as: "1")
         #expect(uploads.count == 3 && uploads.count { $0.relationship != nil } == 1)

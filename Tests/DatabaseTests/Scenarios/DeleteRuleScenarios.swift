@@ -8,20 +8,20 @@ import Versioning
 struct RuledAuthor: Codable, Equatable, Identifiable, Sendable {
     var id: String
     var name: String = ""
-    @References(deleteRule: .cascade) var books: [RuledBook] = []
+    @References(deleteRule: .cascade) var books: [RuledBook]
 }
 
 /// Its tags go when no other book has them.
 struct RuledBook: Codable, Equatable, Identifiable, Sendable {
     var id: String
     var title: String = ""
-    @Reference(from: \RuledAuthor.books) var author: RuledAuthor? = nil
-    @References(deleteRule: .deleteOrphans) var tags: [RuledTag] = []
+    @Reference(from: \RuledAuthor.books) var author: RuledAuthor?
+    @References(deleteRule: .deleteOrphans) var tags: [RuledTag]
 }
 
 struct RuledTag: Codable, Equatable, Identifiable, Sendable {
     var id: String
-    @References(from: \RuledBook.tags) var books: [RuledBook] = []
+    @References(from: \RuledBook.tags) var books: [RuledBook]
 }
 
 extension TestDevice {
@@ -51,8 +51,13 @@ extension Scenarios {
             let server: TestServer = TestServer()
             let (phone, mac): (TestDevice, TestDevice) = (try TestDevice(server), try TestDevice(server))
             let (one, two): (RuledTag, RuledTag) = (RuledTag(id: "one"), RuledTag(id: "two"))
-            phone.app.insert(RuledAuthor(id: "ann", books: [RuledBook(id: "b1", tags: [one, two]), RuledBook(id: "b2")]))
-            phone.app.insert(RuledAuthor(id: "bob", books: [RuledBook(id: "b3", tags: [two])]))
+            let (ann, bob): (RuledAuthor, RuledAuthor) = (RuledAuthor(id: "ann"), RuledAuthor(id: "bob"))
+            let (b1, b2, b3): (RuledBook, RuledBook, RuledBook) = (RuledBook(id: "b1"), RuledBook(id: "b2"), RuledBook(id: "b3"))
+            phone.app.insert([ann, bob])
+            try phone.app.insert([b1, b2], into: ann.books)
+            try phone.app.insert(b3, into: bob.books)
+            try phone.app.insert([one, two], into: b1.tags)
+            try phone.app.insert(two, into: b3.tags)
             try phone.save()
             try await phone.sync()
             try await mac.sync()
@@ -96,7 +101,9 @@ extension Scenarios {
             try await Scenarios.play(variant: "\(phoneFirst)") {
                 let (server, phone, mac): (TestServer, TestDevice, TestDevice) = try await Self.library()
                 phone.app.delete(RuledAuthor.self, id: "ann")
-                phone.app.insert(RuledAuthor(id: "ann", name: "Ann", books: [RuledBook(id: "b4")]))
+                let again: RuledAuthor = RuledAuthor(id: "ann", name: "Ann")
+                phone.app.insert(again)
+                try phone.app.insert(RuledBook(id: "b4"), into: again.books)
                 let library: Set<String> = ["ann: b4", "bob: b3", "b3: two", "b4: ", "two"]
                 #expect(try phone.app.fetch(RuledBook.self).map(\.id).sorted() == ["b3", "b4"])
                 try phone.save()
@@ -137,7 +144,9 @@ extension Scenarios {
                 phone.app.delete(RuledAuthor.self, id: "ann")
                 try phone.save()
                 let ann: RuledAuthor = try #require(try mac.app.fetch(RuledAuthor.self, id: "ann"))
-                try mac.app.insert(RuledBook(id: "late", tags: [RuledTag(id: "new")]), into: ann.books)
+                let late: RuledBook = RuledBook(id: "late")
+                try mac.app.insert(late, into: ann.books)
+                try mac.app.insert(RuledTag(id: "new"), into: late.tags)
                 try mac.save()
                 try await Self.settle(server, phone, mac, phoneFirst: phoneFirst, ["bob: b3", "b3: two", "two", "late: new", "- late", "new"])
             }

@@ -20,7 +20,7 @@ import Testing
         var title: String
         var pages: Int = 0
         @Reference var author: Author?
-        @References var tags: [Tag] = []
+        @References var tags: [Tag]
     }
 
     let service: TestServer = TestServer(limit: 1)
@@ -48,8 +48,10 @@ import Testing
         let mine: Database.Context = Database.Context(phone)
         let theirs: Database.Context = Database.Context(pad)
 
-        let book: Book = Book(title: "Emma", author: ann, tags: [Tag(id: "9"), Tag(id: "10")])
+        let book: Book = Book(title: "Emma")
         mine.insert(book)
+        try mine.insert(ann, into: book.author)
+        try mine.insert([Tag(id: "9"), Tag(id: "10")], into: book.tags)
         mine.insert(bob)
         try mine.save()
         try await phone.sync()
@@ -112,8 +114,9 @@ import Testing
     @Test func aColumnKeepsWhatIsStillToUpload() async throws {
         let phone: Database = try Database(server: await server(.columns))
         let context: Database.Context = Database.Context(phone)
-        let book: Book = Book(title: "Emma", tags: [Tag(id: "a")])
+        let book: Book = Book(title: "Emma")
         context.insert(book)
+        try context.insert([Tag(id: "a")], into: book.tags)
         try context.save()
         try await phone.sync()
         try context.insert(Tag(id: "b"), into: book.tags)
@@ -506,7 +509,7 @@ import Testing
         defer { for suffix: String in ["", "-wal", "-shm"] { try? FileManager.default.removeItem(atPath: url.path + suffix) } }
         let (first, second): (TestServer, TestServer) = (TestServer(name: "first"), TestServer(name: "second"))
         let note: Note = Note(id: "n", title: "Kept", likes: 5)
-        let book: Book = Book(title: "Emma", author: ann, tags: [Tag(id: "a")])
+        let book: Book = Book(title: "Emma")
 
         func launch(_ service: TestServer, _ edit: (Database.Context) throws -> Void) async throws -> [String] {
             let database: Database = try Database(at: url, server: service)
@@ -521,7 +524,13 @@ import Testing
             try database.close()
             return service.log()
         }
-        #expect(try await launch(first) { $0.insert(note); $0.insert(book) }.count == 6)
+        let count: Int = try await launch(first) { (context: Database.Context) throws -> Void in
+            context.insert(note)
+            context.insert(book)
+            try context.insert(ann, into: book.author)
+            try context.insert(Tag(id: "a"), into: book.tags)
+        }.count
+        #expect(count == 6)
         // The same server again sends nothing.
         #expect(try await launch(first) { _ in }.isEmpty)
         #expect(try await launch(second) { _ in }.count == 6)

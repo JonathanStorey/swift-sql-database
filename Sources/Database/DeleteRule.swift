@@ -2,13 +2,13 @@
 ///
 ///     struct Author: Codable, Identifiable {
 ///         var id: UUID = UUID()
-///         @References(deleteRule: .cascade) var books: [Book] = []
+///         @References(deleteRule: .cascade) var books: [Book]
 ///     }
 ///
 ///     struct Book: Codable, Identifiable {
 ///         var id: UUID = UUID()
-///         @Reference(from: \Author.books) var author: Author? = nil
-///         @References(deleteRule: .deleteOrphans) var tags: [Tag] = []
+///         @Reference(from: \Author.books) var author: Author?
+///         @References(deleteRule: .deleteOrphans) var tags: [Tag]
 ///     }
 ///
 ///     context.delete(Author.self, id: ann.id)
