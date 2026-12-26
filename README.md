@@ -26,6 +26,11 @@ targets: [
 ]
 ```
 
+## A tour
+
+`Database.playground` uses every part of the package, from a first save to two devices that sync, and prints each step, what it
+checked and how long it took. Open `Package.swift` in Xcode 26 or later, build for **My Mac**, then run the playground.
+
 ## Storing values
 
 Any `Codable` and `Identifiable` type can be stored, as it is.
