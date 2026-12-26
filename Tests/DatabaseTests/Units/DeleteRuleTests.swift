@@ -208,6 +208,35 @@ import Versioning
     }
 
     /// What a save leaves is what counts, whatever happened on the way there.
+    /// Removing all of a property runs the rule of each: orphans go, and what cascades stays.
+    @Test func removingAllDeletesOnlyOrphans() throws {
+        let (author, book, other): (Author, Book, Book) = (Author(id: 1), Book(id: "a"), Book(id: "b"))
+        context.insert(author)
+        try context.insert([book, other], into: author.books)
+        try context.insert([Tag(id: "alone"), Tag(id: "shared")], into: book.tags)
+        try context.insert(Tag(id: "shared"), into: other.tags)
+        try context.save()
+        try context.removeAll(from: book.tags)
+        try context.removeAll(from: author.books)
+        try context.save()
+        #expect(try ids(Tag.self) == ["shared"])
+        #expect(try ids(Book.self) == ["a", "b"])
+    }
+
+    /// A book deleted by its author's rule, and given back among others, stays with them.
+    @Test func aDeletedOneAmongSeveralRunsItsRules() throws {
+        let (author, gone, kept): (Author, Book, Book) = (Author(id: 1), Book(id: "gone"), Book(id: "kept"))
+        context.insert(author)
+        try context.insert([gone, kept], into: author.books)
+        try context.save()
+        context.delete(Author.self, id: 1)
+        context.insert(author)
+        try context.insert([Book(id: "new"), kept], into: author.books)
+        try context.save()
+        #expect(try ids(Book.self) == ["kept", "new"])
+        #expect(try context.fetch(author.books).map(\.id) == ["new", "kept"])
+    }
+
     @Test func orphansAreFoundWhenTheSaveEnds() throws {
         let tag: Tag = Tag(id: "moved")
         let (a, b): (Book, Book) = (Book(id: "a"), Book(id: "b"))

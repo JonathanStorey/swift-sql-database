@@ -255,6 +255,125 @@ import Versioning
         #expect(try Self.relationships(database).count == 5)
     }
 
+    // MARK: Several values
+
+    /// As one at a time: in the order given, each once, the new ones inserted and the others left as they are.
+    @Test(arguments: [true, false]) func insertsSeveralInOrder(isSaved: Bool) throws {
+        let database: Database = try Database()
+        let context: Database.Context = Database.Context(database)
+        let book: Book = Book(title: "Emma")
+        context.insert(book)
+        context.insert(tags[1])
+        try context.insert(tags[3], into: book.tags)
+        if isSaved { try context.save() }
+        // One new, one shown, one new given twice, and one the book has.
+        try context.insert([tags[2], tags[1], tags[0], tags[2], tags[3]], into: book.tags)
+        let expected: [Tag] = [tags[3], tags[2], tags[1], tags[0]]
+        #expect(try context.fetch(book.tags) == expected)
+        try context.save()
+        #expect(try context.fetch(book.tags) == expected)
+        #expect(try context.fetchCount(Tag.self) == 4)
+        #expect(try Self.relationships(database).count == 4)
+        // All there already, they make no draft, and neither does none.
+        try context.insert(tags, into: book.tags)
+        try context.insert([], into: book.tags)
+        try context.remove([], from: book.tags)
+        #expect(!context.hasChanges)
+        // One added next comes last.
+        try context.insert(Tag(id: "last"), into: book.tags)
+        #expect(try context.fetch(book.tags) == expected + [Tag(id: "last")])
+    }
+
+    /// A thousand added at once are in order, as they are added in less time than a clock may tell apart.
+    @Test func insertsManyInOrder() throws {
+        let context: Database.Context = Database.Context(try Database())
+        let book: Book = Book(title: "Emma")
+        let many: [Tag] = (0..<1_000).map { (index: Int) -> Tag in Tag(id: "\(index &* 7_919 % 1_000)") }
+        context.insert(book)
+        try context.insert(many, into: book.tags)
+        #expect(try context.fetch(book.tags) == many)
+        try context.save()
+        #expect(try context.fetch(book.tags) == many)
+        try context.removeAll(from: book.tags)
+        #expect(try context.fetchCount(book.tags) == 0)
+        try context.save()
+        #expect(try context.fetchCount(book.tags) == 0)
+        #expect(try context.fetchCount(Tag.self) == 1_000)
+    }
+
+    @Test(arguments: [true, false]) func removesSeveralAndAll(isSaved: Bool) throws {
+        let database: Database = try Database()
+        let context: Database.Context = Database.Context(database)
+        let book: Book = Book(title: "Emma")
+        let other: Book = Book(title: "Persuasion")
+        context.insert([book, other])
+        for book: Book in [book, other] { try context.insert(tags, into: book.tags) }
+        if isSaved { try context.save() }
+        // One given twice, and one it never had.
+        try context.remove([tags[2], tags[0], tags[2], Tag(id: "never")], from: book.tags)
+        #expect(try context.fetch(book.tags) == [tags[1], tags[3]])
+        // From the other side too.
+        try context.removeAll(from: tags[1].books)
+        #expect(try context.fetch(book.tags) == [tags[3]])
+        #expect(try context.fetch(other.tags) == [tags[0], tags[2], tags[3]])
+        try context.removeAll(from: book.tags)
+        try context.save()
+        #expect(try context.fetch(book.tags).isEmpty)
+        #expect(try context.fetch(other.tags) == [tags[0], tags[2], tags[3]])
+        #expect(try context.fetchCount(Tag.self) == 4)
+        #expect(try Self.relationships(database).count == 3)
+        try context.removeAll(from: book.tags)
+        #expect(!context.hasChanges)
+        // Taken back by a rollback.
+        try context.removeAll(from: other.tags)
+        context.rollback()
+        #expect(try context.fetchCount(other.tags) == 3)
+    }
+
+    /// A book has one author, so those given to another leave the first, and those are not among what is then removed.
+    @Test func severalMoveFromTheirOwner() throws {
+        let database: Database = try Database()
+        let context: Database.Context = Database.Context(database)
+        let books: [Book] = (0..<3).map { (index: Int) -> Book in Book(title: "\(index)") }
+        context.insert([ann, bob])
+        try context.insert(books, into: ann.books)
+        try context.save()
+        try context.insert([books[2], books[0]], into: bob.books)
+        #expect(try context.fetch(ann.books) == [books[1]])
+        #expect(try context.fetch(bob.books) == [books[2], books[0]])
+        try context.removeAll(from: ann.books)
+        try context.save()
+        #expect(try context.fetch(\.author, of: books) == [books[0].id: bob, books[2].id: bob])
+        #expect(try context.fetchCount(Book.self) == 3)
+        #expect(try Self.relationships(database).count == 2)
+    }
+
+    /// One deleted here and given again among others is back, with the others.
+    @Test func severalWithOneDeletedHere() throws {
+        let context: Database.Context = Database.Context(try Database())
+        let book: Book = Book(title: "Emma")
+        let other: Book = Book(title: "Persuasion")
+        context.insert([book, other])
+        try context.insert(tags[0], into: other.tags)
+        try context.save()
+        context.delete(Tag.self, id: tags[0].id)
+        try context.insert([tags[1], tags[0], tags[2]], into: book.tags)
+        for _ in 0..<2 {
+            #expect(try context.fetch(book.tags) == [tags[1], tags[0], tags[2]])
+            #expect(try context.fetch(other.tags).isEmpty)
+            try context.save()
+        }
+    }
+
+    @Test func severalOfAValueNoContextKnowsThrows() throws {
+        let context: Database.Context = Database.Context(try Database())
+        let book: Book = Book(title: "Emma")
+        #expect(throws: DatabaseError.self) { try context.insert(tags, into: book.tags) }
+        #expect(throws: DatabaseError.self) { try context.remove(tags, from: book.tags) }
+        #expect(throws: DatabaseError.self) { try context.removeAll(from: book.tags) }
+        #expect(!context.hasChanges)
+    }
+
     @Test func removesOnlyTheValueGiven() throws {
         let context: Database.Context = Database.Context(try Database())
         let book: Book = Book(title: "Emma")

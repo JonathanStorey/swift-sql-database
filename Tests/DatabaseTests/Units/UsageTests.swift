@@ -98,7 +98,7 @@ import Testing
         context.insert([album, Album(id: 2, title: "Night")])
         for song: Song in songs { try context.insert(calm, into: song.moods) }
         try context.insert(loud, into: songs[1].moods)
-        for song: Song in songs.prefix(2) { try context.insert(song, into: album.songs) }
+        try context.insert(Array(songs.prefix(2)), into: album.songs)
         try context.save()
 
         let byTitle: [SortDescriptor<Song>] = [SortDescriptor(\.title)]

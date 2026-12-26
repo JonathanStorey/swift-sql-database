@@ -10,13 +10,14 @@
 ///     try context.insert(fiction, into: book.tags)
 ///     let tags: [Tag] = try context.fetch(book.tags)
 ///     try context.remove(fiction, from: book.tags)
+///     try context.removeAll(from: book.tags)
 ///
 /// As a ``Reference`` does, the property only names the relationship. It always reads an empty array, and the value's JSON
 /// never holds it: each one is saved and synced as a relationship, an object of its own. So what two devices add to one book's tags is all
 /// there on both, and neither changes the book. The values come in the order they were added, each once.
 ///
 /// It is read-only, as `book.tags.append(fiction)` could not reach the database. It takes no default, and a value cannot be
-/// made with others: insert the value, then each of the others into its property.
+/// made with others: insert the value, then the others into its property.
 ///
 /// When the other type refers back, one of the two properties names the other with `from:`, and both are then the same
 /// relationship. The other side is a ``Reference`` when each value has one owner, and another `@References` when it may have

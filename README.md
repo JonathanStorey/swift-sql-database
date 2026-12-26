@@ -127,9 +127,11 @@ try context.insert(ann, into: book.author)                    // Ann takes Jane'
 try context.remove(ann, from: book.author)                    // The book has no author. Ann is not deleted.
 
 try context.insert(fiction, into: book.tags)                  // Adds the tag, after the others.
+try context.insert([classic, short], into: book.tags)         // Adds each, in this order.
 let tags: [Tag] = try context.fetch(book.tags)                // In the order they were added.
 let count: Int = try context.fetchCount(book.tags)            // Decodes none of them.
-try context.remove(fiction, from: book.tags)
+try context.remove(fiction, from: book.tags)                  // Or several: remove([fiction, classic], from: book.tags)
+try context.removeAll(from: book.tags)                        // The tags stay in the database.
 try context.save()
 ```
 
@@ -139,6 +141,12 @@ relationship is saved and synced as an object of its own, so changing it never c
 conflicts with an edit to either. When two devices give a book different authors, both end with the one given last. When they add different
 tags, the book has them all. Deleting an author, here or on another device, leaves their books with none, unless a
 [delete rule](#delete-rules) says more.
+
+Inserting into a property relates two values and edits neither. A tag the context does not show is inserted as given, while one it does
+show stays as it is, so an older copy never undoes a later edit. To save an edited tag, insert it by itself: `context.insert(tag)`.
+
+`remove` ends a relationship and keeps both values, unless a [delete rule](#delete-rules) finds an orphan. `delete` deletes a value,
+and its relationships with it.
 
 A list that shows the author of every book fetches them together, which is faster than one at a time:
 

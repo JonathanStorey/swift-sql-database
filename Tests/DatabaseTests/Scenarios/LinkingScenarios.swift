@@ -294,6 +294,47 @@ extension Scenarios {
             }
         }
 
+        /// The phone renames Ann while the Mac, with its older copy, makes her the author of another book. Relating her edits
+        /// nothing, so the new name stays on both, whichever syncs first.
+        @Test(arguments: [true, false]) func anOlderCopyLinkedElsewhereKeepsTheRename(renameFirst: Bool) async throws {
+            try await Scenarios.play(variant: "\(renameFirst)") {
+                let (server, phone, mac): (TestServer, TestDevice, TestDevice) = try await Self.pair()
+                phone.app.insert(LinkedAuthor(id: "ann", name: "Ann Smith"))
+                try phone.save()
+                let book: LinkedBook = LinkedBook(id: "b2", title: "Persuasion")
+                mac.app.insert(book)
+                for name: String in ["ann", "Annie"] { try mac.app.insert(LinkedAuthor(id: "ann", name: name), into: book.author) }
+                try mac.save()
+                if renameFirst { try await phone.sync() } else { try await mac.sync() }
+                try await Self.settle(server, phone, mac)
+                for device: TestDevice in [phone, mac] {
+                    #expect(try device.app.fetch(LinkedAuthor.self, id: "ann")?.name == "Ann Smith")
+                    #expect(try device.author(ofBook: "b1") == "ann")
+                    #expect(try device.author(ofBook: "b2") == "ann")
+                }
+            }
+        }
+
+        /// Each device makes an author with one id under another name, unseen by the other, and gives them a book. The two are one
+        /// author with both books, and the name is that of the last to sync.
+        @Test(arguments: [true, false]) func twoDevicesMakeTheSameAuthor(phoneFirst: Bool) async throws {
+            try await Scenarios.play(variant: "\(phoneFirst)") {
+                let (server, phone, mac): (TestServer, TestDevice, TestDevice) = try await Self.pair()
+                for (device, id): (TestDevice, String) in [(phone, "b2"), (mac, "b3")] {
+                    let book: LinkedBook = LinkedBook(id: id, title: id)
+                    device.app.insert(book)
+                    try device.app.insert(LinkedAuthor(id: "new", name: "of \(id)"), into: book.author)
+                    try device.save()
+                }
+                if phoneFirst { try await phone.sync() } else { try await mac.sync() }
+                try await Self.settle(server, phone, mac)
+                for device: TestDevice in [phone, mac] {
+                    #expect(try device.app.fetch(LinkedAuthor.self, id: "new")?.name == (phoneFirst ? "of b3" : "of b2"))
+                    for id: String in ["b2", "b3"] { #expect(try device.author(ofBook: id) == "new") }
+                }
+            }
+        }
+
         /// A link can arrive in an earlier page than the values it joins, and nothing drops it.
         @Test func aLinkThatArrivesBeforeItsValuesWaitsForThem() async throws {
             try await Scenarios.play {
