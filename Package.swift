@@ -12,6 +12,23 @@ let swiftSettings: [SwiftSetting] = [
     .enableUpcomingFeature("MemberImportVisibility"),
 ]
 
+// Apple platforms use the SDK's SQLite3 module, which ships with the OS. Linux uses the system SQLite (libsqlite3-dev)
+// through CSQLite. The target is left out of the manifest elsewhere, because Swift Playgrounds cannot build a package
+// that contains a system library, even when a platform condition leaves it unused.
+#if os(Linux)
+let sqlite: [Target.Dependency] = ["CSQLite"]
+let systemLibraries: [Target] = [
+    .systemLibrary(
+        name: "CSQLite",
+        pkgConfig: "sqlite3",
+        providers: [.apt(["libsqlite3-dev"])]
+    ),
+]
+#else
+let sqlite: [Target.Dependency] = []
+let systemLibraries: [Target] = []
+#endif
+
 let package = Package(
     name: "swift-sql-database",
     // The 26 releases ship SQLite 3.51, which includes JSONB (3.45+); they also cover Synchronization.Mutex.
@@ -27,26 +44,17 @@ let package = Package(
             name: "Database",
             dependencies: [
                 .product(name: "Versioning", package: "swift-versioning"),
-                .target(name: "CSQLite", condition: .when(platforms: [.linux])),
-            ],
+            ] + sqlite,
             swiftSettings: swiftSettings
-        ),
-        // The system SQLite on Linux (libsqlite3-dev). Apple platforms use the SDK's SQLite3 module, which ships
-        // with the OS (the 26 releases have 3.51).
-        .systemLibrary(
-            name: "CSQLite",
-            pkgConfig: "sqlite3",
-            providers: [.apt(["libsqlite3-dev"])]
         ),
         .testTarget(
             name: "DatabaseTests",
             dependencies: [
                 "Database",
                 .product(name: "Versioning", package: "swift-versioning"),
-                .target(name: "CSQLite", condition: .when(platforms: [.linux])),
-            ],
+            ] + sqlite,
             swiftSettings: swiftSettings
         ),
-    ],
+    ] + systemLibraries,
     swiftLanguageModes: [.v6]
 )
