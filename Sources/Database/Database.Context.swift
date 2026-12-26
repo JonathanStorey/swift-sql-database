@@ -313,10 +313,10 @@ extension Database.Context {
     }
 
     /// A value as its draft keeps it: its id and its JSONB.
-    private typealias Encoded = (id: Database.Row.ID, ours: Data)
+    typealias Encoded = (id: Database.Row.ID, ours: Data)
 
     /// `value`, of the type of `schema`, as its draft keeps it.
-    private func encode<T: Codable & Identifiable & SendableMetatype>(_ value: T, using schema: Database.Schema) -> Encoded where T.ID: Encodable {
+    func encode<T: Codable & Identifiable & SendableMetatype>(_ value: T, using schema: Database.Schema) -> Encoded where T.ID: Encodable {
         let id: Database.Row.ID = Database.Row.ID(key: value.id, of: T.self)
         do {
             guard !schema.relationships.isEmpty else { return (id: id, ours: try JSONBEncoder(assets: schema.assets).encode(value)) }

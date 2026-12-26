@@ -294,24 +294,42 @@ extension Scenarios {
             }
         }
 
-        /// The phone renames Ann while the Mac, with its older copy, makes her the author of another book. Relating her edits
-        /// nothing, so the new name stays on both, whichever syncs first.
-        @Test(arguments: [true, false]) func anOlderCopyLinkedElsewhereKeepsTheRename(renameFirst: Bool) async throws {
-            try await Scenarios.play(variant: "\(renameFirst)") {
+        /// The phone renames Ann while the Mac makes her the author of another book. The Mac's copy is as it has her, so relating her
+        /// is no edit and the new name stays on both, whichever syncs first. A copy it renamed is an edit, and the last to sync names her.
+        @Test(arguments: [true, false], [true, false]) func anAuthorRenamedWhileLinkedElsewhere(renameFirst: Bool, isEdited: Bool) async throws {
+            try await Scenarios.play(variant: "\(renameFirst) \(isEdited)") {
                 let (server, phone, mac): (TestServer, TestDevice, TestDevice) = try await Self.pair()
                 phone.app.insert(LinkedAuthor(id: "ann", name: "Ann Smith"))
                 try phone.save()
                 let book: LinkedBook = LinkedBook(id: "b2", title: "Persuasion")
                 mac.app.insert(book)
-                for name: String in ["ann", "Annie"] { try mac.app.insert(LinkedAuthor(id: "ann", name: name), into: book.author) }
+                try mac.app.insert(LinkedAuthor(id: "ann", name: isEdited ? "Annie" : "ann"), into: book.author)
                 try mac.save()
                 if renameFirst { try await phone.sync() } else { try await mac.sync() }
                 try await Self.settle(server, phone, mac)
                 for device: TestDevice in [phone, mac] {
-                    #expect(try device.app.fetch(LinkedAuthor.self, id: "ann")?.name == "Ann Smith")
+                    #expect(try device.app.fetch(LinkedAuthor.self, id: "ann")?.name == (isEdited && renameFirst ? "Annie" : "Ann Smith"))
                     #expect(try device.author(ofBook: "b1") == "ann")
                     #expect(try device.author(ofBook: "b2") == "ann")
                 }
+            }
+        }
+
+        /// The server writes its JSON its own way, and with a field this version of the app does not know. An author fetched from it and
+        /// related as they are is no edit: only the relationship uploads.
+        @Test func anAuthorAsTheServerWroteThemIsNoEdit() async throws {
+            try await Scenarios.play {
+                let (_, phone, _): (TestServer, TestDevice, TestDevice) = try await Self.pair()
+                try await phone.session.transaction { (batch: inout Database.Batch) throws -> Void in
+                    batch.insert(json: #"{"born":1775,"name":"Jane","id":"jane"}"#, type: Database.tableName(for: LinkedAuthor.self), id: "jane", tag: Data([1]))
+                }
+                let jane: LinkedAuthor = try #require(try phone.app.fetch(LinkedAuthor.self, id: "jane"))
+                let book: LinkedBook = try #require(try phone.app.fetch(LinkedBook.self, id: "b1"))
+                try phone.app.insert(jane, into: book.author)
+                try phone.save()
+                #expect(try phone.author(ofBook: "b1") == "jane")
+                let waiting: Set<String> = Set(try phone.waiting().map(\.type))
+                #expect(waiting == [Database.Relationship.table])
             }
         }
 

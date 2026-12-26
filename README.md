@@ -142,8 +142,8 @@ conflicts with an edit to either. When two devices give a book different authors
 tags, the book has them all. Deleting an author, here or on another device, leaves their books with none, unless a
 [delete rule](#delete-rules) says more.
 
-Inserting into a property relates two values and edits neither. A tag the context does not show is inserted as given, while one it does
-show stays as it is, so an older copy never undoes a later edit. To save an edited tag, insert it by itself: `context.insert(tag)`.
+Inserting a tag into a property saves the tag too, as `context.insert(tag)` does, so the last version you insert is the one kept. The book
+has it once, in its first place, and the book itself is not saved. As with any insert, an older copy of the tag undoes a later edit.
 
 `remove` ends a relationship and keeps both values, unless a [delete rule](#delete-rules) finds an orphan. `delete` deletes a value,
 and its relationships with it.

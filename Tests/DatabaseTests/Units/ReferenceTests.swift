@@ -177,13 +177,13 @@ import Versioning
         #expect(!context.hasChanges)
     }
 
-    @Test func linkingAnOldCopyKeepsTheTargetsEdits() throws {
+    @Test func linkingAnEditedTargetSavesTheEdit() throws {
         let context: Database.Context = Database.Context(try Database())
-        context.insert(Author(id: 1, name: "Ann Smith"))
+        context.insert(Self.ann)
         try context.save()
         let book: Book = Book(title: "Emma")
         context.insert(book)
-        try context.insert(Self.ann, into: book.author)
+        try context.insert(Author(id: 1, name: "Ann Smith"), into: book.author)
         #expect(try context.fetch(book.author)?.name == "Ann Smith")
         try context.save()
         #expect(try context.fetch(book.author)?.name == "Ann Smith")

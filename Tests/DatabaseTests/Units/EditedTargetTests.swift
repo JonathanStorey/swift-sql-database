@@ -1,8 +1,8 @@
 import Database
 import Testing
 
-/// Which version of a value stays when the app changes its copy between inserts. `insert(_:into:)` relates two values: it inserts
-/// one the context does not show, and leaves one it does as it is. Only `insert(_:)` edits.
+/// Which version of a value stays when the app changes its copy between inserts: the last, as `insert(_:into:)` inserts the value
+/// as `insert(_:)` does, and relates it.
 @Suite struct EditedTargetTests {
     struct Note: Codable, Equatable, Identifiable {
         var id: Int
@@ -31,8 +31,8 @@ import Testing
     /// The names of the tags a new context finds saved.
     func saved() throws -> [String] { try Database.Context(database).fetch(Tag.self).map(\.name) }
 
-    /// The first version stays, before the save and after it, and the note has the tag once, in its place.
-    @Test(arguments: [true, false]) func aTagChangedBetweenInsertsStaysAsItWasFirst(isSavedBetween: Bool) throws {
+    /// The last version stays, before the save and after it, and the note has the tag once, in its first place.
+    @Test(arguments: [true, false]) func aTagChangedBetweenInsertsStaysAsItWasLast(isSavedBetween: Bool) throws {
         var tag: Tag = Tag(name: "first")
         try context.insert(tag, into: note.tags)
         try context.insert(Tag(id: 2, name: "other"), into: note.tags)
@@ -40,28 +40,48 @@ import Testing
             if isSavedBetween { try context.save() }
             tag.name = name
             try context.insert(tag, into: note.tags)
-            #expect(try context.fetch(note.tags).map(\.name) == ["first", "other"])
+            #expect(try context.fetch(note.tags).map(\.name) == [name, "other"])
         }
-        #expect(context.hasChanges == !isSavedBetween)
         try context.save()
-        #expect(try context.fetch(note.tags).map(\.name) == ["first", "other"])
-        #expect(try saved() == ["first", "other"])
+        #expect(try context.fetch(note.tags).map(\.name) == ["third", "other"])
+        #expect(try saved() == ["third", "other"])
     }
 
     /// The same through a `@Reference`, and into another note.
-    @Test func aChangedTagStaysAsItWasFirstEverywhere() throws {
+    @Test func aChangedTagStaysAsItWasLastEverywhere() throws {
         let other: Note = Note(id: 2)
         context.insert(other)
         try context.insert(Tag(name: "first"), into: note.topic)
         try context.insert(Tag(name: "second"), into: note.topic)
         try context.insert(Tag(name: "third"), into: other.tags)
         try context.save()
-        #expect(try context.fetch(note.topic)?.name == "first")
-        #expect(try context.fetch(other.tags).map(\.name) == ["first"])
+        #expect(try context.fetch(note.topic)?.name == "third")
+        #expect(try context.fetch(other.tags).map(\.name) == ["third"])
+        #expect(try saved() == ["third"])
+    }
+
+    /// A tag given as it already is makes no draft, whether a save or a draft keeps it.
+    @Test func anUnchangedTagIsNoChange() throws {
+        let tag: Tag = Tag(name: "first")
+        try context.insert(tag, into: note.tags)
+        try context.insert(tag, into: note.topic)
+        try context.save()
+        try context.insert([tag, tag], into: note.tags)
+        try context.insert(tag, into: note.topic)
+        #expect(!context.hasChanges)
+    }
+
+    /// Only the id says which tag to take out, so a changed copy does not edit it.
+    @Test func removingAChangedTagDoesNotEditIt() throws {
+        try context.insert(Tag(name: "first"), into: note.tags)
+        try context.save()
+        try context.remove(Tag(name: "second"), from: note.tags)
+        try context.save()
+        #expect(try context.fetch(note.tags).isEmpty)
         #expect(try saved() == ["first"])
     }
 
-    /// Inserted by itself, each version replaces the one before, for every note that has the tag.
+    /// Inserted by itself too, before or after, each version replaces the one before.
     @Test(arguments: [true, false]) func insertingTheTagItselfEditsIt(isBefore: Bool) throws {
         var tag: Tag = Tag(name: "first")
         try context.insert(tag, into: note.tags)
@@ -77,41 +97,40 @@ import Testing
         #expect(try context.fetchCount(note.tags) == 1)
     }
 
-    /// Of several versions given together, the first is related, while the last is what inserting them by themselves leaves.
-    @Test func ofSeveralVersionsTogetherTheFirstIsRelated() throws {
-        let versions: [Tag] = ["first", "second", "third"].map { (name: String) -> Tag in Tag(name: name) }
-        try context.insert(versions, into: note.tags)
-        #expect(try context.fetch(note.tags).map(\.name) == ["first"])
-        context.insert(versions)
-        #expect(try context.fetch(note.tags).map(\.name) == ["third"])
+    /// Of several versions given together, the first gives the place and the last the value, as inserting each in turn does.
+    @Test func ofSeveralVersionsTogetherTheLastStays() throws {
+        try context.insert([Tag(name: "first"), Tag(id: 2, name: "other"), Tag(name: "second"), Tag(name: "third")], into: note.tags)
+        #expect(try context.fetch(note.tags).map(\.name) == ["third", "other"])
         try context.save()
-        #expect(try saved() == ["third"])
+        #expect(try context.fetch(note.tags).map(\.name) == ["third", "other"])
+        #expect(try saved() == ["third", "other"])
     }
 
-    /// Taken out and put back, the tag was there all along, so it stays as it was.
-    @Test(arguments: [true, false]) func aChangedTagPutBackStaysAsItWas(isSavedBetween: Bool) throws {
+    /// Taken out and put back changed, the tag is as it was put back.
+    @Test(arguments: [true, false]) func aChangedTagPutBackIsAsGiven(isSavedBetween: Bool) throws {
         try context.insert(Tag(name: "first"), into: note.tags)
         try context.save()
         try context.remove(Tag(name: "second"), from: note.tags)
         if isSavedBetween { try context.save() }
-        try context.insert(Tag(name: "second"), into: note.tags)
+        try context.insert(Tag(name: "third"), into: note.tags)
         try context.save()
-        #expect(try context.fetch(note.tags).map(\.name) == ["first"])
+        #expect(try context.fetch(note.tags).map(\.name) == ["third"])
+        #expect(try saved() == ["third"])
     }
 
-    /// An orphan is deleted by the save, so only after one is the changed copy a new tag.
-    @Test(arguments: [true, false]) func aChangedOrphanPutBackIsNewOnceSaved(isSavedBetween: Bool) throws {
+    /// The same of an orphan, which the save deletes when it comes between.
+    @Test(arguments: [true, false]) func aChangedOrphanPutBackIsAsGiven(isSavedBetween: Bool) throws {
         try context.insert(Tag(name: "first"), into: note.drafts)
         try context.save()
         try context.removeAll(from: note.drafts)
         if isSavedBetween { try context.save() }
         try context.insert(Tag(name: "second"), into: note.drafts)
         try context.save()
-        #expect(try context.fetch(note.drafts).map(\.name) == [isSavedBetween ? "second" : "first"])
-        #expect(try saved() == [isSavedBetween ? "second" : "first"])
+        #expect(try context.fetch(note.drafts).map(\.name) == ["second"])
+        #expect(try saved() == ["second"])
     }
 
-    /// Deleted, or never saved before a rollback, the tag is not shown, so the changed copy is inserted.
+    /// The same of a tag deleted here, or never saved before a rollback.
     @Test(arguments: [true, false]) func aChangedTagThatIsGoneIsInsertedAsGiven(isDeleted: Bool) throws {
         try context.save()
         try context.insert(Tag(name: "first"), into: note.tags)
@@ -124,22 +143,24 @@ import Testing
         try context.insert(Tag(name: "second"), into: note.tags)
         try context.insert(Tag(name: "third"), into: note.tags)
         try context.save()
-        #expect(try context.fetch(note.tags).map(\.name) == ["second"])
-        #expect(try saved() == ["second"])
+        #expect(try context.fetch(note.tags).map(\.name) == ["third"])
+        #expect(try saved() == ["third"])
     }
 
-    /// Another context renamed the tag meanwhile. A copy from before relates it, and does not undo the new name.
-    @Test func anOlderCopyDoesNotUndoAnotherContextsEdit() throws {
+    /// Another context renames the tag. A copy from before undoes that when related after the save, as `insert(_:)` does, but not when
+    /// related before it, as it was no edit then.
+    @Test(arguments: [true, false]) func anOlderCopyUndoesOnlyAnEditItCameAfter(isRenamedFirst: Bool) throws {
         let tag: Tag = Tag(name: "first")
         context.insert(tag)
         try context.save()
         let other: Database.Context = Database.Context(database)
         other.insert(Tag(name: "renamed"))
-        try other.save()
+        if isRenamedFirst { try other.save() }
         try context.insert(tag, into: note.tags)
+        if !isRenamedFirst { try other.save() }
         try context.save()
-        #expect(try context.fetch(note.tags).map(\.name) == ["renamed"])
-        #expect(try saved() == ["renamed"])
+        #expect(try context.fetch(note.tags).map(\.name) == [isRenamedFirst ? "first" : "renamed"])
+        #expect(try saved() == [isRenamedFirst ? "first" : "renamed"])
     }
 
     /// Two contexts each make the tag, unseen by the other. The last to save names it, and both notes have it.
