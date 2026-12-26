@@ -8,7 +8,7 @@ import Versioning
     struct Author: Codable, Equatable, Identifiable, Sendable {
         var id: Int
         var name: String = ""
-        @References var books: [Book] = []
+        @References var books: [Book]
 
         /// Not a relationship.
         var none: [Book] { [] }
@@ -17,20 +17,20 @@ import Versioning
     struct Book: Codable, Equatable, Identifiable, Sendable {
         var id: UUID = UUID()
         var title: String
-        @Reference(from: \Author.books) var author: Author? = nil
-        @References var tags: [Tag] = []
+        @Reference(from: \Author.books) var author: Author?
+        @References var tags: [Tag]
     }
 
     struct Tag: Codable, Equatable, Identifiable, Sendable {
         var id: String
-        @References(from: \Book.tags) var books: [Book] = []
+        @References(from: \Book.tags) var books: [Book]
     }
 
     /// Many of its own type, seen from both sides.
     struct Person: Codable, Equatable, Identifiable, Sendable {
         var id: Int
-        @References var follows: [Person] = []
-        @References(from: \Person.follows) var followers: [Person] = []
+        @References var follows: [Person]
+        @References(from: \Person.follows) var followers: [Person]
     }
 
     /// Made anew for each test, as a value learns the context it is inserted in.
@@ -50,16 +50,21 @@ import Versioning
             let database: Database = try Database()
             let context: Database.Context = Database.Context(database)
             let ids: [UUID] = (0..<4).map { (index: UInt8) -> UUID in UUID(uuid: (index, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0)) }
-            context.insert(Book(id: ids[0], title: "Old", author: Author(id: 2, name: "Bob"), tags: [Tag(id: "short")]))
+            let old: Book = Book(id: ids[0], title: "Old")
+            context.insert(old)
+            try context.insert(Author(id: 2, name: "Bob"), into: old.author)
+            try context.insert([Tag(id: "short")], into: old.tags)
             try context.save()
-            // One saved before, new ones that share an author and a tag, and one given twice, whose last value stays.
-            insert(context, [
-                Book(id: ids[0], title: "New", author: Author(id: 1, name: "Ann")),
-                Book(id: ids[1], title: "First", author: Author(id: 1, name: "Ann"), tags: [Tag(id: "fiction"), Tag(id: "classic")]),
-                Book(id: ids[2], title: "Second", tags: [Tag(id: "fiction")]),
-                Book(id: ids[3], title: "Once"),
-                Book(id: ids[3], title: "Twice", author: Author(id: 2, name: "Bob")),
-            ])
+            // One saved before, new ones, and one given twice, whose last value stays. Each knows its own relationships from then on.
+            let books: [Book] = [
+                Book(id: ids[0], title: "New"), Book(id: ids[1], title: "First"), Book(id: ids[2], title: "Second"),
+                Book(id: ids[3], title: "Once"), Book(id: ids[3], title: "Twice"),
+            ]
+            insert(context, books)
+            for book: Book in books.prefix(2) { try context.insert(Author(id: 1, name: "Ann"), into: book.author) }
+            try context.insert([Tag(id: "fiction"), Tag(id: "classic")], into: books[1].tags)
+            try context.insert(Tag(id: "fiction"), into: books[2].tags)
+            try context.insert(Author(id: 2, name: "Bob"), into: books[4].author)
             func shown() throws -> [String] {
                 try ids.map { (id: UUID) -> String in
                     let book: Book = try #require(try context.fetch(Book.self, id: id))
@@ -81,7 +86,9 @@ import Versioning
         let database: Database = try Database()
         let context: Database.Context = Database.Context(database)
         let books: [Book] = (0..<500).map { (index: Int) -> Book in Book(title: "Book \(index)") }
-        context.insert((0..<2).map { (index: Int) -> Author in Author(id: index, name: "Author \(index)", books: books.filter { $0.title.hasSuffix("\(index)") }) })
+        let authors: [Author] = (0..<2).map { (index: Int) -> Author in Author(id: index, name: "Author \(index)") }
+        context.insert(authors)
+        for author: Author in authors { try context.insert(books.filter { $0.title.hasSuffix("\(author.id)") }, into: author.books) }
         context.insert(books)
         #expect(context.hasChanges)
         try context.save()
@@ -91,7 +98,9 @@ import Versioning
             #expect(try context.fetch(author.books).map(\.title) == stride(from: id, to: books.count, by: 10).map { "Book \($0)" })
         }
         // Rolled back, they take their relationships with them.
-        context.insert((0..<2).map { (index: Int) -> Person in Person(id: index, follows: [Person(id: 9)]) })
+        let people: [Person] = (0..<2).map { (index: Int) -> Person in Person(id: index) }
+        context.insert(people)
+        for person: Person in people { try context.insert(Person(id: 9), into: person.follows) }
         #expect(try context.fetchCount(Person.self, where: #Predicate { $0.follows.count == 1 }) == 2)
         context.rollback()
         #expect(try !context.hasChanges && context.fetchCount(Person.self) == 0)
@@ -100,13 +109,13 @@ import Versioning
 
     /// A relationship says nothing on its own, so a list of them is a list of nulls, and all are equal.
     @Test func relationshipsAloneAreNull() throws {
-        let one: [Reference<Author>] = [Reference(wrappedValue: nil), Reference(wrappedValue: ann)]
-        let many: [References<Tag>] = [References(wrappedValue: tags)]
+        let one: [Reference<Author>] = [Reference(), Reference(deleteRule: .cascade)]
+        let many: [References<Tag>] = [References(deleteRule: .cascade)]
         #expect(try JSONRepresentation(one) == .array([.null, .null]))
         #expect(try JSONRepresentation(many) == .array([.null]))
         #expect(try JSONDecoder().decode([Reference<Author>].self, from: Data("[null,null]".utf8)) == one)
         #expect(try JSONDecoder().decode([References<Tag>].self, from: Data("[null]".utf8)) == many)
-        #expect(Set(one).count == 1 && Set(many + [References(wrappedValue: [])]).count == 1)
+        #expect(Set(one).count == 1 && Set(many + [References()]).count == 1)
     }
 
     @Test func insertingNoneChangesNothing() throws {
@@ -234,8 +243,10 @@ import Versioning
     @Test func aValueMadeWithOthersIsLinkedOnce() throws {
         let database: Database = try Database()
         let context: Database.Context = Database.Context(database)
-        let book: Book = Book(title: "Emma", author: ann, tags: tags)
+        let book: Book = Book(title: "Emma")
         context.insert(book)
+        try context.insert(ann, into: book.author)
+        try context.insert(tags, into: book.tags)
         context.insert(book)
         #expect(try context.fetch(book.tags) == tags)
         try context.save()
@@ -246,10 +257,12 @@ import Versioning
 
     @Test func removesOnlyTheValueGiven() throws {
         let context: Database.Context = Database.Context(try Database())
-        let book: Book = Book(title: "Emma", tags: Array(tags.prefix(2)))
-        let other: Book = Book(title: "Persuasion", tags: Array(tags.prefix(2)))
+        let book: Book = Book(title: "Emma")
+        let other: Book = Book(title: "Persuasion")
         context.insert(book)
+        try context.insert(Array(tags.prefix(2)), into: book.tags)
         context.insert(other)
+        try context.insert(Array(tags.prefix(2)), into: other.tags)
         try context.save()
         // One it does not refer to, so nothing.
         try context.remove(tags[3], from: book.tags)
@@ -262,7 +275,11 @@ import Versioning
     }
 
     @Test func theJSONAndSchemaNeverHoldThem() throws {
-        let book: Book = Book(title: "Emma", author: ann, tags: tags)
+        let context: Database.Context = Database.Context(try Database())
+        let book: Book = Book(title: "Emma")
+        context.insert(book)
+        try context.insert(ann, into: book.author)
+        try context.insert(tags, into: book.tags)
         let json: String = String(decoding: try JSONEncoder().encode(book), as: UTF8.self)
         #expect(!json.contains("tags") && !json.contains("author"))
         #expect(try JSONDecoder().decode(Book.self, from: Data(json.utf8)) == Book(id: book.id, title: "Emma"))
@@ -313,10 +330,12 @@ import Versioning
     @Test func manyBooksHaveManyTags() throws {
         let database: Database = try Database()
         let context: Database.Context = Database.Context(database)
-        let one: Book = Book(title: "One", tags: Array(tags.prefix(2)))
-        let two: Book = Book(title: "Two", tags: Array(tags.suffix(3)))
+        let one: Book = Book(title: "One")
+        let two: Book = Book(title: "Two")
         context.insert(one)
+        try context.insert(Array(tags.prefix(2)), into: one.tags)
         context.insert(two)
+        try context.insert(Array(tags.suffix(3)), into: two.tags)
         for _ in 0..<2 {
             #expect(try context.fetch(tags[1].books) == [one, two])
             #expect(try context.fetch(tags[0].books) == [one])
@@ -372,22 +391,21 @@ import Versioning
         #expect(try Self.relationships(database).count == 1)
     }
 
-    /// No default is needed while no property has a `from:`, as nothing must be told apart.
     struct Plain: Codable, Identifiable, Sendable {
         var id: Int
         @References var tags: [Tag]
         @Reference var author: Author?
     }
 
-    struct Undeclared: Codable, Identifiable, Sendable {
+    struct Step: Codable, Identifiable, Sendable {
         var id: Int
-        @References var next: [Undeclared]
-        @References(from: \Undeclared.next) var previous: [Undeclared] = []
+        @References var next: [Step]
+        @References(from: \Step.next) var previous: [Step]
     }
 
     struct Stranger: Codable, Identifiable, Sendable {
         var id: Int
-        @References(from: \Book.tags) var books: [Book] = []
+        @References(from: \Book.tags) var books: [Book]
     }
 
     struct Unrelated: Codable, Identifiable, Sendable {
@@ -397,12 +415,12 @@ import Versioning
 
     struct Computed: Codable, Identifiable, Sendable {
         var id: Int
-        @References(from: \Unrelated.none) var others: [Unrelated] = []
+        @References(from: \Unrelated.none) var others: [Unrelated]
     }
 
-    @Test func aTypeThatCannotTellItsSidesThrows() throws {
+    @Test func aFromThatNamesNoOtherSideThrows() throws {
         #expect(try Database.relationships(of: Plain.self).mapValues(\.isToOne) == ["tags": false, "author": true])
-        #expect(throws: DatabaseError.self) { try Database.relationships(of: Undeclared.self) }
+        #expect(try Database.relationships(of: Step.self).mapValues(\.inverse) == ["next": nil, "previous": "next"])
         #expect(throws: DatabaseError.self) { try Database.relationships(of: Stranger.self) }
         #expect(throws: DatabaseError.self) { try Database.relationships(of: Computed.self) }
     }
@@ -464,8 +482,10 @@ import Versioning
     @Test func aDeletedValueLeavesEveryList() throws {
         let database: Database = try Database()
         let context: Database.Context = Database.Context(database)
-        let book: Book = Book(title: "Emma", author: ann, tags: tags)
+        let book: Book = Book(title: "Emma")
         context.insert(book)
+        try context.insert(ann, into: book.author)
+        try context.insert(tags, into: book.tags)
         try context.save()
         context.delete(Tag.self, id: "classic")
         // Before the save, and after.
@@ -502,11 +522,11 @@ import Versioning
 
     @Test func fetchesOneRelationshipOfManyValues() throws {
         let context: Database.Context = Database.Context(try Database())
-        let books: [Book] = (0..<20).map { (index: Int) -> Book in
-            Book(title: "\(index)", author: index % 4 == 3 ? nil : [ann, bob][index % 2], tags: Array(tags.prefix(index % 5)))
-        }
+        let books: [Book] = (0..<20).map { (index: Int) -> Book in Book(title: "\(index)") }
         for (index, book): (Int, Book) in books.enumerated() {
             context.insert(book)
+            if index % 4 != 3 { try context.insert([ann, bob][index % 2], into: book.author) }
+            try context.insert(Array(tags.prefix(index % 5)), into: book.tags)
             // Some saved, some drafts.
             if index == 9 { try context.save() }
         }
@@ -528,8 +548,9 @@ import Versioning
     @Test(arguments: [1, 8, 9, 64, 65, 512, 513, 1_100]) func fetchesAnyNumber(count: Int) throws {
         let context: Database.Context = Database.Context(try Database())
         let people: [Person] = (1...count).map { (id: Int) -> Person in Person(id: id) }
-        let first: Person = Person(id: 0, follows: people)
+        let first: Person = Person(id: 0)
         context.insert(first)
+        try context.insert(people, into: first.follows)
         #expect(try context.fetch(first.follows) == people)
         try context.save()
         #expect(try context.fetch(first.follows).map(\.id) == people.map(\.id))
@@ -556,9 +577,9 @@ import Versioning
 
     struct Hall: Codable, Identifiable, Sendable {
         var id: Int
-        @References var seats: [Seat] = []
-        @References var labels: [Label] = []
-        @References var numbers: [Big] = []
+        @References var seats: [Seat]
+        @References var labels: [Label]
+        @References var numbers: [Big]
     }
 
     @Test func idsOfEveryKindAreFound() throws {
@@ -567,8 +588,11 @@ import Versioning
         // Text that looks like another kind of id, and a `UUID`, which the database keeps as bytes, beside plain text.
         let labels: [Label] = ["", "12", "-3", "{", "{\"row\":1}", "[1]", "O'Hara \"Ω\"", "6C0C0A2E-6D0E-4B3C-9A36-0D9D7E3C9B51", "1e3"].map { (id: String) -> Label in Label(id: id) }
         let numbers: [Big] = [0, 7, UInt64(Int64.max), UInt64(Int64.max) + 1, .max].map { (id: UInt64) -> Big in Big(id: id) }
-        let hall: Hall = Hall(id: 1, seats: seats, labels: labels, numbers: numbers)
+        let hall: Hall = Hall(id: 1)
         context.insert(hall)
+        try context.insert(seats, into: hall.seats)
+        try context.insert(labels, into: hall.labels)
+        try context.insert(numbers, into: hall.numbers)
         for _ in 0..<2 {
             #expect(try context.fetch(hall.seats) == seats)
             #expect(try context.fetch(hall.labels) == labels)
@@ -584,11 +608,13 @@ import Versioning
     @Test func listsOutliveARelaunch() throws {
         let url: URL = FileManager.default.temporaryDirectory.appending(path: "\(UUID().uuidString).sqlite")
         defer { try? FileManager.default.removeItem(at: url) }
-        let book: Book = Book(title: "Emma", author: ann, tags: tags)
+        let book: Book = Book(title: "Emma")
         do {
             let database: Database = try Database(at: url)
             let context: Database.Context = Database.Context(database)
             context.insert(book)
+            try context.insert(ann, into: book.author)
+            try context.insert(tags, into: book.tags)
             try context.save()
             try context.remove(tags[1], from: book.tags)
             try context.insert(tags[1], into: book.tags)

@@ -31,7 +31,7 @@ import Testing
         var size: Int
         var body: String
         @Reference var writer: Writer?
-        @References var labels: [Label] = []
+        @References var labels: [Label]
     }
 
     struct Writer: Codable, Equatable, Identifiable, Sendable {
@@ -73,15 +73,17 @@ import Testing
         let notes: [Note] = (0..<count).map { (index: Int) -> Note in
             let rank: Int = index &* 7_919 % count
             let kind: String = rank >= count - count / 20 ? "last" : index % 1_000 == count / 20 ? "rare" : index % 2 == 0 ? "common" : "other"
-            let own: [Label] = (index % 4 == 0 ? [labels[0]] : []) + (index % 100 == 1 ? [labels[1]] : [])
             return Note(title: "Note \(index)", kind: kind, rank: rank, date: index &* 6_101 % count, added: index, logged: index % (count / 20) * 20 + index / (count / 20), size: index % 97,
-                        body: String(repeating: "Words ", count: length),
-                        writer: index % 50 == 3 ? nil : writers[index % writers.count], labels: own + (index % 50 == 7 ? [] : [labels[2 + index % 20]]))
+                        body: String(repeating: "Words ", count: length))
         }
         let saving: Database.Context = Database.Context(database)
         saving.insert(writers)
         saving.insert(labels)
         saving.insert(notes)
+        for (index, note): (Int, Note) in notes.enumerated() {
+            if index % 50 != 3 { try saving.insert(writers[index % writers.count], into: note.writer) }
+            try saving.insert((index % 4 == 0 ? [labels[0]] : []) + (index % 100 == 1 ? [labels[1]] : []) + (index % 50 == 7 ? [] : [labels[2 + index % 20]]), into: note.labels)
+        }
         try saving.save()
 
         let (rare, last, common, words): (String, String, String, String) = ("rare", "last", "common", "Note 1")

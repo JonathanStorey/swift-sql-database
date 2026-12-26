@@ -110,9 +110,13 @@ import Versioning
     @Test func aFetchedValueKnowsItsRelationships() throws {
         let database: Database = try Database()
         let writer: Database.Context = Database.Context(database)
-        let emma: Book = Book(title: "Emma", author: Self.ann, editor: Self.bob)
+        let emma: Book = Book(title: "Emma")
         writer.insert(emma)
-        writer.insert(Book(title: "Persuasion", author: Self.bob))
+        try writer.insert(Self.ann, into: emma.author)
+        try writer.insert(Self.bob, into: emma.editor)
+        let book: Book = Book(title: "Persuasion")
+        writer.insert(book)
+        try writer.insert(Self.bob, into: book.author)
         try writer.save()
 
         let reader: Database.Context = Database.Context(database)
@@ -132,8 +136,9 @@ import Versioning
     @Test func aValueMadeWithATargetIsLinkedOnce() throws {
         let database: Database = try Database()
         let context: Database.Context = Database.Context(database)
-        let book: Book = Book(title: "Emma", author: Self.ann)
+        let book: Book = Book(title: "Emma")
         context.insert(book)
+        try context.insert(Self.ann, into: book.author)
         try context.insert(Self.bob, into: book.author)
         // Inserting the same value again edits it, and does not link its first author again.
         var edited: Book = book
@@ -148,8 +153,9 @@ import Versioning
     @Test func linkingAnotherReplacesTheFirst() throws {
         let database: Database = try Database()
         let context: Database.Context = Database.Context(database)
-        let book: Book = Book(title: "Emma", author: Self.ann)
+        let book: Book = Book(title: "Emma")
         context.insert(book)
+        try context.insert(Self.ann, into: book.author)
         try context.save()
         try context.insert(Self.bob, into: book.author)
         #expect(try context.fetch(book.author) == Self.bob)
@@ -163,8 +169,9 @@ import Versioning
 
     @Test func linkingTheSameTargetAgainChangesNothing() throws {
         let context: Database.Context = Database.Context(try Database())
-        let book: Book = Book(title: "Emma", author: Self.ann)
+        let book: Book = Book(title: "Emma")
         context.insert(book)
+        try context.insert(Self.ann, into: book.author)
         try context.save()
         try context.insert(Self.ann, into: book.author)
         #expect(!context.hasChanges)
@@ -174,8 +181,9 @@ import Versioning
         let context: Database.Context = Database.Context(try Database())
         context.insert(Author(id: 1, name: "Ann Smith"))
         try context.save()
-        let book: Book = Book(title: "Emma", author: Self.ann)
+        let book: Book = Book(title: "Emma")
         context.insert(book)
+        try context.insert(Self.ann, into: book.author)
         #expect(try context.fetch(book.author)?.name == "Ann Smith")
         try context.save()
         #expect(try context.fetch(book.author)?.name == "Ann Smith")
@@ -186,8 +194,9 @@ import Versioning
         context.insert(Self.ann)
         try context.save()
         context.delete(Author.self, id: 1)
-        let book: Book = Book(title: "Emma", author: Self.ann)
+        let book: Book = Book(title: "Emma")
         context.insert(book)
+        try context.insert(Self.ann, into: book.author)
         try context.save()
         #expect(try context.fetch(book.author) == Self.ann)
     }
@@ -197,8 +206,10 @@ import Versioning
     @Test func removesTheTargetItRefersTo() throws {
         let database: Database = try Database()
         let context: Database.Context = Database.Context(database)
-        let book: Book = Book(title: "Emma", author: Self.ann, editor: Self.ann)
+        let book: Book = Book(title: "Emma")
         context.insert(book)
+        try context.insert(Self.ann, into: book.author)
+        try context.insert(Self.ann, into: book.editor)
         try context.save()
         // Bob is not its author, so nothing changes.
         try context.remove(Self.bob, from: book.author)
@@ -215,8 +226,9 @@ import Versioning
     @Test func aLinkMadeAndRemovedBeforeSavingLeavesNoRow() throws {
         let database: Database = try Database()
         let context: Database.Context = Database.Context(database)
-        let book: Book = Book(title: "Emma", author: Self.ann)
+        let book: Book = Book(title: "Emma")
         context.insert(book)
+        try context.insert(Self.ann, into: book.author)
         try context.remove(Self.ann, from: book.author)
         #expect(try context.fetch(book.author) == nil)
         try context.save()
@@ -226,8 +238,9 @@ import Versioning
 
     @Test func rollbackDropsLinks() throws {
         let context: Database.Context = Database.Context(try Database())
-        let book: Book = Book(title: "Emma", author: Self.ann)
+        let book: Book = Book(title: "Emma")
         context.insert(book)
+        try context.insert(Self.ann, into: book.author)
         try context.save()
         try context.insert(Self.bob, into: book.author)
         context.rollback()
@@ -251,14 +264,14 @@ import Versioning
             case spareOwner = "second", owner = "holder", id
         }
         var id: String
-        @Reference(from: \Person.passport) var owner: Person? = nil
-        @Reference(from: \Person.spare) var spareOwner: Person? = nil
+        @Reference(from: \Person.passport) var owner: Person?
+        @Reference(from: \Person.spare) var spareOwner: Person?
     }
 
     struct Page: Codable, Equatable, Identifiable, Sendable {
         var id: Int
         @Reference var next: Page?
-        @Reference(from: \Page.next) var previous: Page? = nil
+        @Reference(from: \Page.next) var previous: Page?
     }
 
     /// A database with people 1 to 3 and passports "a" to "c" saved, and what each side of the pair shows.
@@ -352,9 +365,13 @@ import Versioning
         let database: Database = try Database()
         let context: Database.Context = Database.Context(database)
         if isFirst {
-            context.insert(Person(id: 1, passport: Passport(id: "a")))
+            let person: Person = Person(id: 1)
+            context.insert(person)
+            try context.insert(Passport(id: "a"), into: person.passport)
         } else {
-            context.insert(Passport(id: "a", owner: Person(id: 1)))
+            let passport: Passport = Passport(id: "a")
+            context.insert(passport)
+            try context.insert(Person(id: 1), into: passport.owner)
         }
         try context.save()
         let person: Person = try #require(try context.fetch(Person.self, id: 1))
@@ -435,24 +452,24 @@ import Versioning
 
     struct Stranger: Codable, Identifiable, Sendable {
         var id: Int
-        @Reference(from: \Person.passport) var owner: Person? = nil
+        @Reference(from: \Person.passport) var owner: Person?
     }
 
     struct Twice: Codable, Identifiable, Sendable {
         var id: Int
         @Reference var other: Twice?
-        @Reference(from: \Twice.other) var one: Twice? = nil
-        @Reference(from: \Twice.other) var two: Twice? = nil
+        @Reference(from: \Twice.other) var one: Twice?
+        @Reference(from: \Twice.other) var two: Twice?
     }
 
     struct Left: Codable, Identifiable, Sendable {
         var id: Int
-        @Reference(from: \Right.left) var right: Right? = nil
+        @Reference(from: \Right.left) var right: Right?
     }
 
     struct Right: Codable, Identifiable, Sendable {
         var id: Int
-        @Reference(from: \Left.right) var left: Left? = nil
+        @Reference(from: \Left.right) var left: Left?
     }
 
     struct Unmarked: Codable, Identifiable, Sendable {
@@ -462,7 +479,7 @@ import Versioning
 
     struct Marked: Codable, Identifiable, Sendable {
         var id: Int
-        @Reference(from: \Unmarked.best) var of: Unmarked? = nil
+        @Reference(from: \Unmarked.best) var of: Unmarked?
     }
 
     /// Its nested struct holds a reference, which no context knows, beside a pair of its own.
@@ -470,34 +487,11 @@ import Versioning
         var id: Int
         var label: Shelf.Label
         @Reference var next: Desk?
-        @Reference(from: \Desk.next) var previous: Desk? = nil
+        @Reference(from: \Desk.next) var previous: Desk?
     }
 
     @Test func aNestedReferenceLeavesThePairAlone() throws {
         #expect(try Database.relationships(of: Desk.self).mapValues(\.inverse) == ["next": nil, "previous": "next"])
-    }
-
-    /// A value holds the one it was made with only until its first insert.
-    @Test func theFirstInsertLetsGoOfTheTarget() throws {
-        final class Token: Sendable {}
-        struct Held: Codable, Identifiable, Sendable {
-            enum CodingKeys: String, CodingKey { case id }
-            var id: Int
-            var token: Token? = nil
-        }
-        struct Holder: Codable, Identifiable, Sendable {
-            var id: Int
-            @Reference var held: Held?
-        }
-        var token: Token? = Token()
-        weak let weakToken: Token? = token
-        let holder: Holder = Holder(id: 1, held: Held(id: 1, token: token))
-        token = nil
-        #expect(weakToken != nil)
-        let context: Database.Context = Database.Context(try Database())
-        context.insert(holder)
-        #expect(weakToken == nil)
-        #expect(try context.fetch(holder.held)?.id == 1)
     }
 
     @Test func aFromThatDoesNotMatchThrows() throws {
@@ -552,8 +546,9 @@ import Versioning
         let database: Database = try Database()
         let one: Database.Context = Database.Context(database)
         let two: Database.Context = Database.Context(database)
-        let book: Book = Book(title: "Emma", author: Self.ann)
+        let book: Book = Book(title: "Emma")
         one.insert(book)
+        try one.insert(Self.ann, into: book.author)
         try one.save()
         try two.insert(Self.bob, into: book.author)
         #expect(try one.fetch(book.author) == Self.ann)
@@ -590,8 +585,9 @@ import Versioning
     @Test func deletingTheTargetClearsTheReference() throws {
         let database: Database = try Database()
         let context: Database.Context = Database.Context(database)
-        let book: Book = Book(title: "Emma", author: Self.ann)
+        let book: Book = Book(title: "Emma")
         context.insert(book)
+        try context.insert(Self.ann, into: book.author)
         try context.save()
         context.delete(Author.self, id: 1)
         #expect(try context.fetch(book.author) == nil)
@@ -607,10 +603,13 @@ import Versioning
     @Test func deletingTheSourceDeletesItsLinksAlone() throws {
         let database: Database = try Database()
         let context: Database.Context = Database.Context(database)
-        let emma: Book = Book(title: "Emma", author: Self.ann, editor: Self.bob)
-        let persuasion: Book = Book(title: "Persuasion", author: Self.ann)
+        let emma: Book = Book(title: "Emma")
+        let persuasion: Book = Book(title: "Persuasion")
         context.insert(emma)
+        try context.insert(Self.ann, into: emma.author)
+        try context.insert(Self.bob, into: emma.editor)
         context.insert(persuasion)
+        try context.insert(Self.ann, into: persuasion.author)
         try context.save()
         context.delete(Book.self, id: emma.id)
         try context.save()
@@ -623,9 +622,10 @@ import Versioning
         let database: Database = try Database()
         let context: Database.Context = Database.Context(database)
         let ticket: Ticket = Ticket(id: UUID())
-        let book: Book = Book(id: ticket.id, title: "Emma", author: Self.ann)
+        let book: Book = Book(id: ticket.id, title: "Emma")
         context.insert(ticket)
         context.insert(book)
+        try context.insert(Self.ann, into: book.author)
         try context.save()
         context.delete(Ticket.self, id: ticket.id)
         try context.save()
@@ -651,8 +651,9 @@ import Versioning
     @Test func aLinkFromAValueNeverSavedIsDropped() throws {
         let database: Database = try Database()
         let context: Database.Context = Database.Context(database)
-        let book: Book = Book(title: "Emma", author: Self.ann)
+        let book: Book = Book(title: "Emma")
         context.insert(book)
+        try context.insert(Self.ann, into: book.author)
         context.delete(Book.self, id: book.id)
         try context.save()
         #expect(try Self.relationships(database).isEmpty)
@@ -664,13 +665,15 @@ import Versioning
     @Test func aTypeRefersToItself() throws {
         let context: Database.Context = Database.Context(try Database())
         let root: Folder = Folder(id: "root")
-        let child: Folder = Folder(id: "child", parent: root)
-        context.insert(Folder(id: "grandchild", parent: child))
+        let child: Folder = Folder(id: "child")
+        let made: Folder = Folder(id: "grandchild")
+        context.insert(made)
+        try context.insert(child, into: made.parent)
+        try context.insert(root, into: child.parent)
         try context.save()
         let grandchild: Folder = try #require(try context.fetch(Folder.self, id: "grandchild"))
         let parent: Folder = try #require(try context.fetch(grandchild.parent))
         #expect(parent.id == "child")
-        // Inserting the grandchild inserted its parent, and with it the parent's own.
         #expect(try context.fetch(parent.parent)?.id == "root")
         #expect(try context.fetch(try #require(try context.fetch(parent.parent)).parent)?.id == nil)
         // A folder may even be its own parent.
@@ -685,8 +688,9 @@ import Versioning
     @Test func twoTypesReferToEachOther() throws {
         let context: Database.Context = Database.Context(try Database())
         let france: Country = Country(id: "France")
-        let paris: City = City(id: "Paris", country: france)
+        let paris: City = City(id: "Paris")
         context.insert(paris)
+        try context.insert(france, into: paris.country)
         try context.insert(paris, into: france.capital)
         try context.save()
         #expect(try context.fetch(france.capital)?.id == "Paris")
@@ -697,8 +701,9 @@ import Versioning
         let database: Database = try Database()
         let context: Database.Context = Database.Context(database)
         let seat: Seat = Seat(id: Seat.ID(row: 12, letter: "A"), price: 40.5)
-        let ticket: Ticket = Ticket(seat: seat)
+        let ticket: Ticket = Ticket()
         context.insert(ticket)
+        try context.insert(seat, into: ticket.seat)
         #expect(try context.fetch(ticket.seat) == seat)
         try context.save()
         #expect(try context.fetch(ticket.seat) == seat)
@@ -714,8 +719,9 @@ import Versioning
     func anyTextIDLinks(id: String) throws {
         let database: Database = try Database()
         let context: Database.Context = Database.Context(database)
-        let child: Folder = Folder(id: "child", parent: Folder(id: id))
+        let child: Folder = Folder(id: "child")
         context.insert(child)
+        try context.insert(Folder(id: id), into: child.parent)
         try context.save()
         #expect(try context.fetch(child.parent)?.id == id)
         context.delete(Folder.self, id: id)
@@ -725,8 +731,9 @@ import Versioning
 
     @Test(arguments: [0, -7, Int.max, Int.min]) func anyWholeNumberIDLinks(id: Int) throws {
         let context: Database.Context = Database.Context(try Database())
-        let book: Book = Book(title: "Emma", author: Author(id: id, name: "Ann"))
+        let book: Book = Book(title: "Emma")
         context.insert(book)
+        try context.insert(Author(id: id, name: "Ann"), into: book.author)
         try context.save()
         #expect(try context.fetch(book.author)?.id == id)
     }
@@ -734,7 +741,10 @@ import Versioning
     // MARK: The value is untouched
 
     @Test func theJSONNeverHoldsAReference() throws {
-        let book: Book = Book(title: "Emma", author: Self.ann)
+        let context: Database.Context = Database.Context(try Database())
+        let book: Book = Book(title: "Emma")
+        context.insert(book)
+        try context.insert(Self.ann, into: book.author)
         let encoder: JSONEncoder = JSONEncoder()
         encoder.outputFormatting = .sortedKeys
         #expect(String(decoding: try encoder.encode(book), as: UTF8.self) == #"{"id":"\#(book.id.uuidString)","title":"Emma"}"#)
@@ -786,7 +796,7 @@ import Versioning
 
     @Test func aValueNoContextKnowsThrows() throws {
         let context: Database.Context = Database.Context(try Database())
-        let book: Book = Book(title: "Emma", author: Self.ann)
+        let book: Book = Book(title: "Emma")
         #expect(throws: DatabaseError.self) { try context.fetch(book.author) }
         #expect(throws: DatabaseError.self) { try context.insert(Self.bob, into: book.author) }
         #expect(throws: DatabaseError.self) { try context.remove(Self.ann, from: book.author) }
@@ -827,8 +837,9 @@ import Versioning
     @Test func aClosedDatabaseThrows() throws {
         let database: Database = try Database()
         let context: Database.Context = Database.Context(database)
-        let book: Book = Book(title: "Emma", author: Self.ann)
+        let book: Book = Book(title: "Emma")
         context.insert(book)
+        try context.insert(Self.ann, into: book.author)
         try database.close()
         #expect(throws: DatabaseError.self) { try context.fetch(book.author) }
         #expect(throws: DatabaseError.self) { try context.insert(Self.bob, into: book.author) }
@@ -840,7 +851,9 @@ import Versioning
     /// Each lookup searches one index by all it asks for, and reads what it needs there, never a link's row.
     @Test func linksAreFoundThroughTheirIndexesAlone() throws {
         let context: Database.Context = Database.Context(try Database())
-        context.insert(Book(title: "Emma", author: Self.ann))
+        let book: Book = Book(title: "Emma")
+        context.insert(book)
+        try context.insert(Self.ann, into: book.author)
         // Both in the drafts and, after the save, in the database.
         for database: Database in [context.drafts, context.container] {
             // The type of the source is the type of the near end from that side, so its index holds it once.
@@ -899,7 +912,9 @@ import Versioning
         do {
             let database: Database = try Database(at: url)
             let context: Database.Context = Database.Context(database)
-            context.insert(Book(id: id, title: "Emma", author: Self.ann))
+            let emma: Book = Book(id: id, title: "Emma")
+            context.insert(emma)
+            try context.insert(Self.ann, into: emma.author)
             try context.save()
             try database.close()
         }
@@ -916,8 +931,9 @@ import Versioning
                     let context: Database.Context = Database.Context(database)
                     for number: Int in 0..<20 {
                         let author: Author = Author(id: worker * 100 + number, name: "\(worker)")
-                        let book: Book = Book(title: "\(author.id)", author: author)
+                        let book: Book = Book(title: "\(author.id)")
                         context.insert(book)
+                        try context.insert(author, into: book.author)
                         try context.save()
                         #expect(try context.fetch(book.author) == author)
                     }

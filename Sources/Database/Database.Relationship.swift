@@ -28,13 +28,13 @@ extension Database {
         let held: [any RelationshipProperty] = Mirror(reflecting: value).children.compactMap { (child: Mirror.Child) -> (any RelationshipProperty)? in child.value as? any RelationshipProperty }
         var properties: [String: Declaration] = [:]
         if !declared.contains(where: { $0.inverse != nil || $0.deleteRule != .nullify }) {
-            // None has an argument, so each is what its wrapper says, one with no default included, which is not heard.
+            // None has an argument, so each is what its wrapper says, wherever a nested one was heard.
             declared = held.map { (relationship: any RelationshipProperty) -> Declaration in relationship.declaration }
         }
         // Any heard after these are of structs nested in the value, whose relationships no context knows.
         for (index, relationship): (Int, any RelationshipProperty) in held.enumerated() {
             guard let property: String = relationship.property, index < declared.count, declared[index].target == relationship.declaration.target, declared[index].isToOne == relationship.declaration.isToOne else {
-                throw DatabaseError(code: SQLITE_MISUSE, message: "\(type) must give each @References property a default where it is declared, = [], and declare its relationships before any property whose default value has one.")
+                throw DatabaseError(code: SQLITE_MISUSE, message: "\(type) must declare its relationships before any property whose default value has one.")
             }
             properties[property] = declared[index]
         }
@@ -277,45 +277,30 @@ extension Database.Row.ID {
 final class Origin: Sendable {
     /// A value as its relationships know it: its table, its id as text, and what its type says of its relationships.
     typealias Value = (type: String, id: String, relationships: Database.RelationshipProperties)
-    /// Makes the relationships to the values a new one was given when it was made.
-    typealias Pending = @Sendable (Database.Context, Database.Place, Database.RelationshipProperties) throws -> Void
 
-    private typealias State = (value: Value?, property: String?, pending: Pending?, isAmbiguous: Bool)
+    private typealias State = (value: Value?, property: String?, isAmbiguous: Bool)
 
     private let state: Mutex<State>
 
     init() {
-        state = Mutex((value: nil, property: nil, pending: nil, isAmbiguous: false))
-    }
-
-    /// The origin of a relationship to `targets`, held until a context first inserts the value and makes it.
-    init<Target: Codable & Identifiable & SendableMetatype>(linking targets: [Target]) where Target.ID: Codable {
-        // Only a wrapper whose target is `Sendable` is `Sendable`, so no other leaves the task it was made in.
-        nonisolated(unsafe) let targets: [Target] = targets
-        let pending: Pending = { (context: Database.Context, source: Database.Place, relationships: Database.RelationshipProperties) throws -> Void in
-            for target: Target in targets { try context.relate(source, of: relationships, to: target) }
-        }
-        state = Mutex((value: nil, property: nil, pending: targets.isEmpty ? nil : pending, isAmbiguous: false))
+        state = Mutex((value: nil, property: nil, isAmbiguous: false))
     }
 
     /// The origin of every relationship of a value read from the database.
     init(_ value: Value) {
-        state = Mutex((value: value, property: nil, pending: nil, isAmbiguous: false))
+        state = Mutex((value: value, property: nil, isAmbiguous: false))
     }
 
-    /// Takes `value` as the one this belongs to, as its property `property` when this is the origin of one alone, and returns
-    /// what makes its first relationships, the first time. A copy inserted under another id makes it ambiguous, as the original shares it.
-    func adopt(_ value: Value, property: String?) -> Pending? {
-        state.withLock { (state: inout State) -> Pending? in
+    /// Takes `value` as the one this belongs to, as its property `property` when this is the origin of one alone.
+    /// A copy inserted under another id makes it ambiguous, as the original shares it.
+    func adopt(_ value: Value, property: String?) {
+        state.withLock { (state: inout State) -> Void in
             if let known: Value = state.value {
                 if known.type != value.type || known.id != value.id { state.isAmbiguous = true }
-                return nil
+                return
             }
             state.value = value
             state.property = property
-            // Let go, so a value kept for long does not keep the one it was made with.
-            defer { state.pending = nil }
-            return state.pending
         }
     }
 
@@ -357,8 +342,6 @@ final class Linking: @unchecked Sendable {
     var declared: [Database.Declaration]?
     /// The relationships an autoclosure read.
     var read: [(origin: Origin, property: String?)] = []
-    /// What makes the relationships to the values a new value was given when it was made.
-    var pending: [(Database.Context) throws -> Void] = []
 
     /// For inserting `value`, for reading it when `isDecoding`, or for learning what a type declares when `isLearning` too.
     init(value: Origin.Value? = nil, isDecoding: Bool = false, isLearning: Bool = false) {

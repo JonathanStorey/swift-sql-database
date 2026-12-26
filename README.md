@@ -111,16 +111,16 @@ struct Book: Codable, Identifiable {
     var id: UUID = UUID()
     var title: String
     @Reference var author: Author?
-    @References var tags: [Tag] = []
+    @References var tags: [Tag]
 }
 
 struct Tag: Codable, Identifiable {
     var id: String
 }
 
-let jane: Author = Author(name: "Jane")
-let book: Book = Book(title: "Emma", author: jane)
-context.insert(book)                                          // Relates the two, and inserts Jane if she is new.
+let book: Book = Book(title: "Emma")
+context.insert(book)
+try context.insert(jane, into: book.author)                   // Relates the two, and inserts Jane if she is new.
 
 let author: Author? = try context.fetch(book.author)
 try context.insert(ann, into: book.author)                    // Ann takes Jane's place.
@@ -133,7 +133,8 @@ try context.remove(fiction, from: book.tags)
 try context.save()
 ```
 
-The property itself always reads nil, or an empty array: `book.author` names the relationship, and `fetch` reads it. A
+The property itself is read-only and always reads nil, or an empty array: `book.author` names the relationship, and `fetch` reads it.
+It takes no default, and a value cannot be made with others, so inserting into the property is the one way to relate them. A
 relationship is saved and synced as an object of its own, so changing it never changes the book or the author, and never
 conflicts with an edit to either. When two devices give a book different authors, both end with the one given last. When they add different
 tags, the book has them all. Deleting an author, here or on another device, leaves their books with none, unless a
@@ -171,7 +172,7 @@ struct Person: Codable, Identifiable {
 
 struct Passport: Codable, Identifiable {
     var id: UUID = UUID()
-    @Reference(from: \Person.passport) var owner: Person? = nil
+    @Reference(from: \Person.passport) var owner: Person?
 }
 
 try context.insert(passport, into: person.passport)           // Or: insert(person, into: passport.owner)
@@ -184,7 +185,7 @@ Each side holds one value, so giving a passport to another person takes it from 
 ```swift
 struct Author: Codable, Identifiable {
     var id: UUID = UUID()
-    @References(from: \Book.author) var books: [Book] = []
+    @References(from: \Book.author) var books: [Book]
 }
 
 try context.insert(emma, into: jane.books)                    // Emma's author is Jane, and no longer anyone else.
@@ -200,13 +201,13 @@ What deleting a value does to those it refers to is up to the property, on the s
 ```swift
 struct Author: Codable, Identifiable {
     var id: UUID = UUID()
-    @References(deleteRule: .cascade) var books: [Book] = []
+    @References(deleteRule: .cascade) var books: [Book]
 }
 
 struct Book: Codable, Identifiable {
     var id: UUID = UUID()
-    @Reference(from: \Author.books) var author: Author? = nil
-    @References(deleteRule: .deleteOrphans) var tags: [Tag] = []
+    @Reference(from: \Author.books) var author: Author?
+    @References(deleteRule: .deleteOrphans) var tags: [Tag]
 }
 
 context.delete(Author.self, id: ann.id)
@@ -229,7 +230,7 @@ that another device gave the author meanwhile stays, with no author, while one t
 the rule deleted the book itself.
 
 Deleting a value and inserting one with its id again before saving does what it does with a save between: the new value has no
-relationships but those it is made with, and the rules run for the old one. `rollback()` takes a deletion back.
+relationships but those made since, and the rules run for the old one. `rollback()` takes a deletion back.
 
 No rule deletes what the app inserts or relates after the deletion: a book inserted once its author is deleted stays.
 

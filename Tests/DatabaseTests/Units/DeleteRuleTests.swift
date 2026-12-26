@@ -8,68 +8,68 @@ import Versioning
     /// Owns its books, which own their chapters. Its pen is one-sided.
     struct Author: Codable, Equatable, Identifiable, Sendable {
         var id: Int
-        @References(deleteRule: .cascade) var books: [Book] = []
-        @Reference(deleteRule: .nullify) var pen: Tag? = nil
+        @References(deleteRule: .cascade) var books: [Book]
+        @Reference(deleteRule: .nullify) var pen: Tag?
     }
 
     struct Book: Codable, Equatable, Identifiable, Sendable {
         var id: String
-        @Reference(from: \Author.books) var author: Author? = nil
-        @References(deleteRule: .cascade) var chapters: [Chapter] = []
-        @References(deleteRule: .deleteOrphans) var tags: [Tag] = []
-        @Reference(deleteRule: .deleteOrphans) var cover: Cover? = nil
+        @Reference(from: \Author.books) var author: Author?
+        @References(deleteRule: .cascade) var chapters: [Chapter]
+        @References(deleteRule: .deleteOrphans) var tags: [Tag]
+        @Reference(deleteRule: .deleteOrphans) var cover: Cover?
     }
 
     struct Chapter: Codable, Equatable, Identifiable, Sendable {
         var id: UUID = UUID()
-        @Reference(from: \Book.chapters) var book: Book? = nil
-        @References(deleteRule: .deleteOrphans) var tags: [Tag] = []
+        @Reference(from: \Book.chapters) var book: Book?
+        @References(deleteRule: .deleteOrphans) var tags: [Tag]
     }
 
     /// Refers back to its books, not to its chapters or its authors. What it is `like` is one-sided.
     struct Tag: Codable, Equatable, Identifiable, Sendable {
         var id: String
-        @References(from: \Book.tags) var books: [Book] = []
-        @References var like: [Tag] = []
+        @References(from: \Book.tags) var books: [Book]
+        @References var like: [Tag]
     }
 
     /// Its artist goes with the last cover.
     struct Cover: Codable, Equatable, Identifiable, Sendable {
         var id: Int
-        @Reference(deleteRule: .deleteOrphans) var artist: Tag? = nil
+        @Reference(deleteRule: .deleteOrphans) var artist: Tag?
     }
 
     /// A tree, and with a loop made by hand, a ring.
     struct Folder: Codable, Equatable, Identifiable, Sendable {
         var id: Int
-        @References(deleteRule: .cascade) var folders: [Folder] = []
-        @Reference(from: \Folder.folders) var parent: Folder? = nil
+        @References(deleteRule: .cascade) var folders: [Folder]
+        @Reference(from: \Folder.folders) var parent: Folder?
     }
 
     struct Person: Codable, Equatable, Identifiable, Sendable {
         var id: Int
-        @Reference(deleteRule: .cascade) var passport: Passport? = nil
+        @Reference(deleteRule: .cascade) var passport: Passport?
     }
 
     struct Passport: Codable, Equatable, Identifiable, Sendable {
         var id: Int
-        @Reference(from: \Person.passport) var owner: Person? = nil
+        @Reference(from: \Person.passport) var owner: Person?
     }
 
     /// Refers to its notes, which refer back, and is kept in boxes.
     struct Topic: Codable, Identifiable, Sendable {
         var id: Int
-        @References var notes: [Note] = []
+        @References var notes: [Note]
     }
 
     struct Note: Codable, Identifiable, Sendable {
         var id: Int
-        @References(from: \Topic.notes) var topics: [Topic] = []
+        @References(from: \Topic.notes) var topics: [Topic]
     }
 
     struct Box: Codable, Identifiable, Sendable {
         var id: Int
-        @References(deleteRule: .deleteOrphans) var topics: [Topic] = []
+        @References(deleteRule: .deleteOrphans) var topics: [Topic]
     }
 
     let database: Database
@@ -90,7 +90,9 @@ import Versioning
     // MARK: Rules
 
     @Test func nullifyKeepsTheOther() throws {
-        context.insert(Author(id: 1, pen: Tag(id: "quill")))
+        let author: Author = Author(id: 1)
+        context.insert(author)
+        try context.insert(Tag(id: "quill"), into: author.pen)
         try context.save()
         context.delete(Author.self, id: 1)
         try context.save()
@@ -101,9 +103,15 @@ import Versioning
     /// The books go, their chapters after them, and then the tags nothing else has.
     @Test func cascadeRunsEachRuleInTurn() throws {
         let shared: Tag = Tag(id: "shared")
-        let chapter: Chapter = Chapter(tags: [Tag(id: "chapter"), shared])
-        context.insert(Author(id: 1, books: [Book(id: "a", chapters: [chapter, Chapter()], tags: [Tag(id: "a")]), Book(id: "b")]))
-        context.insert(Author(id: 2, books: [Book(id: "c", tags: [shared])]))
+        let (ann, bob): (Author, Author) = (Author(id: 1), Author(id: 2))
+        let (a, c, chapter): (Book, Book, Chapter) = (Book(id: "a"), Book(id: "c"), Chapter())
+        context.insert([ann, bob])
+        try context.insert([a, Book(id: "b")], into: ann.books)
+        try context.insert(c, into: bob.books)
+        try context.insert([chapter, Chapter()], into: a.chapters)
+        try context.insert(Tag(id: "a"), into: a.tags)
+        try context.insert([Tag(id: "chapter"), shared], into: chapter.tags)
+        try context.insert(shared, into: c.tags)
         try context.save()
         #expect(try ids(Book.self) == ["a", "b", "c"])
         #expect(try ids(Tag.self) == ["shared", "chapter", "a"])
@@ -123,8 +131,12 @@ import Versioning
     }
 
     @Test func cascadeFollowsAPair() throws {
-        context.insert(Person(id: 1, passport: Passport(id: 1)))
-        context.insert(Person(id: 2, passport: Passport(id: 2)))
+        let person: Person = Person(id: 1)
+        context.insert(person)
+        try context.insert(Passport(id: 1), into: person.passport)
+        let other: Person = Person(id: 2)
+        context.insert(other)
+        try context.insert(Passport(id: 2), into: other.passport)
         try context.save()
         // The rule is the person's: a passport takes nobody with it.
         context.delete(Passport.self, id: 2)
@@ -137,9 +149,10 @@ import Versioning
 
     /// Nothing is deleted by taking a value out of a property that cascades, nor by giving it to another.
     @Test func cascadeLeavesWhatWasTakenOut() throws {
-        let (ann, bob): (Author, Author) = (Author(id: 1, books: [Book(id: "a"), Book(id: "b"), Book(id: "c")]), Author(id: 2))
+        let (ann, bob): (Author, Author) = (Author(id: 1), Author(id: 2))
         context.insert(ann)
         context.insert(bob)
+        try context.insert([Book(id: "a"), Book(id: "b"), Book(id: "c")], into: ann.books)
         try context.save()
         try context.remove(Book(id: "a"), from: ann.books)
         try context.save()
@@ -170,10 +183,14 @@ import Versioning
     }
 
     @Test func orphansGoWhenTakenOut() throws {
-        let book: Book = Book(id: "a", tags: [Tag(id: "one"), Tag(id: "two"), Tag(id: "three")], cover: Cover(id: 1, artist: Tag(id: "artist")))
-        let other: Book = Book(id: "b", tags: [Tag(id: "two")])
+        let (book, cover): (Book, Cover) = (Book(id: "a"), Cover(id: 1))
+        let other: Book = Book(id: "b")
         context.insert(book)
+        try context.insert([Tag(id: "one"), Tag(id: "two"), Tag(id: "three")], into: book.tags)
+        try context.insert(cover, into: book.cover)
+        try context.insert(Tag(id: "artist"), into: cover.artist)
         context.insert(other)
+        try context.insert([Tag(id: "two")], into: other.tags)
         try context.save()
         for id: String in ["one", "two"] { try context.remove(Tag(id: id), from: book.tags) }
         #expect(try ids(Tag.self).count == 4)
@@ -193,9 +210,10 @@ import Versioning
     /// What a save leaves is what counts, whatever happened on the way there.
     @Test func orphansAreFoundWhenTheSaveEnds() throws {
         let tag: Tag = Tag(id: "moved")
-        let (a, b): (Book, Book) = (Book(id: "a", tags: [tag]), Book(id: "b"))
+        let (a, b): (Book, Book) = (Book(id: "a"), Book(id: "b"))
         context.insert(a)
         context.insert(b)
+        try context.insert(tag, into: a.tags)
         try context.save()
         try context.remove(tag, from: a.tags)
         try context.insert(tag, into: b.tags)
@@ -237,8 +255,9 @@ import Versioning
     @Test func whatKeepsAValue() throws {
         let tags: [Tag] = ["liked", "likes", "both"].map { (id: String) -> Tag in Tag(id: id) }
         for tag: Tag in tags { context.insert(tag) }
-        let book: Book = Book(id: "a", tags: tags)
+        let book: Book = Book(id: "a")
         context.insert(book)
+        try context.insert(tags, into: book.tags)
         try context.insert(tags[0], into: tags[1].like)
         // Itself does not count.
         try context.insert(tags[2], into: tags[2].like)
@@ -249,8 +268,9 @@ import Versioning
         #expect(try ids(Tag.self).isEmpty)
 
         // A chapter's tag, which does not refer back to it, stays for the chapter.
-        let chapter: Chapter = Chapter(tags: [tags[0]])
+        let chapter: Chapter = Chapter()
         context.insert(chapter)
+        try context.insert([tags[0]], into: chapter.tags)
         try context.insert(tags[0], into: book.tags)
         try context.save()
         context.delete(Book.self, id: "a")
@@ -262,7 +282,10 @@ import Versioning
     /// What a value refers to keeps it when that refers back, as either side shows the relationship.
     @Test func whatRefersBackKeepsAValue() throws {
         let note: Note = Note(id: 1)
-        context.insert(Box(id: 1, topics: [Topic(id: 1, notes: [note]), Topic(id: 2)]))
+        let (box, topic): (Box, Topic) = (Box(id: 1), Topic(id: 1))
+        context.insert(box)
+        try context.insert([topic, Topic(id: 2)], into: box.topics)
+        try context.insert(note, into: topic.notes)
         try context.save()
         context.delete(Box.self, id: 1)
         try context.save()
@@ -307,8 +330,9 @@ import Versioning
     }
 
     @Test func rollingBackDeletesNothing() throws {
-        let author: Author = Author(id: 1, books: [Book(id: "a")])
+        let author: Author = Author(id: 1)
         context.insert(author)
+        try context.insert([Book(id: "a")], into: author.books)
         try context.save()
         context.delete(Author.self, id: 1)
         context.rollback()
@@ -318,7 +342,9 @@ import Versioning
 
     /// A save that fails for another reason deletes nothing.
     @Test func aFailedSaveRunsNoRule() throws {
-        context.insert(Author(id: 1, books: [Book(id: "a")]))
+        let ann: Author = Author(id: 1)
+        context.insert(ann)
+        try context.insert([Book(id: "a")], into: ann.books)
         context.insert(Cover(id: 1))
         try context.save()
         context.insert(Named(id: 1, name: "one"))
@@ -343,7 +369,13 @@ import Versioning
             try { () throws -> Void in
                 let first: Database = try Database(at: url)
                 let context: Database.Context = Database.Context(first)
-                context.insert(Author(id: 1, books: [Book(id: "a", chapters: [Chapter(tags: [Tag(id: "x")])], cover: Cover(id: 1, artist: Tag(id: "y")))]))
+                let (author, book, chapter, cover): (Author, Book, Chapter, Cover) = (Author(id: 1), Book(id: "a"), Chapter(), Cover(id: 1))
+                context.insert(author)
+                try context.insert(book, into: author.books)
+                try context.insert(chapter, into: book.chapters)
+                try context.insert(cover, into: book.cover)
+                try context.insert(Tag(id: "x"), into: chapter.tags)
+                try context.insert(Tag(id: "y"), into: cover.artist)
                 try context.save()
                 try first.close()
             }()
@@ -365,7 +397,9 @@ import Versioning
             try { () throws -> Void in
                 let first: Database = try Database(at: url)
                 let context: Database.Context = Database.Context(first)
-                context.insert(Cover(id: 1, artist: Tag(id: "artist")))
+                let old: Cover = Cover(id: 1)
+                context.insert(old)
+                try context.insert(Tag(id: "artist"), into: old.artist)
                 try context.save()
                 try first.close()
             }()
@@ -399,8 +433,9 @@ import Versioning
 
     /// A book edited, and one made, in the save that deletes their author.
     @Test func anEditInTheSameSaveGoesWithTheValue() throws {
-        let author: Author = Author(id: 1, books: [Book(id: "a")])
+        let author: Author = Author(id: 1)
         context.insert(author)
+        try context.insert([Book(id: "a")], into: author.books)
         try context.save()
         context.insert(Book(id: "a"))
         context.insert(Book(id: "b"))
@@ -415,23 +450,23 @@ import Versioning
 
     struct Shared: Codable, Identifiable, Sendable {
         var id: Int
-        @References(deleteRule: .cascade) var tags: [Tag] = []
+        @References(deleteRule: .cascade) var tags: [Tag]
     }
 
     struct Many: Codable, Identifiable, Sendable {
         var id: Int
-        @References(deleteRule: .cascade) var others: [Other] = []
+        @References(deleteRule: .cascade) var others: [Other]
     }
 
     struct Other: Codable, Identifiable, Sendable {
         var id: Int
-        @References(from: \Many.others) var many: [Many] = []
+        @References(from: \Many.others) var many: [Many]
     }
 
-    struct Undefaulted: Codable, Identifiable, Sendable {
+    struct Mixed: Codable, Identifiable, Sendable {
         var id: Int
         @References var plain: [Tag]
-        @References(deleteRule: .deleteOrphans) var tags: [Tag] = []
+        @References(deleteRule: .deleteOrphans) var tags: [Tag]
     }
 
     @Test func aTypeSaysItsRules() throws {
@@ -439,6 +474,7 @@ import Versioning
         #expect(book.mapValues(\.deleteRule) == ["author": .nullify, "chapters": .cascade, "tags": .deleteOrphans, "cover": .deleteOrphans])
         #expect(try Database.relationships(of: Folder.self).mapValues(\.deleteRule) == ["folders": .cascade, "parent": .nullify])
         #expect(try Database.relationships(of: Person.self).mapValues(\.deleteRule) == ["passport": .cascade])
+        #expect(try Database.relationships(of: Mixed.self).mapValues(\.deleteRule) == ["plain": .nullify, "tags": .deleteOrphans])
     }
 
     /// Only a value with one owner may go with it.
@@ -447,25 +483,32 @@ import Versioning
             let error: DatabaseError? = #expect(throws: DatabaseError.self) { _ = try Database.relationships(of: type) }
             #expect(error?.message.contains("must belong to one") == true)
         }
-        #expect(throws: DatabaseError.self) { _ = try Database.relationships(of: Undefaulted.self) }
     }
 
     // MARK: Deleted and inserted again
 
-    /// Its relationships end from both sides, saved or not, while those it is made with stay.
+    /// Its relationships end from both sides, saved or not, while those made since stay.
     @Test(arguments: [true, false], [true, false]) func aValueInsertedAgainStartsWithNoRelationships(isSaved: Bool, isTogether: Bool) throws {
         let (quill, fiction): (Tag, Tag) = (Tag(id: "quill"), Tag(id: "fiction"))
-        let topic: Topic = Topic(id: 1, notes: [Note(id: 1), Note(id: 2)])
+        let topic: Topic = Topic(id: 1)
         context.insert(topic)
-        context.insert(Author(id: 1, pen: quill))
-        context.insert(Tag(id: "other", like: [quill]))
+        try context.insert([Note(id: 1), Note(id: 2)], into: topic.notes)
+        let ann: Author = Author(id: 1)
+        context.insert(ann)
+        try context.insert(quill, into: ann.pen)
+        let tag: Tag = Tag(id: "other")
+        context.insert(tag)
+        try context.insert([quill], into: tag.like)
         if isSaved { try context.save() }
         context.delete(Topic.self, id: 1)
         context.delete(Author.self, id: 1)
         context.delete(Tag.self, id: "quill")
-        let again: Topic = Topic(id: 1, notes: [Note(id: 2)])
+        let again: Topic = Topic(id: 1)
         if isTogether { context.insert([again]) } else { context.insert(again) }
-        context.insert(Author(id: 1, pen: fiction))
+        try context.insert(Note(id: 2), into: again.notes)
+        let later: Author = Author(id: 1)
+        context.insert(later)
+        try context.insert(fiction, into: later.pen)
         context.insert(quill)
         for _ in 0..<2 {
             #expect(try context.fetch(again.notes).map(\.id) == [2])
@@ -483,8 +526,13 @@ import Versioning
 
     /// Each rule runs as if the deletion had been saved first.
     @Test func aValueInsertedAgainRunsItsRules() throws {
-        context.insert(Author(id: 1, books: [Book(id: "a", chapters: [Chapter()], tags: [Tag(id: "alone"), Tag(id: "shared")]), Book(id: "kept")]))
-        context.insert(Author(id: 2, books: [Book(id: "c", tags: [Tag(id: "shared")])]))
+        let (ann, bob, a, c): (Author, Author, Book, Book) = (Author(id: 1), Author(id: 2), Book(id: "a"), Book(id: "c"))
+        context.insert([ann, bob])
+        try context.insert([a, Book(id: "kept")], into: ann.books)
+        try context.insert(c, into: bob.books)
+        try context.insert(Chapter(), into: a.chapters)
+        try context.insert([Tag(id: "alone"), Tag(id: "shared")], into: a.tags)
+        try context.insert(Tag(id: "shared"), into: c.tags)
         try context.save()
         context.delete(Author.self, id: 1)
         let author: Author = Author(id: 1)
@@ -519,8 +567,9 @@ import Versioning
     }
 
     @Test func rollbackTakesTheDeletionBack() throws {
-        let author: Author = Author(id: 1, books: [Book(id: "a")])
+        let author: Author = Author(id: 1)
         context.insert(author)
+        try context.insert([Book(id: "a")], into: author.books)
         try context.save()
         context.delete(Author.self, id: 1)
         context.insert(Author(id: 1))
@@ -578,9 +627,11 @@ import Versioning
 
     /// Its book, inserted or related between the author's deletion and return, stays, with what it has.
     @Test(arguments: 0..<5 as Range<Int>) func whatIsMadeAfterADeletionStays(way: Int) throws {
-        let (author, book): (Author, Book) = (Author(id: 1, books: [Book(id: "gone", chapters: [Chapter()])]), Book(id: "a", tags: [Tag(id: "t")]))
+        let (author, gone, book): (Author, Book, Book) = (Author(id: 1), Book(id: "gone"), Book(id: "a"))
         context.insert(author)
-        try context.insert(book, into: author.books)
+        try context.insert([gone, book], into: author.books)
+        try context.insert(Chapter(), into: gone.chapters)
+        try context.insert(Tag(id: "t"), into: book.tags)
         try context.save()
         context.delete(Author.self, id: 1)
         switch way {
@@ -612,8 +663,9 @@ import Versioning
     /// A book that is given something, or given to something, after its author's deletion stays too.
     @Test(arguments: [true, false], 0..<3 as Range<Int>) func whatIsRelatedAfterADeletionStays(isBack: Bool, way: Int) throws {
         let (book, chapter, tag): (Book, Chapter, Tag) = (Book(id: "a"), Chapter(), Tag(id: "t"))
-        let author: Author = Author(id: 1, books: [Book(id: "gone")])
+        let author: Author = Author(id: 1)
         context.insert(author)
+        try context.insert([Book(id: "gone")], into: author.books)
         context.insert(tag)
         try context.insert(book, into: author.books)
         try context.insert(chapter, into: book.chapters)
@@ -634,8 +686,10 @@ import Versioning
 
     /// So does an orphan, let go of with the value or by the app, but not one inserted before that.
     @Test(arguments: [true, false], [true, false]) func anOrphanInsertedSinceStays(isRemoved: Bool, isBefore: Bool) throws {
-        let book: Book = Book(id: "a", tags: [Tag(id: "t")], cover: Cover(id: 1))
+        let book: Book = Book(id: "a")
         context.insert(book)
+        try context.insert([Tag(id: "t")], into: book.tags)
+        try context.insert(Cover(id: 1), into: book.cover)
         try context.save()
         let insert: () -> Void = {
             context.insert(Tag(id: "t"))

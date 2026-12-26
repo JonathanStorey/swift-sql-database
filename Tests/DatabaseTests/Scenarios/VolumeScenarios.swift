@@ -38,9 +38,12 @@ extension Scenarios {
                     let mac: TestDevice = try TestDevice(server, at: url.deletingLastPathComponent().appending(path: "Mac.sqlite"))
                     let shelves: [LinkedShelf] = (0..<10).map { (index: Int) -> LinkedShelf in LinkedShelf(id: "s\(index)") }
                     let genres: [LinkedGenre] = (0..<20).map { (index: Int) -> LinkedGenre in LinkedGenre(id: "g\(index)") }
-                    phone.app.insert((0..<AtVolume.count).map { (index: Int) -> LinkedFilm in
-                        LinkedFilm(id: "f\(index)", shelf: shelves[index % 10], genres: [genres[index % 20], genres[(index + 1) % 20]])
-                    })
+                    let films: [LinkedFilm] = (0..<AtVolume.count).map { (index: Int) -> LinkedFilm in LinkedFilm(id: "f\(index)") }
+                    phone.app.insert(films)
+                    for (index, film): (Int, LinkedFilm) in films.enumerated() {
+                        try phone.app.insert(shelves[index % 10], into: film.shelf)
+                        try phone.app.insert([genres[index % 20], genres[(index + 1) % 20]], into: film.genres)
+                    }
                     try phone.save()
                     try await phone.sync()
                     try await mac.sync()

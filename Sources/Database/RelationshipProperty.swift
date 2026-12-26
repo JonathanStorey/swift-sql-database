@@ -23,10 +23,10 @@ extension RelationshipProperty {
         (target: Database.tableName(for: Target.self), type: Target.self, isToOne: Self.isToOne, inverse: nil, deleteRule: .nullify)
     }
 
-    /// The origin of a property declared with `targets`, and with the `from:` that `inverse` finds or a `deleteRule`, if any.
-    static func origin(for targets: [Target], inverse: (() throws -> Database.Inverse)? = nil, deleteRule: DeleteRule = .nullify) -> Origin {
+    /// The origin of a property declared with the `from:` that `inverse` finds or a `deleteRule`, if any.
+    static func origin(inverse: (() throws -> Database.Inverse)? = nil, deleteRule: DeleteRule = .nullify) -> Origin {
         // Swift gives a property its default before a decoded one replaces it, which is where a type tells the arguments.
-        guard let linking: Linking = Linking.current, let unused: Origin = linking.unused else { return Origin(linking: targets) }
+        guard let linking: Linking = Linking.current, let unused: Origin = linking.unused else { return Origin() }
         linking.declared?.append((target: Database.tableName(for: Target.self), type: Target.self, isToOne: isToOne, inverse: inverse, deleteRule: deleteRule))
         return unused
     }
@@ -51,12 +51,9 @@ extension RelationshipProperty {
         self.init(origin: origin, property: key.stringValue)
     }
 
-    /// Learns that it is the property `key` names of the value a context is inserting, and hands over what makes its relationships.
+    /// Learns that it is the property `key` names of the value a context is inserting.
     func encoded(at path: [any CodingKey], forKey key: any CodingKey) {
         guard path.isEmpty, let linking: Linking = Linking.current, let value: Origin.Value = linking.value else { return }
-        if let pending: Origin.Pending = origin.adopt(value, property: property == nil ? key.stringValue : nil) {
-            let place: Database.Place = (id: value.id, side: (type: value.type, property: key.stringValue, isToOne: Self.isToOne))
-            linking.pending.append { (context: Database.Context) throws -> Void in try pending(context, place, value.relationships) }
-        }
+        origin.adopt(value, property: property == nil ? key.stringValue : nil)
     }
 }

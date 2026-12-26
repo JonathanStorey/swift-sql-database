@@ -44,7 +44,7 @@ extension Benchmarks {
             var id: UUID = UUID()
             var title: String
             var pages: Int
-            @Reference(from: \First.second) var first: First? = nil
+            @Reference(from: \First.second) var first: First?
         }
 
         /// Inserting, saving and fetching a value with `name`, against the same value with fewer relationships, none linked.
@@ -80,8 +80,9 @@ extension Benchmarks {
             var (insert, save): (Double, Double) = (.infinity, .infinity)
             for _ in 0..<5 {
                 let context: Database.Context = Database.Context(try Database())
-                let books: [One] = (0..<1_000).map { One(title: "Book \($0)", pages: $0, author: authors[$0 % 10]) }
+                let books: [One] = (0..<1_000).map { One(title: "Book \($0)", pages: $0) }
                 insert = min(insert, Benchmark.nanoseconds(clock.measure { if isTogether { context.insert(books) } else { for book: One in books { context.insert(book) } } }))
+                for (index, book): (Int, One) in books.enumerated() { try context.insert(authors[index % 10], into: book.author) }
                 save = min(save, Benchmark.nanoseconds(try clock.measure { try context.save() }))
                 #expect(try context.fetchCount(One.self, where: #Predicate { $0.author != nil }) == books.count)
             }
@@ -132,14 +133,14 @@ extension Benchmarks {
         struct Owner: Codable, Identifiable, Sendable {
             var id: UUID = UUID()
             var name: String
-            @References var items: [Item] = []
+            @References var items: [Item]
         }
 
         struct Item: Codable, Identifiable, Sendable {
             var id: UUID = UUID()
             var title: String
             var pages: Int
-            @Reference(from: \Owner.items) var owner: Owner? = nil
+            @Reference(from: \Owner.items) var owner: Owner?
         }
 
         /// Lists of `size` values each, in a store of ten thousand links.
@@ -184,20 +185,20 @@ extension Benchmarks {
         /// Its articles go with it.
         struct Magazine: Codable, Identifiable, Sendable {
             var id: UUID = UUID()
-            @References(deleteRule: .cascade) var articles: [Article] = []
+            @References(deleteRule: .cascade) var articles: [Article]
         }
 
         struct Article: Codable, Identifiable, Sendable {
             var id: UUID = UUID()
             var title: String
-            @Reference(from: \Magazine.articles) var magazine: Magazine? = nil
-            @References(deleteRule: .deleteOrphans) var topics: [Topic] = []
+            @Reference(from: \Magazine.articles) var magazine: Magazine?
+            @References(deleteRule: .deleteOrphans) var topics: [Topic]
         }
 
         struct Topic: Codable, Identifiable, Sendable {
             var id: UUID = UUID()
             var name: String
-            @References(from: \Article.topics) var articles: [Article] = []
+            @References(from: \Article.topics) var articles: [Article]
         }
 
         /// One magazine of `size` articles, each with a topic of its own and one that all share. Each costs about half as much
@@ -207,10 +208,15 @@ extension Benchmarks {
             let context: Database.Context = Database.Context(database)
             let shared: Topic = Topic(name: "Shared")
             let magazine: Magazine = Magazine()
-            let articles: [Article] = (0..<size).map { (index: Int) -> Article in Article(title: "Article \(index)", topics: [shared, Topic(name: "\(index)")]) }
-            for article: Article in articles { context.insert(article) }
+            let articles: [Article] = (0..<size).map { (index: Int) -> Article in Article(title: "Article \(index)") }
+            for (index, article): (Int, Article) in articles.enumerated() {
+                context.insert(article)
+                try context.insert([shared, Topic(name: "\(index)")], into: article.topics)
+            }
             // One more, so the shared topic is looked up as an orphan and stays.
-            context.insert(Article(title: "Other", topics: [shared]))
+            let article: Article = Article(title: "Other")
+            context.insert(article)
+            try context.insert([shared], into: article.topics)
             context.insert(magazine)
             for article: Article in articles { try context.insert(article, into: magazine.articles) }
             try context.save()
@@ -237,7 +243,7 @@ extension Benchmarks {
             var date: Double
             var body: String = String(repeating: "Words ", count: 30)
             @Reference var writer: Writer?
-            @References var labels: [Label] = []
+            @References var labels: [Label]
         }
 
         struct Writer: Codable, Equatable, Identifiable, Sendable {
@@ -249,7 +255,7 @@ extension Benchmarks {
         struct Label: Codable, Equatable, Identifiable, Sendable {
             var id: UUID = UUID()
             var name: String
-            @References(from: \Note.labels) var notes: [Note] = []
+            @References(from: \Note.labels) var notes: [Note]
         }
 
         /// What selects among `count` notes through what they refer to: five notes to a writer, a label on a quarter of them, one on
@@ -263,7 +269,10 @@ extension Benchmarks {
             for label: Label in labels { context.insert(label) }
             for index: Int in 0..<count {
                 let others: [Label] = (index % 4 == 0 ? [labels[0]] : []) + (index % 100 == 1 ? [labels[1]] : []) + (index % 50 == 4 ? [labels[2 + (index + 1) % 200], labels[2 + (index + 2) % 200]] : [])
-                context.insert(Note(title: "Note \(index)", date: Double(index &* 7_919 % count), writer: index % 50 == 3 ? nil : writers[index % writers.count], labels: others + [labels[2 + index % 200]]))
+                let note: Note = Note(title: "Note \(index)", date: Double(index &* 7_919 % count))
+                context.insert(note)
+                if index % 50 != 3 { try context.insert(writers[index % writers.count], into: note.writer) }
+                try context.insert(others + [labels[2 + index % 200]], into: note.labels)
             }
             try context.save()
 

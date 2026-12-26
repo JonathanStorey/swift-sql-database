@@ -124,7 +124,7 @@ extension Database.Context {
     }
 
     /// Relates the value and property at `place`, of a type with `relationships`, to `target`, as ``insert(_:into:)`` does.
-    func relate<Target: Codable & Identifiable & SendableMetatype>(_ place: Database.Place, of relationships: Database.RelationshipProperties, to target: Target) throws where Target.ID: Codable {
+    private func relate<Target: Codable & Identifiable & SendableMetatype>(_ place: Database.Place, of relationships: Database.RelationshipProperties, to target: Target) throws where Target.ID: Codable {
         try requireOpen()
         let key: Database.Row.ID = Database.Row.ID(key: target.id, of: Target.self)
         let isShown: Bool = try drafts.connection.withLock { (drafts: inout Database.Connection) throws -> Bool in

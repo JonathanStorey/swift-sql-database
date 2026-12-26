@@ -25,24 +25,24 @@ struct LinkedPerson: Codable, Equatable, Identifiable, Sendable {
 
 struct LinkedPassport: Codable, Equatable, Identifiable, Sendable {
     var id: String
-    @Reference(from: \LinkedPerson.passport) var owner: LinkedPerson? = nil
+    @Reference(from: \LinkedPerson.passport) var owner: LinkedPerson?
 }
 
 /// A shelf holds many films, each on one shelf, and a film has many genres, each of many films.
 struct LinkedShelf: Codable, Equatable, Identifiable, Sendable {
     var id: String
-    @References var films: [LinkedFilm] = []
+    @References var films: [LinkedFilm]
 }
 
 struct LinkedFilm: Codable, Equatable, Identifiable, Sendable {
     var id: String
-    @Reference(from: \LinkedShelf.films) var shelf: LinkedShelf? = nil
-    @References var genres: [LinkedGenre] = []
+    @Reference(from: \LinkedShelf.films) var shelf: LinkedShelf?
+    @References var genres: [LinkedGenre]
 }
 
 struct LinkedGenre: Codable, Equatable, Identifiable, Sendable {
     var id: String
-    @References(from: \LinkedFilm.genres) var films: [LinkedFilm] = []
+    @References(from: \LinkedFilm.genres) var films: [LinkedFilm]
 }
 
 extension TestDevice {
@@ -110,7 +110,9 @@ extension Scenarios {
             let phone: TestDevice = try TestDevice(server)
             let mac: TestDevice = try TestDevice(server)
             phone.app.insert(LinkedAuthor(id: "bob", name: "bob"))
-            phone.app.insert(LinkedBook(id: "b1", title: "Emma", author: LinkedAuthor(id: "ann", name: "ann")))
+            let book: LinkedBook = LinkedBook(id: "b1", title: "Emma")
+            phone.app.insert(book)
+            try phone.app.insert(LinkedAuthor(id: "ann", name: "ann"), into: book.author)
             try phone.save()
             try await phone.sync()
             try await mac.sync()
@@ -278,7 +280,9 @@ extension Scenarios {
                 let (server, phone, mac): (TestServer, TestDevice, TestDevice) = try await Self.pair()
                 phone.app.delete(LinkedAuthor.self, id: "ann")
                 try phone.save()
-                mac.app.insert(LinkedBook(id: "b2", title: "Persuasion", author: LinkedAuthor(id: "ann", name: "ann")))
+                let book: LinkedBook = LinkedBook(id: "b2", title: "Persuasion")
+                mac.app.insert(book)
+                try mac.app.insert(LinkedAuthor(id: "ann", name: "ann"), into: book.author)
                 try mac.save()
                 if deletionFirst { try await phone.sync() } else { try await mac.sync() }
                 try await Self.settle(server, phone, mac)
@@ -313,7 +317,9 @@ extension Scenarios {
                 try await Scenarios.onFile { (url: URL) async throws -> Void in
                     let server: TestServer = TestServer()
                     let phone: TestDevice = try TestDevice(server, at: url)
-                    phone.app.insert(LinkedBook(id: "b1", title: "Emma", author: LinkedAuthor(id: "ann", name: "ann")))
+                    let book: LinkedBook = LinkedBook(id: "b1", title: "Emma")
+                    phone.app.insert(book)
+                    try phone.app.insert(LinkedAuthor(id: "ann", name: "ann"), into: book.author)
                     try phone.save()
                     try phone.relaunch()
                     #expect(try phone.author(ofBook: "b1") == "ann")
@@ -333,7 +339,9 @@ extension Scenarios {
                     let server: TestServer = TestServer()
                     let (phone, mac): (TestDevice, TestDevice) = (try TestDevice(server, at: url), try TestDevice(server))
                     let ann: LinkedAuthor = LinkedAuthor(id: "ann", name: "ann")
-                    phone.app.insert(LinkedBook(id: "b1", title: "Emma", author: ann))
+                    let emma: LinkedBook = LinkedBook(id: "b1", title: "Emma")
+                    phone.app.insert(emma)
+                    try phone.app.insert(ann, into: emma.author)
                     try phone.save()
                     try await phone.sync()
                     try await mac.sync()
@@ -407,15 +415,20 @@ extension Scenarios {
             try await Scenarios.play(iterations: 10) {
                 let (server, phone, mac): (TestServer, TestDevice, TestDevice) = try await Self.films()
                 let genres: [LinkedGenre] = ["a", "b", "new"].map { (id: String) -> LinkedGenre in LinkedGenre(id: id) }
-                let films: [LinkedFilm] = (1...30).map { (index: Int) -> LinkedFilm in
-                    LinkedFilm(id: "f\(index)", shelf: index.isMultiple(of: 3) ? nil : LinkedShelf(id: "s\(index % 3)"), genres: Array(genres.prefix(index % 4)))
+                let films: [LinkedFilm] = (1...30).map { (index: Int) -> LinkedFilm in LinkedFilm(id: "f\(index)") }
+                func add() throws {
+                    phone.app.insert(films)
+                    for (index, film): (Int, LinkedFilm) in zip(1..., films) {
+                        if !index.isMultiple(of: 3) { try phone.app.insert(LinkedShelf(id: "s\(index % 3)"), into: film.shelf) }
+                        try phone.app.insert(Array(genres.prefix(index % 4)), into: film.genres)
+                    }
                 }
-                phone.app.insert(films)
+                try add()
                 let imported: [String: String] = try phone.films()
                 #expect(imported.count == 30 && imported["f3"] == "none: a b new" && imported["f4"] == "s1: " && imported["f5"] == "s2: a")
                 try phone.save()
                 // The same import again changes nothing.
-                phone.app.insert(films)
+                try add()
                 try phone.save()
                 try await phone.sync()
                 let saves: Int = server.saves
@@ -646,8 +659,11 @@ extension Scenarios {
                     case 9: if Bool.random(using: &random) { app.delete(LinkedGenre.self, id: genre.id) } else { app.delete(LinkedShelf.self, id: shelf.id) }
                     case 10:
                         app.delete(LinkedPerson.self, id: person.id)
-                        // Several at once, one of them with values of its own.
-                        app.insert([film, LinkedFilm(id: "f\(Int.random(in: 1...3, using: &random))", shelf: shelf, genres: [genre])])
+                        // Several at once, one of them then given values of its own.
+                        let other: LinkedFilm = LinkedFilm(id: "f\(Int.random(in: 1...3, using: &random))")
+                        app.insert([film, other])
+                        try app.insert(shelf, into: other.shelf)
+                        try app.insert(genre, into: other.genres)
                     default: try await device.sync()
                     }
                     if Bool.random(using: &random) { try device.save() }

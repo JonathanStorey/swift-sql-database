@@ -26,7 +26,7 @@ import Versioning
         var isActive: Bool = true
         var address: Address?
         @Reference var publisher: Publisher?
-        @References(from: \Book.author) var books: [Book] = []
+        @References(from: \Book.author) var books: [Book]
     }
 
     struct Book: Codable, Equatable, Identifiable, Sendable {
@@ -36,15 +36,15 @@ import Versioning
         var words: [String] = []
         @Reference var author: Author?
         @Reference var editor: Author?
-        @References var tags: [Tag] = []
-        @Reference(from: \Shelf.books) var shelf: Shelf? = nil
+        @References var tags: [Tag]
+        @Reference(from: \Shelf.books) var shelf: Shelf?
     }
 
     struct Tag: Codable, Equatable, Identifiable, Sendable {
         var id: String
         var name: String
         var rank: Int = 0
-        @References(from: \Book.tags) var books: [Book] = []
+        @References(from: \Book.tags) var books: [Book]
     }
 
     struct Publisher: Codable, Equatable, Identifiable, Sendable {
@@ -60,21 +60,21 @@ import Versioning
     struct Shelf: Codable, Equatable, Identifiable, Sendable {
         var id: UInt64
         var name: String
-        @References var books: [Book] = []
+        @References var books: [Book]
     }
 
     struct Person: Codable, Equatable, Identifiable, Sendable {
         var id: Double
         var name: String
         @Reference var passport: Passport?
-        @References var follows: [Person] = []
-        @References(from: \Person.follows) var followers: [Person] = []
+        @References var follows: [Person]
+        @References(from: \Person.follows) var followers: [Person]
     }
 
     struct Passport: Codable, Equatable, Identifiable, Sendable {
         var id: String
         var country: String
-        @Reference(from: \Person.passport) var owner: Person? = nil
+        @Reference(from: \Person.passport) var owner: Person?
     }
 
     static let names: [String] = ["Ann", "Bo", "café", "cafe\u{301}", "Zoë", ""]
@@ -119,8 +119,10 @@ import Versioning
         context.delete(Author.self, id: 5)
         context.delete(Tag.self, id: "tag 6")
         context.delete(Book.self, id: books[1].id)
-        let new: Book = Book(title: "New", pages: 100, author: authors[4], tags: [tags[1], Tag(id: "new", name: "New")])
+        let new: Book = Book(title: "New", pages: 100)
         context.insert(new)
+        try context.insert(authors[4], into: new.author)
+        try context.insert([tags[1], Tag(id: "new", name: "New")], into: new.tags)
         return database
     }
 
@@ -363,8 +365,11 @@ import Versioning
         let database: Database = try Database()
         let context: Database.Context = Database.Context(database)
         let (common, rare): (Tag, Tag) = (Tag(id: "common", name: "Common"), Tag(id: "rare", name: "Rare"))
-        let books: [Book] = (0..<400).map { (index: Int) -> Book in Book(title: "\(index)", pages: index &* 37 % 400, tags: (index % 4 == 0 ? [common] : []) + (index % 80 == 0 ? [rare] : [])) }
-        for book: Book in books { context.insert(book) }
+        let books: [Book] = (0..<400).map { (index: Int) -> Book in Book(title: "\(index)", pages: index &* 37 % 400) }
+        for (index, book): (Int, Book) in books.enumerated() {
+            context.insert(book)
+            try context.insert((index % 4 == 0 ? [common] : []) + (index % 80 == 0 ? [rare] : []), into: book.tags)
+        }
         try context.save()
         let sort: [SortDescriptor<Book>] = [SortDescriptor(\.pages, order: .reverse)]
         func isWalking() -> Bool {
@@ -378,7 +383,9 @@ import Versioning
         if isDrafted {
             try context.insert(common, into: books[399].tags)
             try context.remove(common, from: books[4].tags)
-            context.insert(Book(title: "New", pages: 1_000, tags: [common, rare]))
+            let new: Book = Book(title: "New", pages: 1_000)
+            context.insert(new)
+            try context.insert([common, rare], into: new.tags)
         }
         let all: [Book] = try context.fetch(Book.self, sortedBy: sort)
         for tag: Tag in [rare, common] {
