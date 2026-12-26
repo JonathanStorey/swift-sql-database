@@ -315,6 +315,31 @@ extension Scenarios {
             }
         }
 
+        /// The phone changes its copy of an author before each insert into a book, saving and syncing between them or only at the end. Both
+        /// devices and the server end with the last version, and the book has one author.
+        @Test(arguments: [true, false]) func anAuthorChangedBetweenInsertsStaysAsItWasLast(isSyncedBetween: Bool) async throws {
+            try await Scenarios.play(variant: "\(isSyncedBetween)") {
+                let (server, phone, mac): (TestServer, TestDevice, TestDevice) = try await Self.pair()
+                let book: LinkedBook = LinkedBook(id: "b2", title: "Persuasion")
+                phone.app.insert(book)
+                var author: LinkedAuthor = LinkedAuthor(id: "jane", name: "")
+                for name: String in ["first", "second", "third"] {
+                    author.name = name
+                    try phone.app.insert(author, into: book.author)
+                    guard isSyncedBetween else { continue }
+                    try phone.save()
+                    try await Self.settle(server, phone, mac)
+                    #expect(try mac.app.fetch(LinkedAuthor.self, id: "jane")?.name == name)
+                }
+                try phone.save()
+                try await Self.settle(server, phone, mac)
+                for device: TestDevice in [phone, mac] {
+                    #expect(try device.app.fetch(LinkedAuthor.self, id: "jane")?.name == "third")
+                    #expect(try device.author(ofBook: "b2") == "jane")
+                }
+            }
+        }
+
         /// The server writes its JSON its own way, and with a field this version of the app does not know. An author fetched from it and
         /// related as they are is no edit: only the relationship uploads.
         @Test func anAuthorAsTheServerWroteThemIsNoEdit() async throws {
