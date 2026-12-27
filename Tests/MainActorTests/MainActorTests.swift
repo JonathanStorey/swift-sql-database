@@ -96,6 +96,9 @@ import Testing
         #expect(titles(SortDescriptor(\.title, order: .reverse)) == ["Emma", "Dune"])
         #expect(titles(SortDescriptor(\.pages)) == ["Emma", "Dune"])
         #expect(titles(SortDescriptor(\.note), SortDescriptor(\.title)) == ["Emma", "Dune"])
+        #expect(titles(SortDescriptor(\.title)) == ["Dune", "Emma"])
+        #expect(titles(SortDescriptor(\.title, comparator: .lexical)) == ["Dune", "Emma"])
+        #expect(titles(SortDescriptor(\.note, comparator: .lexical, order: .reverse)) == ["Dune", "Emma"])
         #expect(titles(SortDescriptor(\.published, order: .reverse)) == ["Dune", "Emma"])
     }
 
