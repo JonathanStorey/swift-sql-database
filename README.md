@@ -33,7 +33,9 @@ checked and how long it took. Open `Package.swift` in Xcode 26 or later, build f
 
 ## Storing values
 
-Any `Codable` and `Identifiable` type can be stored, as it is.
+Any `Codable` and `Identifiable` type can be stored, as it is. That holds in an app that is main-actor isolated by default, as Xcode
+makes one, too: its structs, relationships and predicates need no `nonisolated`. Such a struct belongs to the main actor, so only
+one marked `nonisolated` can be used from a [background context](#contexts).
 
 ```swift
 import Database
@@ -84,6 +86,8 @@ let open: [Note] = context.fetch(
 
 let count: Int = context.fetchCount(Note.self, where: #Predicate { !$0.isDone })
 ```
+
+To keep a predicate in a variable, name its type `Predicate<Fields<Note>>`, where `Fields<Note>` is a `Note` as a predicate reads it.
 
 Predicates and sorts are Foundation's `Predicate` and `SortDescriptor`, and run inside the database. Each one gives the
 same answer Swift's own `evaluate` and `sorted(using:)` would. One it cannot run that way, such as a test of a computed property, stops the app with the reason, so the first run

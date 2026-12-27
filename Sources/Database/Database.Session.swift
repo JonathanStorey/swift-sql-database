@@ -284,10 +284,10 @@ extension Database.Context {
             }
         }
         if let kept { return kept }
-        // An id computed from other fields is known to its type alone.
-        if let value, let model: any (Codable & SendableMetatype).Type = container.connection.withLock({ (connection: inout Database.Connection) -> (any (Codable & SendableMetatype).Type)? in
-            connection.schemas.values.first { (schema: Database.Schema) -> Bool in schema.table == type }?.type
-        }), let decoded: any Codable = try? JSONBDecoder().decode(model, from: value), let id: Database.Row.ID = ids.first(where: { Database.Row.matches(decoded, id: $0) }) { return id }
+        // An id the type keeps under another key, or computes, is of the kind its other ids are.
+        if let identity: Database.Identity = container.connection.withLock({ (connection: inout Database.Connection) -> Database.Identity? in
+            connection.schemas.values.first { (schema: Database.Schema) -> Bool in schema.table == type }?.identity
+        }), identity.isText == true { return .string(text) }
         return ids[0]
     }
 }

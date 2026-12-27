@@ -39,18 +39,20 @@
 ///         @References(from: \Book.tags) var books: [Book]
 ///     }
 ///
-/// It belongs on the stored value itself, not on a struct nested in one.
+/// It belongs on the stored value itself, not on a struct nested in one. `Target` must be `Codable` too, as any stored type. The
+/// wrapper cannot ask for it: two types that refer to each other would each wait for Swift to synthesize the other's conformance,
+/// a circular reference when they are main-actor isolated. Every function of a context that takes the property does ask.
 @propertyWrapper
-public struct References<Target: Codable & Identifiable & SendableMetatype> where Target.ID: Codable {
+public struct References<Target: Identifiable> where Target.ID: Codable {
     /// The value this belongs to, once a context has inserted or fetched it. A fetched value's relationships share one.
-    let origin: Origin
-    /// The property's name in the value's JSON, or nil in a value made in code, whose `origin` learns it.
+    let owner: Database.Relationship.Owner
+    /// The property's name in the value's JSON, or nil in a value made in code, whose `owner` learns it.
     let property: String?
 
     /// A relationship to no value yet, which Swift gives a property on its own.
     public init() {
         // Swift finds it only here, not in an extension.
-        self.init(origin: Self.origin(), property: nil)
+        self.init(owner: Self.declare())
     }
 
     /// A relationship whose values `deleteRule` may delete when the value holding it is deleted.
@@ -59,7 +61,7 @@ public struct References<Target: Codable & Identifiable & SendableMetatype> wher
     ///
     /// Of two sides that name each other, the one without `from:` has the rule.
     public init(deleteRule: DeleteRule) {
-        self.init(origin: Self.origin(deleteRule: deleteRule), property: nil)
+        self.init(owner: Self.declare(deleteRule: deleteRule))
     }
 
     /// The other side of `inverse`, the property of `Target` that refers to one of the type this is in.
@@ -68,8 +70,11 @@ public struct References<Target: Codable & Identifiable & SendableMetatype> wher
     ///
     /// Only one of the two sides names the other. The first use of the type traps when `inverse` is not a relationship, refers
     /// to another type, names another side itself, or is named twice.
-    public init<Source: Codable & Identifiable & SendableMetatype>(from inverse: KeyPath<Target, Source?>) where Source.ID: Codable {
-        self.init(origin: Self.origin(inverse: { () throws -> Database.Inverse in try Self.inverse(inverse) }), property: nil)
+    ///
+    /// Nothing is asked of `Owner` here, the type this is in: asking for its conformances while Swift still infers them is a
+    /// circular reference when it is main-actor isolated.
+    public init<Owner>(from inverse: KeyPath<Target, Owner?>) {
+        self.init(owner: Self.declare(from: inverse))
     }
 
     /// The other side of `inverse`, the property of `Target` that refers to many of the type this is in.
@@ -77,23 +82,23 @@ public struct References<Target: Codable & Identifiable & SendableMetatype> wher
     ///     @References(from: \Book.tags) var books: [Book]
     ///
     /// Otherwise as ``init(from:)`` with a property that refers to one.
-    public init<Source: Codable & Identifiable & SendableMetatype>(from inverse: KeyPath<Target, [Source]>) where Source.ID: Codable {
-        self.init(origin: Self.origin(inverse: { () throws -> Database.Inverse in try Self.inverse(inverse) }), property: nil)
+    public init<Owner>(from inverse: KeyPath<Target, [Owner]>) {
+        self.init(owner: Self.declare(from: inverse))
     }
 
-    init(origin: Origin, property: String?) {
-        self.origin = origin
+    init(owner: Database.Relationship.Owner, property: String? = nil) {
+        self.owner = owner
         self.property = property
     }
 
     /// Always empty: ``Database/Context/fetch(_:)`` reads the values this refers to.
     public var wrappedValue: [Target] {
-        Linking.current?.read.append((origin: origin, property: property))
+        Database.Relationship.Scope.current?.read(owner, property)
         return []
     }
 }
 
-extension References: RelationshipProperty {
+extension References: Database.Relationship.Wrapper {
     static var isToOne: Bool { false }
 }
 
@@ -108,7 +113,7 @@ extension References: Hashable {
 /// Synthesized `Codable` leaves the property out of a value's JSON through the keyed containers below. Anywhere else, such as
 /// in an array, it is null.
 extension References: Codable {
-    public init(from decoder: any Decoder) throws { self.init(origin: Origin(), property: nil) }
+    public init(from decoder: any Decoder) throws { self.init(owner: Database.Relationship.Owner()) }
 
     public func encode(to encoder: any Encoder) throws {
         var container: any SingleValueEncodingContainer = encoder.singleValueContainer()

@@ -5,7 +5,7 @@ import Versioning
 
 private extension Database.Context {
     /// The value with `id` once every draft is refreshed.
-    func refresh<T: Codable & Identifiable & SendableMetatype>(_ type: T.Type, id: T.ID) throws -> T? where T.ID: Encodable {
+    func refresh<T: Codable & Identifiable>(_ type: T.Type, id: T.ID) throws -> T? where T.ID: Encodable {
         try refresh()
         return fetch(type, id: id)
     }

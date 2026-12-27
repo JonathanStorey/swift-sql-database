@@ -569,14 +569,22 @@ import Testing
         #expect(service.json("a") == #"{"id":"a","title":"Here","body":"","likes":7}"#)
     }
 
-    @Test func aServerIsNamedForItsType() async {
-        struct Plain: SyncableServer {
-            func fetchChanges(_ session: Database.Session) async throws {}
-            func sendChanges(_ session: Database.Session) async throws {}
-        }
-        #expect(await ColumnServer(service: service).name == "ColumnServer")
-        #expect(TestServer(name: "staging").name == "staging")
-        #expect(Plain().name.contains("Plain"))
+    struct Plain: SyncableServer {
+        func fetchChanges(_ session: Database.Session) async throws {}
+        func sendChanges(_ session: Database.Session) async throws {}
+    }
+
+    struct Named: SyncableServer {
+        let name: String
+        func fetchChanges(_ session: Database.Session) async throws {}
+        func sendChanges(_ session: Database.Session) async throws {}
+    }
+
+    /// Made of servers without a `Mutex`: the Swift 6.2.4 optimizer crashes on Linux where it removes a `TestServer` only its name is read of.
+    @MainActor @Test func aServerIsNamedForItsType() {
+        #expect(ColumnServer(service: service).name == "ColumnServer")
+        #expect(Named(name: "staging").name == "staging")
+        #expect(Plain().name == "ServerScenarios.Plain")
     }
 
     // MARK: Syncing

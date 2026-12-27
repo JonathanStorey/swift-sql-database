@@ -81,7 +81,7 @@ import Versioning
     }
 
     /// The ids of every value of `type` that is saved.
-    func ids<T: Codable & Identifiable & SendableMetatype>(_ type: T.Type) throws -> Set<T.ID> where T.ID: Codable {
+    func ids<T: Codable & Identifiable>(_ type: T.Type) throws -> Set<T.ID> where T.ID: Codable {
         Set(Database.Context(database).fetch(type).map(\.id))
     }
 

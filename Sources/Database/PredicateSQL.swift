@@ -78,7 +78,7 @@ struct PredicateSQL {
     private var page: (searched: String, walked: String)? = nil
     /// Each type the predicate reads through a relationship, once for each test it makes of it, with the columns of the index that
     /// serves the test.
-    private(set) var related: [(type: any (Codable & SendableMetatype).Type, columns: [String])] = []
+    private(set) var related: [(type: any Codable.Type, columns: [String])] = []
     /// The queries for the related values that meet a test, each of their ids as a relationship holds them, which `condition` reads as
     /// `found0` and on. A query names each once, however many times it spells the condition.
     private(set) var found: [String] = []
@@ -112,10 +112,20 @@ struct PredicateSQL {
     ///
     /// - Throws: A ``DatabaseError`` naming the first part SQLite cannot run as Swift does.
     init<Input: Decodable>(_ predicate: Predicate<Input>, on document: String, isPage: Bool = false) throws {
-        input = Input.self
+        try self.init(predicate.expression, of: predicate.variable.key, as: Input.self, on: document, isPage: isPage)
+    }
+
+    /// As ``init(_:on:isPage:)``, for a predicate that reads its value through ``Fields``.
+    init<Input: Decodable>(_ predicate: Predicate<Fields<Input>>, on document: String, isPage: Bool = false) throws {
+        try self.init(predicate.expression, of: predicate.variable.key, as: Input.self, on: document, isPage: isPage)
+    }
+
+    /// `expression`, a predicate's own, which reads its value, of `type`, as `variable`.
+    private init<Input: Decodable>(_ expression: Any, of variable: PredicateExpressions.VariableID, as type: Input.Type, on document: String, isPage: Bool) throws {
+        input = type
         self.isPage = isPage
-        variable = predicate.variable.key
-        scopes[predicate.variable.key] = Scope(
+        self.variable = variable
+        scopes[variable] = Scope(
             path: { (keyPath: AnyKeyPath) -> JSONRepresentation.Path? in
                 (keyPath as? PartialKeyPath<Input>).flatMap { (keyPath: PartialKeyPath<Input>) -> JSONRepresentation.Path? in
                     JSONRepresentation.Path(keyPath: keyPath)
@@ -126,7 +136,7 @@ struct PredicateSQL {
             id: "shown.id",
             level: 0
         )
-        condition = try terms(of: predicate.expression).joined(separator: " AND ")
+        condition = try terms(of: expression).joined(separator: " AND ")
         // Where few values are left to test, testing each costs less than listing all that meet a test of a relationship. An equality
         // may leave many, so there it is only so against a list read from every relationship.
         let isEach: [Bool] = choices.map { (choice: (listed: String, list: String, tested: String, isWhole: Bool)) -> Bool in isByID || choice.isWhole && !equalities.isEmpty }
@@ -197,7 +207,7 @@ extension PredicateSQL {
 
     /// A relationship an expression reads: the type it is of, the property and its other side, the type it refers to, and the SQL of
     /// the id of the value it is of, with that value's ``Scope/level``.
-    fileprivate typealias Relation = (type: any (Codable & SendableMetatype).Type, side: Database.Side, inverse: Database.Side?, target: any (Codable & SendableMetatype).Type, id: String, level: Int)
+    fileprivate typealias Relation = (type: any Codable.Type, side: Database.Side, inverse: Database.Side?, target: any Codable.Type, id: String, level: Int)
 
     /// A stored value an expression reads: the variable it starts from, and the key path from that variable's value.
     fileprivate typealias Read = (variable: PredicateExpressions.VariableID, keyPath: AnyKeyPath)
@@ -478,7 +488,7 @@ extension PredicateSQL {
         /// The key path to a collection's first element, which every placeholder holds, to find where elements are
         /// stored. A set's placeholder holds one element too, so it is found the same way.
         func firstElement<List: Collection>(of list: List.Type) -> AnyKeyPath { \List.first! }
-        guard let read = read(sequence), let collection = list as? any Collection.Type, !(list is any SQLObject.Type),
+        guard let read = read(sequence), let collection = type(of: read.keyPath).valueType as? any Collection.Type, !(collection is any SQLObject.Type),
               let first: AnyKeyPath = read.keyPath.appending(path: firstElement(of: collection)) else {
             throw unsupported(because: "tests the elements of a \(list) that is not a stored array or set")
         }
@@ -597,21 +607,38 @@ extension PredicateSQL {
     fileprivate typealias RelatedTest = (inout PredicateSQL, String) throws -> [String]
 
     /// The relationship at a key path, of a value of the first type, without where in a query the value is.
-    private typealias Property = (type: any (Codable & SendableMetatype).Type, side: Database.Side, inverse: Database.Side?, target: any (Codable & SendableMetatype).Type)
+    private typealias Property = (type: any Codable.Type, side: Database.Side, inverse: Database.Side?, target: any Codable.Type)
 
     /// What a key path from a whole value reads.
     private enum Kind { case relationship(Property), id, other }
 
+    /// A ``Kind`` as ``kinds`` keeps it, for any thread to read: a relationship by its sides, as its types are the key path's own.
+    private enum Found: Sendable { case relationship(side: Database.Side, inverse: Database.Side?), id, other }
+
     /// What each key path looked up so far reads. For a relationship each lookup makes placeholders of both types, which costs more
     /// than many queries, and what it finds never changes.
-    private static let kinds: Mutex<[AnyKeyPath: Kind]> = Mutex([:])
+    private static let kinds: Mutex<[AnyKeyPath: Found]> = Mutex([:])
+
+    /// `found` for `keyPath`, with the types a relationship is between read from the key path: its root, and the type its value
+    /// refers to. Read where the predicate is, as the types may be used only there.
+    private static func kind(_ found: Found, of keyPath: AnyKeyPath) -> Kind {
+        switch found {
+        case .id: return .id
+        case .other: return .other
+        case .relationship(let side, let inverse):
+            let value: Any.Type = Self.unwrapped(Swift.type(of: keyPath).valueType)
+            guard let type: any Codable.Type = Swift.type(of: keyPath).rootType as? any Codable.Type,
+                  let target: any Codable.Type = ((value as? any ArrayType.Type)?.elementType ?? value) as? any Codable.Type else { return .other }
+            return .relationship((type: type, side: side, inverse: inverse, target: target))
+        }
+    }
 
     /// What `read` reads of a whole value, whose row's id the SQL `id` is, or nil when it reads from anything else.
     /// - Throws: A ``DatabaseError`` when a `from:` of either type is wrong.
     private func kind(of read: Read) throws -> (kind: Kind, id: String, level: Int)? {
         guard let scope: Scope = scopes[read.variable], let id: String = scope.id else { return nil }
-        if let kind: Kind = Self.kinds.withLock({ (kinds: inout [AnyKeyPath: Kind]) -> Kind? in kinds[read.keyPath] }) { return (kind, id, scope.level) }
-        func find<T: Codable & SendableMetatype>(in type: T.Type) throws -> Kind {
+        if let found: Found = Self.kinds.withLock({ (kinds: inout [AnyKeyPath: Found]) -> Found? in kinds[read.keyPath] }) { return (Self.kind(found, of: read.keyPath), id, scope.level) }
+        func find<T: Codable>(in type: T.Type) throws -> Kind {
             guard let keyPath: PartialKeyPath<T> = read.keyPath as? PartialKeyPath<T> else { return .other }
             let value: Any.Type = Swift.type(of: keyPath).valueType
             if let type = type as? any Identifiable.Type, let path: JSONRepresentation.Path = JSONRepresentation.Path(keyPath: keyPath), !path.isEmpty, path == Self.idPath(of: type) { return .id }
@@ -619,17 +646,23 @@ extension PredicateSQL {
             // Reading the property of a placeholder names it, as an autoclosure given to a context does.
             let (placeholder, declared): (T, [String: Database.Declaration]) = try Database.declarations(of: type)
             guard !declared.isEmpty else { return .other }
-            let linking: Linking = Linking()
-            _ = Linking.$current.withValue(linking) { () -> Any in placeholder[keyPath: keyPath] }
+            let relationshipScope: Database.Relationship.Scope = Database.Relationship.Scope()
+            _ = Database.Relationship.Scope.$current.withValue(relationshipScope) { () -> Any in placeholder[keyPath: keyPath] }
             let relationships: Database.RelationshipProperties = try Database.relationships(of: type)
-            guard linking.read.count == 1, let property: String = linking.read[0].property, let relationship: Database.RelationshipProperties.Value = relationships[property],
+            guard relationshipScope.read.count == 1, let property: String = relationshipScope.read[0].property, let relationship: Database.RelationshipProperties.Value = relationships[property],
+                  let target: any Codable.Type = declared[property]?.type,
                   // The `first` of many reads the property too.
                   relationship.isToOne == value is any OptionalType.Type else { return .other }
             let side: Database.Side = (type: Database.tableName(for: type), property: property, isToOne: relationship.isToOne)
-            return .relationship((type: type, side: side, inverse: Database.inverse(of: side, in: relationships, answeredBy: try Database.relationships(of: relationship.type)), target: relationship.type))
+            return .relationship((type: type, side: side, inverse: Database.inverse(of: side, in: relationships, answeredBy: try Database.relationships(of: target)), target: target))
         }
-        let kind: Kind = try (type(of: read.keyPath).rootType as? any (Codable & SendableMetatype).Type).map { (root: any (Codable & SendableMetatype).Type) throws -> Kind in try find(in: root) } ?? .other
-        Self.kinds.withLock { (kinds: inout [AnyKeyPath: Kind]) -> Void in kinds[read.keyPath] = kind }
+        let kind: Kind = try (type(of: read.keyPath).rootType as? any Codable.Type).map { (root: any Codable.Type) throws -> Kind in try find(in: root) } ?? .other
+        let found: Found = switch kind {
+        case .relationship(let property): .relationship(side: property.side, inverse: property.inverse)
+        case .id: .id
+        case .other: .other
+        }
+        Self.kinds.withLock { (kinds: inout [AnyKeyPath: Found]) -> Void in kinds[read.keyPath] = found }
         return (kind, id, scope.level)
     }
 
@@ -1241,6 +1274,15 @@ extension SQLOrdering {
 private protocol IdentifiableArray {}
 extension Array: IdentifiableArray where Element: Identifiable {}
 
+/// An array, whose element type a relationship to many refers to.
+private protocol ArrayType {
+    static var elementType: Any.Type { get }
+}
+
+extension Array: ArrayType {
+    fileprivate static var elementType: Any.Type { Element.self }
+}
+
 /// A type whose `count` and `isEmpty` SQLite reads: text by its characters, a stored array or set by its JSON array,
 /// and a `[String: Value]` by its JSON object's keys.
 private protocol Counted {
@@ -1321,66 +1363,77 @@ private extension Optional {
 
 extension PredicateExpressions.Variable: SQLExpression {
     fileprivate func read(in query: inout PredicateSQL) -> PredicateSQL.Read? {
-        query.scopes[key] == nil ? nil : (key, \Output.self)
+        query.scopes[key] == nil ? nil : (key, (Output.self as? any FieldsType.Type)?.root ?? \Output.self)
     }
 }
 
 extension PredicateExpressions.KeyPath: SQLExpression {
+    /// The key path from the value itself, where this one is from its ``Fields``, or nil when that reads none of its properties.
+    private var property: AnyKeyPath? {
+        guard let fields = Root.Output.self as? any FieldsType.Type else { return keyPath }
+        return fields.property(keyPath)
+    }
+
     /// What SQLite counts when this is the `count` or `isEmpty` of a ``Counted`` value, rather than reads.
-    private var collection: (any Counted.Type)? { Root.Output.self as? any Counted.Type }
+    private var collection: (any Counted.Type)? { ((Root.Output.self as? any FieldsType.Type)?.type ?? Root.Output.self) as? any Counted.Type }
 
     /// Whether this is the `count` or `isEmpty` of a ``Counted`` value.
     private var isCounting: Bool {
         guard let collection else { return false }
-        return keyPath as AnyKeyPath == collection.countKeyPath || keyPath as AnyKeyPath == collection.isEmptyKeyPath
+        return property == collection.countKeyPath || property == collection.isEmptyKeyPath
     }
 
-    fileprivate var counted: Any? { (collection?.countKeyPath).flatMap { (count: AnyKeyPath) -> Any? in keyPath as AnyKeyPath == count ? root : nil } }
+    fileprivate var counted: Any? { (collection?.countKeyPath).flatMap { (count: AnyKeyPath) -> Any? in property == count ? root : nil } }
 
     fileprivate func read(in query: inout PredicateSQL) -> PredicateSQL.Read? {
         /// Whether the key path reads each case's raw value, opened on the enum's type. Tried on every case rather
         /// than compared with `\Raw.rawValue`, which names the protocol's requirement where the predicate's key path
         /// names the enum's own property, so the two are never equal.
         func readsRawValue<Raw: RawRepresentable & CaseIterable>(of type: Raw.Type) -> Bool {
-            guard let keyPath = keyPath as AnyKeyPath as? KeyPath<Raw, Raw.RawValue> else { return false }
+            guard let keyPath = property as? KeyPath<Raw, Raw.RawValue> else { return false }
             return Raw.allCases.allSatisfy { (value: Raw) -> Bool in "\(value[keyPath: keyPath])" == "\(value.rawValue)" }
         }
+        guard let property else { return nil }
+        let collection: (any Counted.Type)? = collection
+        let type: Any.Type = Swift.type(of: property).rootType
         // The variable's own property, as most are, is the key path as it is.
-        if let variable = root as? PredicateExpressions.Variable<Root.Output>, collection == nil, !(Root.Output.self is any RawRepresentable.Type) {
-            return query.scopes[variable.key] == nil ? nil : (variable.key, keyPath)
+        if let variable = root as? PredicateExpressions.Variable<Root.Output>, collection == nil, !(type is any RawRepresentable.Type) {
+            return query.scopes[variable.key] == nil ? nil : (variable.key, property)
         }
         // A raw-value enum is stored as its raw value, so its `rawValue` reads the enum's own JSON. Only a
         // `CaseIterable` one: a stored type must list its cases, and the key path's own placeholder finds no path for
         // it, since its schema lists the cases where the raw type's does not.
-        if let raw = Root.Output.self as? any (RawRepresentable & CaseIterable).Type, readsRawValue(of: raw) {
+        if let raw = type as? any (RawRepresentable & CaseIterable).Type, readsRawValue(of: raw) {
             return query.read(root)
         }
         // Of text or a collection, only an array's `first` is stored where its key path finds it.
-        if let collection, keyPath as AnyKeyPath != collection.firstKeyPath { return nil }
+        if let collection, property != collection.firstKeyPath { return nil }
         guard let root = query.read(root) else { return nil }
-        return root.keyPath.appending(path: keyPath).map { (keyPath: AnyKeyPath) -> PredicateSQL.Read in (root.variable, keyPath) }
+        // The stored array's own `first`, where this one is of an array of ``Fields``.
+        let stored: AnyKeyPath = collection.flatMap { (_: any Counted.Type) -> AnyKeyPath? in (Swift.type(of: root.keyPath).valueType as? any Counted.Type)?.firstKeyPath } ?? property
+        return root.keyPath.appending(path: stored).map { (keyPath: AnyKeyPath) -> PredicateSQL.Read in (root.variable, keyPath) }
     }
 
     /// The stored value this reads, or the `count` or `isEmpty` of one.
     fileprivate func sql(in query: inout PredicateSQL) throws -> String {
         guard isCounting, let collection else {
             guard let read = read(in: &query) else {
-                throw query.unsupported(because: "reads \(Output.self) from a \(Root.Output.self) that is not stored")
+                throw query.unsupported(because: "reads \(Output.self) from a \(property.map { (property: AnyKeyPath) -> Any.Type in type(of: property).rootType } ?? Root.Output.self) that is not stored")
             }
             return try query.sql(of: read)
         }
-        let isEmpty: Bool = keyPath as AnyKeyPath == collection.isEmptyKeyPath
+        let isEmpty: Bool = property == collection.isEmptyKeyPath
         if let held: String = try query.holding(root, as: nil, for: isEmpty ? .test : .count, where: { (_: inout PredicateSQL, _: String) -> [String] in [] }) {
             return isEmpty ? "(NOT \(held))" : held
         }
         guard let root = query.read(root) else { throw query.unsupported(because: "counts a \(Root.Output.self) that is not stored") }
-        if Root.Output.self == String.self {
+        if collection == String.self {
             let value: String = try query.sql(of: root)
             // Characters, as `String.count` counts them, where SQLite's `length()` counts scalars.
             return isEmpty ? "(\(value) IS '')" : "character_count(\(value))"
         }
         let list: String = try query.list(root)
-        let count: String = Root.Output.self is any SQLObject.Type
+        let count: String = collection is any SQLObject.Type
             ? "(SELECT count(*) FROM \(PredicateSQL.each)(\(list)))"
             : "json_array_length(\(list))"
         return isEmpty ? "(\(count) = 0)" : count
@@ -1392,12 +1445,16 @@ extension PredicateExpressions.OptionalFlatMap: SQLExpression {
     private func unwrap(_ wrapped: Any, in query: inout PredicateSQL) -> PredicateSQL.Read? {
         // A relationship's value is in no JSON of this one.
         guard let wrapped = query.read(wrapped), let scope = query.scopes[wrapped.variable], (try? query.relation(wrapped)) == nil else { return nil }
+        /// `keyPath`, from a value of `type`, from the optional that holds one.
+        func chained<Value>(_ keyPath: AnyKeyPath, on type: Value.Type) -> AnyKeyPath? {
+            (keyPath as? PartialKeyPath<Value>).map { (keyPath: PartialKeyPath<Value>) -> AnyKeyPath in \Optional<Value>.[chaining: keyPath] }
+        }
+        // The type stored, which `Wrapped` can be the ``Fields`` of.
+        guard let type: Any.Type = (type(of: wrapped.keyPath).valueType as? any OptionalType.Type)?.wrappedType else { return nil }
         let parent: (AnyKeyPath) -> JSONRepresentation.Path? = scope.path
         query.scopes[variable.key] = PredicateSQL.Scope(
             path: { (keyPath: AnyKeyPath) -> JSONRepresentation.Path? in
-                (keyPath as? PartialKeyPath<Wrapped>)
-                    .flatMap { (keyPath: PartialKeyPath<Wrapped>) -> AnyKeyPath? in wrapped.keyPath.appending(path: \Optional<Wrapped>.[chaining: keyPath]) }
-                    .flatMap(parent)
+                chained(keyPath, on: type).flatMap { (chained: AnyKeyPath) -> AnyKeyPath? in wrapped.keyPath.appending(path: chained) }.flatMap(parent)
             },
             prefix: scope.prefix,
             document: scope.document,
@@ -1441,7 +1498,10 @@ extension PredicateExpressions.ForcedUnwrap: SQLExpression {
     fileprivate func read(in query: inout PredicateSQL) -> PredicateSQL.Read? {
         // A placeholder holds no related value.
         guard query.unwraps, let inner = query.read(inner), (try? query.relation(inner)) == nil else { return nil }
-        return inner.keyPath.appending(path: \Optional<Wrapped>.unsafelyUnwrapped).map { (keyPath: AnyKeyPath) -> PredicateSQL.Read in
+        /// `!` on an optional `type`, the one stored, which `Wrapped` can be the ``Fields`` of.
+        func unwrapping<Value>(_ type: Value.Type) -> AnyKeyPath { \Optional<Value>.unsafelyUnwrapped }
+        guard let type: Any.Type = (type(of: inner.keyPath).valueType as? any OptionalType.Type)?.wrappedType else { return nil }
+        return inner.keyPath.appending(path: unwrapping(type)).map { (keyPath: AnyKeyPath) -> PredicateSQL.Read in
             (inner.variable, keyPath)
         }
     }

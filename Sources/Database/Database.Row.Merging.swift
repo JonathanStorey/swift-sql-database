@@ -148,14 +148,11 @@ extension Database.Row {
                     }
                 }
                 if changed { return false }
-                // The checkout as the app's type writes it. One the type cannot read is replaced by the edit.
-                guard let checkout: any Codable = try? decoder.decode(entry.type, from: ancestor) else { return false }
-                let projected: Data = try JSONBEncoder().encode(checkout)
-                if projected == edited { return true }
-                // A dictionary may encode its keys in another order, which keeps the length; compared as values, the
-                // order does not count.
-                guard projected.count == edited.count else { return false }
-                return try decoder.decode(JSONRepresentation.self, from: projected) == decoder.decode(JSONRepresentation.self, from: edited)
+                // The checkout as the app's type reads it: its schema compares the two as the same value. One the type
+                // cannot read is replaced by the edit.
+                let checkout: JSONRepresentation = try decoder.decode(JSONRepresentation.self, from: ancestor)
+                guard entry.schema.contains(checkout) else { return false }
+                return try entry.schema.reads(checkout, asTheSameAs: decoder.decode(JSONRepresentation.self, from: edited))
             }()
             // Saving it again still settles a merge with the server that failed.
             if unchanged, failure == nil || base == nil { return nil }
@@ -209,27 +206,19 @@ extension Database.Row {
         }
 
         // A value written as the app encoded it is valid by construction, and its key was made from its own id. A merged
-        // or completed one, now or as the draft last followed a save, must still decode as the app's type with this row's id, or the app would write data it
-        // cannot read back. Whether the type describes the value whole decides the stamp.
+        // or completed one, now or as the draft last followed a save, must still read as the app's type, by its schema,
+        // with this row's id, or the app would write data it cannot read back. Whether the schema models the value whole
+        // decides the stamp.
         var describes: Bool = true
         let isMerged: Bool = merged || (draft.schema == Self.merged && !carried)
         if isMerged || carried, let value {
-            do {
-                if isMerged {
-                    // The other side may have added or removed fields the type does not model.
-                    let checked: (value: any Codable, readsEveryKey: Bool) = try decoder.decode(entry.type, checking: value)
-                    guard Self.matches(checked.value, id: id) else { throw Database.Failure.schemaMismatch }
-                    describes = checked.readsEveryKey
-                } else {
-                    // A completed draft holds the fields just carried, which the type does not read, so it is never
-                    // stamped and its keys need no counting.
-                    let carriedValue: any Codable = try decoder.decode(entry.type, from: value)
-                    guard Self.matches(carriedValue, id: id) else { throw Database.Failure.schemaMismatch }
-                    describes = false
-                }
-            } catch {
-                throw Database.Failure.schemaMismatch
-            }
+            let json: JSONRepresentation
+            do { json = try decoder.decode(JSONRepresentation.self, from: value) } catch { throw Database.Failure.schemaMismatch }
+            // The other side may have added or removed fields the type does not model.
+            let read: (reads: Bool, readsEveryKey: Bool) = entry.schema.reading(json)
+            guard read.reads, entry.identity.matches(json, id: id) else { throw Database.Failure.schemaMismatch }
+            // A completed draft holds the fields just carried, which the type does not read, so it is never stamped.
+            describes = isMerged && read.readsEveryKey
         }
         // Stamped only once the value's own id is known to be this row's key: a stamped row is read without either check.
         var written: Database.Row = self
@@ -288,11 +277,11 @@ extension Database.Row {
         return (try? ID(id: key)) == id
     }
 
-    /// Whether `bytes` decode as `entry`'s type with an id other than this row's key, as a server's version naming
-    /// another record does. Bytes that do not decode are not a mismatch of ids.
+    /// Whether `bytes` hold an id other than this row's key where `entry`'s type writes it, as a server's version naming
+    /// another record does. Bytes that are not JSON, or a type whose id has no path, are not a mismatch of ids.
     private func mismatches(_ bytes: Data, using entry: Database.Schema) -> Bool {
-        guard let model: any Codable = try? JSONBDecoder().decode(entry.type, from: bytes) else { return false }
-        return !Self.matches(model, id: id)
+        guard let json: JSONRepresentation = try? JSONBDecoder().decode(JSONRepresentation.self, from: bytes) else { return false }
+        return !entry.identity.matches(json, id: id)
     }
 
     /// Whether the row must be settled before `entry`'s type reads it: stamped with another schema or none, waiting
@@ -303,7 +292,7 @@ extension Database.Row {
 
     /// The stored row's value as `type`, settled in memory without writing anything, or nil when deleted, unreadable,
     /// or another record's. A draft keeps its checkout in `base`, so a context decodes drafts directly instead.
-    func read<T: Codable & SendableMetatype>(_ type: T.Type, using entry: Database.Schema) -> T? {
+    func read<T: Codable>(_ type: T.Type, using entry: Database.Schema) -> T? {
         guard needsResolution(using: entry) else { return try? decode(type, assets: entry.assets) }
         return resolve(as: type, using: entry).value
     }
@@ -311,9 +300,40 @@ extension Database.Row {
     /// The row settled as `type` reads it, and its value: a merge the server left waiting is made, and the value is
     /// checked to decode as `type` with the row's own id, then stamped when the type reads every field. A failure is
     /// stamped on the row instead, keeping the edit made here and its ancestor. Nothing is written: the caller does.
-    private func resolve<T: Codable & SendableMetatype>(
+    ///
+    /// The type has the last word: a stamped row is checked too, as the schema that stamped it knows neither what the type's
+    /// own `init(from:)` refuses nor an id that no field is.
+    func resolve<T: Codable>(
         as type: T.Type, using entry: Database.Schema
     ) -> (row: Self, value: T?) {
+        resolve(using: entry, reading: { (bytes: Data, counts: Bool) throws -> (value: T, readsEveryKey: Bool) in
+            let decoder: JSONBDecoder = JSONBDecoder(assets: entry.assets)
+            return counts ? try decoder.decode(type, checking: bytes) : (value: try decoder.decode(type, from: bytes), readsEveryKey: true)
+        }, matches: { (value: T) -> Bool in Self.matches(value, id: id) }, unsettled: { () -> T? in try? decode(type, assets: entry.assets) })
+    }
+
+    /// The row settled as ``resolve(as:using:)`` settles it, for a writer or a checkout that needs only its bytes: a
+    /// row already settled is returned as it is. The value is checked by `entry`'s schema and identity, so neither
+    /// needs the type, and whatever runs this, such as a session's download, need not be where the type may be used.
+    func resolved(using entry: Database.Schema) -> Self {
+        guard needsResolution(using: entry) else { return self }
+        return resolve(using: entry, reading: { (bytes: Data, counts: Bool) throws -> (value: JSONRepresentation, readsEveryKey: Bool) in
+            let json: JSONRepresentation = try JSONBDecoder().decode(JSONRepresentation.self, from: bytes)
+            let read: (reads: Bool, readsEveryKey: Bool) = entry.schema.reading(json)
+            guard read.reads else { throw Database.Failure.schemaMismatch }
+            return (value: json, readsEveryKey: !counts || read.readsEveryKey)
+        }, matches: { (json: JSONRepresentation) -> Bool in entry.identity.matches(json, id: id) }, unsettled: { () -> JSONRepresentation? in nil }).row
+    }
+
+    /// The row settled, and its value as `read` reads it: `read` is given the bytes and whether to count the keys it
+    /// reads, `matches` tells whether what it read has the row's own id, and `unsettled` reads the row as it was, for a
+    /// merge that cannot be made.
+    private func resolve<Value>(
+        using entry: Database.Schema,
+        reading read: (Data, Bool) throws -> (value: Value, readsEveryKey: Bool),
+        matches: (Value) -> Bool,
+        unsettled: () -> Value?
+    ) -> (row: Self, value: Value?) {
         var row: Database.Row = self
         if needsMerge {
             // A version naming another record would merge its fields into this one under this id.
@@ -322,47 +342,33 @@ extension Database.Row {
                 return mismatches(bytes, using: entry)
             }) {
                 row.failure = .schemaMismatch
-                return (row, try? decode(type, assets: entry.assets))
+                return (row, unsettled())
             }
             do throws(Database.Failure) { try row.merge(using: entry) }
             catch { row.failure = error }
         }
         guard let bytes: Data = row.value else { return (row, nil) }
         do {
-            let decoded: T
-            var describes: Bool = row.schema == entry.id
-            if describes {
-                decoded = try JSONBDecoder(assets: entry.assets).decode(type, from: bytes)
-            } else {
-                // An unknown field requires preserving the original document on the next edit.
-                let checked: (value: T, readsEveryKey: Bool) = try JSONBDecoder(assets: entry.assets).decode(type, checking: bytes)
-                decoded = checked.value
-                describes = checked.readsEveryKey
-            }
-            guard Self.matches(decoded, id: id) else { throw Database.Failure.schemaMismatch }
+            // An unknown field requires preserving the original document on the next edit.
+            let isStamped: Bool = row.schema == entry.id
+            let checked: (value: Value, readsEveryKey: Bool) = try read(bytes, !isStamped)
+            guard matches(checked.value) else { throw Database.Failure.schemaMismatch }
             // Stamped only once the value's own id is this row's key: a stamped row is read without either check.
-            if describes { row.schema = entry.id }
+            if isStamped || checked.readsEveryKey { row.schema = entry.id }
             if !row.needsMerge, row.failure == .schemaMismatch { row.failure = nil }
-            return (row, decoded)
+            return (row, checked.value)
         } catch {
             // An unreadable merge must never replace a readable local edit or lose its ancestor.
             if needsMerge, row.value != value {
                 row = self
                 row.failure = .schemaMismatch
-                return (row, try? decode(type, assets: entry.assets))
+                return (row, unsettled())
             }
             row.schema = nil
             // Broken whatever the type is what the row says already.
             if row.failure != .invalidData { row.failure = .schemaMismatch }
             return (row, nil)
         }
-    }
-
-    /// The row settled as ``resolve(as:using:)`` settles it, for a writer or a checkout that needs only its bytes: a
-    /// row already settled is returned without decoding.
-    func resolved(using entry: Database.Schema) -> Self {
-        guard needsResolution(using: entry) else { return self }
-        return resolve(as: entry.type, using: entry).row
     }
 
     /// Settles a merge the server left waiting, ``needsMerge``: merges `ours` with `theirs` from `base` as `entry`'s type does,
@@ -431,10 +437,12 @@ extension Database.Row {
 extension Database.Row {
     /// Whether a schema stamp on the row holds: unstamped by `entry`, deleted, or a value that decodes as its type,
     /// whose every field the type reads, and whose own id is the row's key. A stamped row is read without these
-    /// checks, so debug builds assert this wherever a row is written.
+    /// checks, so debug builds assert this wherever a row is written. What only the type can tell is not among them: see
+    /// ``resolve(as:using:)``.
     func stampHolds(using entry: Database.Schema) -> Bool {
         guard schema == entry.id, let value else { return true }
-        guard let checked: (value: any Codable, readsEveryKey: Bool) = try? JSONBDecoder().decode(entry.type, checking: value) else { return false }
-        return checked.readsEveryKey && Self.matches(checked.value, id: id)
+        guard let json: JSONRepresentation = try? JSONBDecoder().decode(JSONRepresentation.self, from: value) else { return false }
+        let read: (reads: Bool, readsEveryKey: Bool) = entry.schema.reading(json)
+        return read.reads && read.readsEveryKey && entry.identity.matches(json, id: id)
     }
 }

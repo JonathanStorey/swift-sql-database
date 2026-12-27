@@ -31,7 +31,30 @@ struct Counter: Codable, Equatable, Identifiable {
         #expect(entry.schema == schema)
         #expect(entry.id == schema.id)
         #expect(entry.table == "Person")
-        #expect(ObjectIdentifier(entry.type) == ObjectIdentifier(Person.self))
+    }
+
+    struct Crate: Codable, Identifiable {
+        var id: Int
+        @References(deleteRule: .deleteOrphans) var labels: [Label]
+    }
+
+    struct Label: Codable, Identifiable {
+        var id: String
+        @Reference var maker: Maker?
+    }
+
+    struct Maker: Codable, Identifiable {
+        var id: Int
+    }
+
+    /// A relationship's rules reach the type it refers to by its table, so that type's schema is inferred with the one that
+    /// refers to it, and the types that one refers to in turn, for any connection to find without the type.
+    @Test func theTypesARelationshipRefersToAreInferredWithIt() throws {
+        let crate: Database.Schema = try Database.schema(for: Crate.self)
+        #expect(crate.relationships["labels"]?.target == Database.tableName(for: Label.self))
+        let connection: Database.Connection = Database.Connection(handle: nil)
+        #expect(connection.schema(table: Database.tableName(for: Label.self))?.relationships["maker"]?.target == Database.tableName(for: Maker.self))
+        #expect(connection.schema(table: Database.tableName(for: Maker.self))?.table == Database.tableName(for: Maker.self))
     }
 
     @Test func twoTypesOfOneShapeShareAnIdButNotATable() throws {
@@ -52,8 +75,8 @@ struct Counter: Codable, Equatable, Identifiable {
     // MARK: Registering
 
     /// The types registered on `database`'s connection.
-    func registered(in database: Database) -> [ObjectIdentifier: Database.Schema] {
-        database.connection.withLock { (connection: inout Database.Connection) -> [ObjectIdentifier: Database.Schema] in connection.schemas }
+    func registered(in database: Database) -> [String: Database.Schema] {
+        database.connection.withLock { (connection: inout Database.Connection) -> [String: Database.Schema] in connection.schemas }
     }
 
     @Test func registeringKeepsEachTypeOnItsConnection() throws {
@@ -63,10 +86,10 @@ struct Counter: Codable, Equatable, Identifiable {
         try database.register(Shelf.self, Bin.self)
         // Registering again does nothing.
         try database.register(Shelf.self)
-        let kept: [ObjectIdentifier: Database.Schema] = registered(in: database)
+        let kept: [String: Database.Schema] = registered(in: database)
         #expect(kept.count == 2)
-        #expect(kept[ObjectIdentifier(Shelf.self)]?.table == Database.tableName(for: Shelf.self))
-        #expect(kept[ObjectIdentifier(Bin.self)]?.table == Database.tableName(for: Bin.self))
+        #expect(kept[Database.tableName(for: Shelf.self)]?.table == Database.tableName(for: Shelf.self))
+        #expect(kept[Database.tableName(for: Bin.self)]?.table == Database.tableName(for: Bin.self))
         // Another database knows nothing of them.
         #expect(registered(in: try Database()).isEmpty)
     }
@@ -86,7 +109,7 @@ struct Counter: Codable, Equatable, Identifiable {
         #expect(registered(in: database).isEmpty)
         context.insert(Counter(id: 1, views: Counter.Views(rawValue: 4)))
         try context.save()
-        #expect(registered(in: database)[ObjectIdentifier(Counter.self)] != nil)
+        #expect(registered(in: database)[Database.tableName(for: Counter.self)] != nil)
         let stored: Database.Row = try #require(try database.fetch(id: .number("1"), in: table))
         #expect(try stored.decode(Counter.self).views.rawValue == 4)
         #expect(stored.needsUpload)
@@ -97,7 +120,7 @@ struct Counter: Codable, Equatable, Identifiable {
         #expect(registered(in: database).isEmpty)
         database.mainContext.insert(DatabaseTests.person)
         try database.mainContext.save()
-        #expect(registered(in: database)[ObjectIdentifier(Person.self)]?.id == (try Database.schema(for: Person.self).id))
+        #expect(registered(in: database)[Database.tableName(for: Person.self)]?.id == (try Database.schema(for: Person.self).id))
     }
 
     @Test func aRolledBackRegistrationIsForgotten() throws {

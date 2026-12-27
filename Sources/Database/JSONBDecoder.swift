@@ -80,9 +80,6 @@ final class JSONBDecoding: Decoder, SingleValueDecodingContainer {
 
     /// Whether keyed containers count their entries and the keys read, for `decode(_:checking:)`.
     var counts: Bool = false
-    /// The id of each `Identifiable` element read from an array, by the offset where it starts, while
-    /// ``JSONBDecoder/complete(_:from:using:)`` matches elements by id; nil otherwise.
-    var identities: [Int: AnyHashable]? = nil
     /// The offsets of the entries of every object a keyed container was made for, while counting.
     var entries: Set<Int> = []
     /// The offsets of the entries whose keys were read, while counting: a key read twice counts once.
@@ -729,11 +726,6 @@ private struct JSONBUnkeyedContainer: UnkeyedDecodingContainer {
     private mutating func next<T: Decodable>(_ type: T.Type) throws -> T {
         let element: JSONBElement = try peek(type)
         let value: T = try decoding.read(type, from: element, at: path)
-        if decoding.identities != nil, let item: any Identifiable = value as? any Identifiable {
-            // Opened, as only a concrete `Identifiable` names its `ID`.
-            func identity<I: Identifiable>(_ item: I) -> AnyHashable { AnyHashable(item.id) }
-            decoding.identities?[offset] = identity(item)
-        }
         advance(past: element)
         return value
     }

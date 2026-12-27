@@ -15,7 +15,7 @@ import Testing
     }
 
     /// The value with `id`, read and written through the environment's context.
-    @MainActor @propertyWrapper struct Stored<Value: Codable & Identifiable & SendableMetatype>: DynamicProperty where Value.ID: Encodable {
+    @MainActor @propertyWrapper struct Stored<Value: Codable & Identifiable>: DynamicProperty where Value.ID: Encodable {
         @Environment(Database.Context.self) private var context
         let id: Value.ID
 
