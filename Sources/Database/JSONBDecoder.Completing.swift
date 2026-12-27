@@ -37,12 +37,12 @@ extension JSONBDecoder {
                 // read where the schema's identity says the element type writes it, so computed ids that one field
                 // holds, and coding keys, are the type's own.
                 func items(of array: JSONBElement, in version: JSONBDecoding, using inner: JSONSchema) throws -> [(start: Int, value: JSONBElement, id: AnyHashable?)] {
-                    let title: String? = inner.objectTitle
+                    let anchor: String? = inner.objectAnchor
                     var items: [(start: Int, value: JSONBElement, id: AnyHashable?)] = []
                     var offset: Int = array.payload.lowerBound
                     while offset < array.payload.upperBound {
                         let value: JSONBElement = try version.element(at: offset, end: array.payload.upperBound, codingPath: [])
-                        let id: AnyHashable? = value.type == ElementType.object ? entry.identity.id(of: try version.representation(value, at: []), title: title) : nil
+                        let id: AnyHashable? = value.type == ElementType.object ? entry.identity.id(of: try version.representation(value, at: []), anchor: anchor) : nil
                         items.append((start: offset, value: value, id: id))
                         offset = value.payload.upperBound
                     }

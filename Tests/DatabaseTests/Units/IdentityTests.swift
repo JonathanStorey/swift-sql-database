@@ -69,9 +69,9 @@ import Versioning
         let line: JSONRepresentation = ["section": 1, "number": 2, "isDraft": false, "text": "A"]
         var edited: JSONRepresentation = line
         edited[["text"]] = "B"
-        #expect(identity.id(of: line, title: "Line") == identity.id(of: edited, title: "Line"))
+        #expect(identity.id(of: line, anchor: "Line") == identity.id(of: edited, anchor: "Line"))
         edited[["isDraft"]] = true
-        #expect(identity.id(of: line, title: "Line") != identity.id(of: edited, title: "Line"))
+        #expect(identity.id(of: line, anchor: "Line") != identity.id(of: edited, anchor: "Line"))
     }
 
     @Test func aTypeWithoutIdsHasNone() {
@@ -79,5 +79,36 @@ import Versioning
         #expect(!identity.isIdentifiable)
         #expect(identity.elements.isEmpty)
         #expect(identity.matches(["text": "A"], id: "anything"))
+    }
+
+    struct Record: Codable, Identifiable {
+        enum CodingKeys: String, CodingKey { case key = "remote_key", shelf }
+        var key: String
+        var shelf: Int
+        var id: String { "record-\(shelf)/" + key }
+    }
+
+    /// Its id is no field and no text of its fields.
+    struct Hashed: Codable, Identifiable {
+        var name: String
+        var id: Int { name.utf8.reduce(0) { ($0 &* 31) &+ Int($1) } }
+    }
+
+    @Test func textMadeOfFieldsIsSpelledFromThem() {
+        let identity: Database.Identity = Database.Identity(for: Record.self)
+        #expect(identity.root == nil)
+        #expect(identity.template == [.text("record-"), .field(["shelf"]), .text("/"), .field(["remote_key"])])
+        #expect(identity.verifies)
+        #expect(identity.matches(["remote_key": "a", "shelf": 3], id: "record-3/a"))
+        #expect(identity.matches(["remote_key": "a", "shelf": .number("3.0")], id: "record-3/a"))
+        #expect(!identity.matches(["remote_key": "b", "shelf": 3], id: "record-3/a"))
+    }
+
+    /// An id its JSON cannot tell is left for its type to check, and no row of it is stamped without the type.
+    @Test func anIdNoFieldTellsIsNotVerified() {
+        let identity: Database.Identity = Database.Identity(for: Hashed.self)
+        #expect(identity.root == nil && identity.template == nil)
+        #expect(!identity.verifies)
+        #expect(identity.matches(["name": "a"], id: .number("1")))
     }
 }
