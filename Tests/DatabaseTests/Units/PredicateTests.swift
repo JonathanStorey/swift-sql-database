@@ -91,7 +91,7 @@ struct Item: Codable, Equatable, Identifiable, Sendable {
 
     /// Checks that a context's list fetch selects, by `predicate`, exactly the `values`, all stored in `database`,
     /// that Swift's `evaluate` accepts.
-    static func check<T: Codable & Identifiable & SendableMetatype>(
+    static func check<T: Codable & Identifiable>(
         _ predicate: Predicate<T>, among values: [T], in database: Database, sourceLocation: SourceLocation = #_sourceLocation
     ) throws where T.ID: Hashable & Encodable {
         let selected: Set<T.ID> = Set(Database.Context(database).fetch(T.self, where: predicate).map(\.id))
@@ -328,7 +328,7 @@ struct Item: Codable, Equatable, Identifiable, Sendable {
 
     /// Checks that a context's list fetch sorts `values`, stored in `database` under integer ids, by `descriptor`,
     /// then by id, exactly as `sorted(using:)` does.
-    static func check<T: Codable & Identifiable & SendableMetatype>(
+    static func check<T: Codable & Identifiable>(
         _ descriptor: SortDescriptor<T>, among values: [T], in database: Database, sourceLocation: SourceLocation = #_sourceLocation
     ) throws where T.ID == Int {
         let sorted: [Int] = Database.Context(database).fetch(T.self, sortedBy: [descriptor]).map(\.id)

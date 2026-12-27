@@ -31,7 +31,6 @@ struct Counter: Codable, Equatable, Identifiable {
         #expect(entry.schema == schema)
         #expect(entry.id == schema.id)
         #expect(entry.table == "Person")
-        #expect(ObjectIdentifier(entry.type) == ObjectIdentifier(Person.self))
     }
 
     struct Crate: Codable, Identifiable {

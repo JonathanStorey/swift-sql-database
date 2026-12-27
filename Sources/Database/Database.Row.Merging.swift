@@ -293,7 +293,7 @@ extension Database.Row {
 
     /// The stored row's value as `type`, settled in memory without writing anything, or nil when deleted, unreadable,
     /// or another record's. A draft keeps its checkout in `base`, so a context decodes drafts directly instead.
-    func read<T: Codable & SendableMetatype>(_ type: T.Type, using entry: Database.Schema) -> T? {
+    func read<T: Codable>(_ type: T.Type, using entry: Database.Schema) -> T? {
         guard needsResolution(using: entry) else { return try? decode(type, assets: entry.assets) }
         return resolve(as: type, using: entry).value
     }
@@ -301,7 +301,7 @@ extension Database.Row {
     /// The row settled as `type` reads it, and its value: a merge the server left waiting is made, and the value is
     /// checked to decode as `type` with the row's own id, then stamped when the type reads every field. A failure is
     /// stamped on the row instead, keeping the edit made here and its ancestor. Nothing is written: the caller does.
-    private func resolve<T: Codable & SendableMetatype>(
+    private func resolve<T: Codable>(
         as type: T.Type, using entry: Database.Schema
     ) -> (row: Self, value: T?) {
         resolve(using: entry, reading: { (bytes: Data, counts: Bool) throws -> (value: T, readsEveryKey: Bool) in

@@ -240,7 +240,7 @@ import Versioning
     }
 
     /// A row of note 1 holding `value` as `ours`, stamped with the schema of `type`, as another version wrote it.
-    func row<T: Codable & SendableMetatype>(_ value: Data, of type: T.Type) throws -> Database.Row {
+    func row<T: Codable>(_ value: Data, of type: T.Type) throws -> Database.Row {
         Database.Row(id: .number("1"), schema: try Database.schema(for: type).id, modified: Date(), ours: value)
     }
 

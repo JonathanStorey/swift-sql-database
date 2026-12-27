@@ -381,13 +381,13 @@ extension Database.Connection {
         guard let predicate, !predicate.related.isEmpty else { return "" }
         let document: String = Database.Connection.document
         var tables: [String] = [Database.Relationship.table]
-        for (type, _): (any (Codable & SendableMetatype).Type, [String]) in predicate.related {
+        for (type, _): (any Codable.Type, [String]) in predicate.related {
             let table: String = Database.tableName(for: type)
             if !tables.contains(table) { tables.append(table) }
         }
         let shown: [String] = try tables.map { (table: String) throws -> String in
             let isRelationship: Bool = table == Database.Relationship.table
-            let isServed: Bool = try !isRelationship && predicate.related.contains { (type: any (Codable & SendableMetatype).Type, columns: [String]) throws -> Bool in
+            let isServed: Bool = try !isRelationship && predicate.related.contains { (type: any Codable.Type, columns: [String]) throws -> Bool in
                 try Database.tableName(for: type) == table && !columns.isEmpty && isIndexed([columns[0]], of: table)
             }
             // Only one with both ends is a relationship.
@@ -420,7 +420,7 @@ extension Database.Connection {
     /// without a limit, skipping the rows already read, as the id breaks every tie in its order.
     ///
     /// - Returns: Whether a page went through more values along its sort than indexes on the sides of its `||` would have found.
-    @discardableResult mutating func forEachValue<T: Decodable & Identifiable & SendableMetatype>(
+    @discardableResult mutating func forEachValue<T: Decodable & Identifiable>(
         of type: T.Type, in table: String, where predicate: PredicateSQL?, orderedBy order: [String] = [], limit: Int? = nil, _ body: (Database.Row.ID, T) -> Void
     ) throws -> Bool where T.ID: Encodable {
         guard let handle: OpaquePointer = handle else { throw DatabaseError.closed }
@@ -484,7 +484,7 @@ extension Database.Connection {
     ///
     /// One statement, bound and stepped once for each: faster than one query for all of them, which would keep their order and
     /// find each again by its id.
-    mutating func forEachValue<T: Decodable & Identifiable & SendableMetatype>(of type: T.Type, ids: [String], in table: String, _ body: (Int, T?) -> Void) throws where T.ID: Encodable {
+    mutating func forEachValue<T: Decodable & Identifiable>(of type: T.Type, ids: [String], in table: String, _ body: (Int, T?) -> Void) throws where T.ID: Encodable {
         let decoder: JSONBDecoder = JSONBDecoder(assets: schemas[Database.tableName(for: type)]?.assets)
         let linking: Linking? = Linking.current
         try forEachRow(ids: ids, in: table, selecting: Database.Connection.document) { (index: Int, row: (key: Database.Row.ID, statement: OpaquePointer)?) -> Void in

@@ -41,7 +41,7 @@
 ///
 /// It belongs on the stored value itself, not on a struct nested in one.
 @propertyWrapper
-public struct References<Target: Codable & Identifiable & SendableMetatype> where Target.ID: Codable {
+public struct References<Target: Codable & Identifiable> where Target.ID: Codable {
     /// The value this belongs to, once a context has inserted or fetched it. A fetched value's relationships share one.
     let origin: Origin
     /// The property's name in the value's JSON, or nil in a value made in code, whose `origin` learns it.
@@ -68,7 +68,7 @@ public struct References<Target: Codable & Identifiable & SendableMetatype> wher
     ///
     /// Only one of the two sides names the other. The first use of the type traps when `inverse` is not a relationship, refers
     /// to another type, names another side itself, or is named twice.
-    public init<Source: Codable & Identifiable & SendableMetatype>(from inverse: KeyPath<Target, Source?>) where Source.ID: Codable {
+    public init<Source: Codable & Identifiable>(from inverse: KeyPath<Target, Source?>) where Source.ID: Codable {
         self.init(origin: Self.origin(inverse: { () throws -> Database.Inverse in try Self.inverse(inverse) }), property: nil)
     }
 
@@ -77,7 +77,7 @@ public struct References<Target: Codable & Identifiable & SendableMetatype> wher
     ///     @References(from: \Book.tags) var books: [Book]
     ///
     /// Otherwise as ``init(from:)`` with a property that refers to one.
-    public init<Source: Codable & Identifiable & SendableMetatype>(from inverse: KeyPath<Target, [Source]>) where Source.ID: Codable {
+    public init<Source: Codable & Identifiable>(from inverse: KeyPath<Target, [Source]>) where Source.ID: Codable {
         self.init(origin: Self.origin(inverse: { () throws -> Database.Inverse in try Self.inverse(inverse) }), property: nil)
     }
 

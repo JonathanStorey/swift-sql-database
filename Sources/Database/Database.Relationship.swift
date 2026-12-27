@@ -16,7 +16,7 @@ extension Database {
 
     /// A relationship as its declaration states it: the type it refers to and its table, whether it refers to one value or to
     /// many, what finds its `from:`, if any, and its `deleteRule:`. Heard only while a type is inferred, where its type may be used.
-    typealias Declaration = (target: String, type: any (Codable & SendableMetatype).Type, isToOne: Bool, inverse: (() throws -> Inverse)?, deleteRule: DeleteRule)
+    typealias Declaration = (target: String, type: any Codable.Type, isToOne: Bool, inverse: (() throws -> Inverse)?, deleteRule: DeleteRule)
 
     /// The property a `from:` names: its name, the table it refers to, and whether it has a `from:` of its own.
     typealias Inverse = (property: String, target: String, isAnswer: Bool)
@@ -52,10 +52,10 @@ extension Database {
 
     /// The relationships of `type`, as ``relationships(of:)`` finds them, and the type each refers to, so that their schemas
     /// are inferred with its own.
-    static func relationshipsAndTargets<T: Decodable>(of type: T.Type) throws -> (relationships: RelationshipProperties, targets: [any (Codable & SendableMetatype).Type]) {
+    static func relationshipsAndTargets<T: Decodable>(of type: T.Type) throws -> (relationships: RelationshipProperties, targets: [any Codable.Type]) {
         let table: String = tableName(for: type)
         var relationships: RelationshipProperties = [:]
-        var targets: [any (Codable & SendableMetatype).Type] = []
+        var targets: [any Codable.Type] = []
         for (property, declaration): (String, Declaration) in try declarations(of: type).properties {
             targets.append(declaration.type)
             guard let inverse: Inverse = try declaration.inverse?() else {

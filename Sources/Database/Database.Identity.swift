@@ -49,8 +49,8 @@ extension Database {
                       !found.isEmpty,
                       let tree: JSONRepresentation = try? JSONBDecoder().decode(JSONRepresentation.self, from: JSONBEncoder().encode(recorded.value)) else { return }
                 /// The id of the value at `at` in `value`, as encoding it finds it.
-                func id(at at: JSONRepresentation.Path, in value: T) -> JSONRepresentation? {
-                    (try? JSONBEncoder().identified(in: value))?.first { (item: JSONBEncoding.Identified) -> Bool in Self.path(item.codingPath) == at }?.id
+                func id(at path: JSONRepresentation.Path, in value: T) -> JSONRepresentation? {
+                    (try? JSONBEncoder().identified(in: value))?.first { (item: JSONBEncoding.Identified) -> Bool in Self.path(item.codingPath) == path }?.id
                 }
                 let flags: [JSONRepresentation.Path: T] = Dictionary(recorded.flags.map { (flag: (path: JSONRepresentation.Path, value: T)) -> (JSONRepresentation.Path, T) in (flag.path, flag.value) }, uniquingKeysWith: { (first: T, _: T) -> T in first })
                 for (codingPath, title, original): JSONBEncoding.Identified in found {

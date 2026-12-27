@@ -50,7 +50,7 @@ struct MergeBenchmarks {
         Benchmark.check("Merge: resolve a mixed-schema server merge", nanoseconds: time)
     }
 
-    private func measure<T: Codable & Identifiable & SendableMetatype>(
+    private func measure<T: Codable & Identifiable>(
         _ edited: T, original: String, label: String, unknown: Bool = false, count: Int = 10_000
     ) throws where T.ID: Codable {
         let entry = try Database.schema(for: T.self)

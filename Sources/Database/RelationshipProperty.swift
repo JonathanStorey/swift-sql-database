@@ -8,7 +8,7 @@ import Versioning
 /// What ``Reference`` and ``References`` share: which property of which value each is, learned as a context encodes and decodes
 /// the value.
 protocol RelationshipProperty<Target> {
-    associatedtype Target: Codable & Identifiable & SendableMetatype where Target.ID: Codable
+    associatedtype Target: Codable & Identifiable where Target.ID: Codable
 
     /// Whether the property refers to one value, or to many.
     static var isToOne: Bool { get }
