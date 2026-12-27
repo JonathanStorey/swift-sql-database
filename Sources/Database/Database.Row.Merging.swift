@@ -218,13 +218,13 @@ extension Database.Row {
                 if isMerged {
                     // The other side may have added or removed fields the type does not model.
                     let checked: (value: any Codable, readsEveryKey: Bool) = try decoder.decode(entry.type, checking: value)
-                    guard Self.matches(checked.value, id: id) else { throw Database.Failure.schemaMismatch }
+                    guard try entry.identity.matches(decoder.decode(JSONRepresentation.self, from: value), id: id) else { throw Database.Failure.schemaMismatch }
                     describes = checked.readsEveryKey
                 } else {
                     // A completed draft holds the fields just carried, which the type does not read, so it is never
                     // stamped and its keys need no counting.
-                    let carriedValue: any Codable = try decoder.decode(entry.type, from: value)
-                    guard Self.matches(carriedValue, id: id) else { throw Database.Failure.schemaMismatch }
+                    _ = try decoder.decode(entry.type, from: value)
+                    guard try entry.identity.matches(decoder.decode(JSONRepresentation.self, from: value), id: id) else { throw Database.Failure.schemaMismatch }
                     describes = false
                 }
             } catch {
@@ -288,11 +288,11 @@ extension Database.Row {
         return (try? ID(id: key)) == id
     }
 
-    /// Whether `bytes` decode as `entry`'s type with an id other than this row's key, as a server's version naming
-    /// another record does. Bytes that do not decode are not a mismatch of ids.
+    /// Whether `bytes` hold an id other than this row's key where `entry`'s type writes it, as a server's version naming
+    /// another record does. Bytes that are not JSON, or a type whose id has no path, are not a mismatch of ids.
     private func mismatches(_ bytes: Data, using entry: Database.Schema) -> Bool {
-        guard let model: any Codable = try? JSONBDecoder().decode(entry.type, from: bytes) else { return false }
-        return !Self.matches(model, id: id)
+        guard let json: JSONRepresentation = try? JSONBDecoder().decode(JSONRepresentation.self, from: bytes) else { return false }
+        return !entry.identity.matches(json, id: id)
     }
 
     /// Whether the row must be settled before `entry`'s type reads it: stamped with another schema or none, waiting
@@ -435,6 +435,6 @@ extension Database.Row {
     func stampHolds(using entry: Database.Schema) -> Bool {
         guard schema == entry.id, let value else { return true }
         guard let checked: (value: any Codable, readsEveryKey: Bool) = try? JSONBDecoder().decode(entry.type, checking: value) else { return false }
-        return checked.readsEveryKey && Self.matches(checked.value, id: id)
+        return checked.readsEveryKey && ((try? entry.identity.matches(JSONBDecoder().decode(JSONRepresentation.self, from: value), id: id)) ?? false)
     }
 }

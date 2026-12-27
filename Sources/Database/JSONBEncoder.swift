@@ -38,6 +38,16 @@ struct JSONBEncoder {
         }
         return Data(encoding.bytes)
     }
+
+    /// Each `Identifiable` value in `value`, as encoding it writes them, root first: what ``Database/Identity`` learns from.
+    func identified<T: Encodable>(in value: T) throws -> [JSONBEncoding.Identified] {
+        let encoding: JSONBEncoding = JSONBEncoding()
+        encoding.assets = assets
+        encoding.identified = []
+        try encoding.write(value, at: [])
+        if let error: EncodingError = encoding.containerError { throw error }
+        return encoding.identified ?? []
+    }
 }
 
 /// The encoder's whole state: one growing byte buffer, and the arrays and objects still open in it.
@@ -64,6 +74,11 @@ final class JSONBEncoding: Encoder, SingleValueEncodingContainer {
     let userInfo: [CodingUserInfoKey: Any] = [:]
     /// See ``JSONBEncoder/assets``.
     var assets: Database.Assets? = nil
+    /// Each `Identifiable` value written, while ``JSONBEncoder/identified(in:)`` learns a type's ids; nil otherwise.
+    var identified: [Identified]? = nil
+
+    /// An `Identifiable` value written: where, the title its type's schema has, and its id as JSON.
+    typealias Identified = (codingPath: [any CodingKey], title: String, id: JSONRepresentation)
 
     init() {
         bytes.reserveCapacity(256)
@@ -235,6 +250,13 @@ final class JSONBEncoding: Encoder, SingleValueEncodingContainer {
             let savedLevel: (depth: Int, start: Int)? = levelContainer
             self.codingPath = codingPath()
             levelContainer = nil
+            if identified != nil, let item: any Identifiable = value as? any Identifiable {
+                // Opened, as only a concrete `Identifiable` names its `ID`.
+                func id<I: Identifiable>(of item: I) -> Any { item.id }
+                if let id: any Encodable = id(of: item) as? any Encodable, let json: JSONRepresentation = try? JSONRepresentation(id) {
+                    identified?.append((codingPath: self.codingPath, title: String(describing: T.self), id: json))
+                }
+            }
             defer {
                 self.codingPath = savedPath
                 levelContainer = savedLevel

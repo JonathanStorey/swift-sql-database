@@ -34,18 +34,16 @@ extension JSONBDecoder {
                 var carried: Bool = false
 
                 // An array's elements, each with where it starts and, in an array of `Identifiable` values, its id,
-                // read by decoding the whole version as the type once, so computed ids and coding keys are the type's
-                // own.
-                func items(of array: JSONBElement, in version: JSONBDecoding) throws -> [(start: Int, value: JSONBElement, id: AnyHashable?)] {
-                    if version.identities == nil {
-                        version.identities = [:]
-                        _ = try version.read(entry.type, from: try version.element(at: 0, end: version.bytes.count, codingPath: []), at: [])
-                    }
+                // read where the schema's identity says the element type writes it, so computed ids that one field
+                // holds, and coding keys, are the type's own.
+                func items(of array: JSONBElement, in version: JSONBDecoding, using inner: JSONSchema) throws -> [(start: Int, value: JSONBElement, id: AnyHashable?)] {
+                    let title: String? = inner.objectTitle
                     var items: [(start: Int, value: JSONBElement, id: AnyHashable?)] = []
                     var offset: Int = array.payload.lowerBound
                     while offset < array.payload.upperBound {
                         let value: JSONBElement = try version.element(at: offset, end: array.payload.upperBound, codingPath: [])
-                        items.append((start: offset, value: value, id: version.identities?[offset]))
+                        let id: AnyHashable? = value.type == ElementType.object ? entry.identity.id(of: try version.representation(value, at: []), title: title) : nil
+                        items.append((start: offset, value: value, id: id))
                         offset = value.payload.upperBound
                     }
                     return items
@@ -140,8 +138,8 @@ extension JSONBDecoder {
                             return
                         }
                     }
-                    let before: [(start: Int, value: JSONBElement, id: AnyHashable?)] = try items(of: base, in: old)
-                    let after: [(start: Int, value: JSONBElement, id: AnyHashable?)] = try items(of: edit, in: new)
+                    let before: [(start: Int, value: JSONBElement, id: AnyHashable?)] = try items(of: base, in: old, using: inner)
+                    let after: [(start: Int, value: JSONBElement, id: AnyHashable?)] = try items(of: edit, in: new, using: inner)
                     let identified: Bool = before.contains { (item: (start: Int, value: JSONBElement, id: AnyHashable?)) -> Bool in item.id != nil }
                         || after.contains { (item: (start: Int, value: JSONBElement, id: AnyHashable?)) -> Bool in item.id != nil }
                     var byID: [AnyHashable: JSONBElement] = [:]
