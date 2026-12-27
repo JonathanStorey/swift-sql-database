@@ -418,7 +418,7 @@ extension Database.Context {
                 if drafts.changed.contains(schema.table), let failure: Database.Failure = try drafts.fetch(id: key, in: schema.table)?.failure {
                     return failure
                 }
-                return try drafts.fetch(id: key, in: schema.table, of: "container")?.resolved(using: schema).failure
+                return try drafts.fetch(id: key, in: schema.table, of: "container")?.resolve(as: type, using: schema).row.failure
             }
         }
     }
@@ -431,8 +431,8 @@ extension Database.Context {
     /// the container, such as a refused upload. A value with an id that is not a `T.ID`, as only a server can send, is
     /// left out, since no fetch could name it.
     ///
-    /// It reads the container's last commit, without waiting on a save, and looks through every value of `type`, but
-    /// decodes only those not yet settled, so call it to show what is stuck rather than beside every value.
+    /// It reads the container's last commit, without waiting on a save, and decodes every value of `type`, as only the type
+    /// tells what its own `init(from:)` refuses. So call it to show what is stuck rather than beside every value.
     ///
     /// It traps as ``failure(of:id:)`` does.
     public func failures<T: Codable & Identifiable>(of type: T.Type) -> [T.ID: Database.Failure] where T.ID: Codable {
@@ -442,8 +442,8 @@ extension Database.Context {
                 try drafts.snapshot { (drafts: inout Database.Connection) throws -> [Database.Row.ID: Database.Failure] in
                     let schema: Database.Schema = drafts.draftSchema(for: type)
                     var found: [Database.Row.ID: Database.Failure] = [:]
-                    try drafts.forEachRow(in: schema.table, of: "container", where: Database.Connection.unsettled(schema)) { (row: Database.Row) -> Void in
-                        if let failure: Database.Failure = row.resolved(using: schema).failure { found[row.id] = failure }
+                    try drafts.forEachRow(in: schema.table, of: "container") { (row: Database.Row) -> Void in
+                        if let failure: Database.Failure = row.resolve(as: type, using: schema).row.failure { found[row.id] = failure }
                     }
                     // Read last, as a draft's failure is the one the app sees.
                     try drafts.forEachRow(in: schema.table, where: "failure IS NOT NULL") { (draft: Database.Row) -> Void in
@@ -491,8 +491,24 @@ extension Database.Context {
     /// of `sort` exactly as Swift does, such as one that reads a computed property or sorts by an enum, or when `limit` is
     /// negative. Those are programmer errors, so the first run of the fetch shows them, not a list that is quietly wrong.
     public func fetch<T: Codable & Identifiable>(
-        _ type: T.Type, where predicate: Predicate<T>? = nil, sortedBy sort: [SortDescriptor<T>] = [], limit: Int? = nil
+        _ type: T.Type, where predicate: Predicate<Fields<T>>? = nil, sortedBy sort: [SortDescriptor<T>] = [], limit: Int? = nil
     ) -> [T] where T.ID: Encodable {
+        fetch(type, where: predicate.map { (predicate: Predicate<Fields<T>>) -> Translation in { (isPage: Bool) throws -> PredicateSQL in try PredicateSQL(predicate, on: Database.Connection.document, isPage: isPage) } }, sortedBy: sort, limit: limit)
+    }
+
+    /// As ``fetch(_:where:sortedBy:limit:)``, for a predicate of Foundation's own, such as `#Predicate<Note> { … }`, whose type is not
+    /// isolated to an actor.
+    @_disfavoredOverload
+    public func fetch<T: Codable & Identifiable>(
+        _ type: T.Type, where predicate: Predicate<T>?, sortedBy sort: [SortDescriptor<T>] = [], limit: Int? = nil
+    ) -> [T] where T.ID: Encodable {
+        fetch(type, where: predicate.map { (predicate: Predicate<T>) -> Translation in { (isPage: Bool) throws -> PredicateSQL in try PredicateSQL(predicate, on: Database.Connection.document, isPage: isPage) } }, sortedBy: sort, limit: limit)
+    }
+
+    /// A predicate as SQL, for a query that is sorted and limited or not.
+    private typealias Translation = (_ isPage: Bool) throws -> PredicateSQL
+
+    private func fetch<T: Codable & Identifiable>(_ type: T.Type, where predicate: Translation?, sortedBy sort: [SortDescriptor<T>], limit: Int?) -> [T] where T.ID: Encodable {
         read { () throws -> [T] in
             // SQLite reads a negative limit as none, where `prefix(_:)` traps: neither is what a caller meant.
             if let limit, limit < 0 {
@@ -500,9 +516,7 @@ extension Database.Context {
             }
             let isPage: Bool = !sort.isEmpty && limit != nil
             // Translated before the drafts' lock, so a predicate SQLite cannot run throws without waiting.
-            let condition: PredicateSQL? = try predicate.map { (predicate: Predicate<T>) throws -> PredicateSQL in
-                try PredicateSQL(predicate, on: Database.Connection.document, isPage: isPage)
-            }
+            let condition: PredicateSQL? = try predicate?(isPage)
             let order: [String] = try sort.map { (descriptor: SortDescriptor<T>) throws -> String in
                 guard let term: String = descriptor.sql(on: Database.Connection.document) else {
                     throw DatabaseError(code: SQLITE_MISUSE, message: "A SortDescriptor<\(T.self)> sorts by a value the database cannot order as Swift does, such as a computed property or an enum.")
@@ -550,10 +564,21 @@ extension Database.Context {
     /// tests for equality, then the first value it orders. A list fetch's index that begins with those serves it.
     ///
     /// It traps as ``fetch(_:where:sortedBy:limit:)`` does.
-    public func fetchCount<T: Codable & Identifiable>(_ type: T.Type, where predicate: Predicate<T>? = nil) -> Int where T.ID: Encodable {
+    public func fetchCount<T: Codable & Identifiable>(_ type: T.Type, where predicate: Predicate<Fields<T>>? = nil) -> Int where T.ID: Encodable {
+        fetchCount(type, where: predicate.map { (predicate: Predicate<Fields<T>>) -> Translation in { (_: Bool) throws -> PredicateSQL in try PredicateSQL(predicate, on: Database.Connection.document) } })
+    }
+
+    /// As ``fetchCount(_:where:)``, for a predicate of Foundation's own, such as `#Predicate<Note> { … }`, whose type is not isolated to
+    /// an actor.
+    @_disfavoredOverload
+    public func fetchCount<T: Codable & Identifiable>(_ type: T.Type, where predicate: Predicate<T>?) -> Int where T.ID: Encodable {
+        fetchCount(type, where: predicate.map { (predicate: Predicate<T>) -> Translation in { (_: Bool) throws -> PredicateSQL in try PredicateSQL(predicate, on: Database.Connection.document) } })
+    }
+
+    private func fetchCount<T: Codable & Identifiable>(_ type: T.Type, where predicate: Translation?) -> Int where T.ID: Encodable {
         read { () throws -> Int in
             // As in `fetch(_:where:sortedBy:limit:)`.
-            let condition: PredicateSQL? = try predicate.map { (predicate: Predicate<T>) throws -> PredicateSQL in try PredicateSQL(predicate, on: Database.Connection.document) }
+            let condition: PredicateSQL? = try predicate?(false)
             let table: String = Database.tableName(for: type)
             for columns: [String] in [(condition?.equalities ?? []) + (condition?.orderings.prefix(1) ?? [])] + (condition?.alternatives ?? []) { container.index(columns, on: table) }
             for (related, columns): (any Codable.Type, [String]) in condition?.related ?? [] { container.index(columns, on: Database.tableName(for: related)) }

@@ -39,9 +39,11 @@
 /// Each side holds one value, so giving a passport to another person takes it from the first. When the other side refers to
 /// many, it is a ``References``.
 ///
-/// It belongs on the stored value itself, not on a struct nested in one.
+/// It belongs on the stored value itself, not on a struct nested in one. `Target` must be `Codable` too, as any stored type. The
+/// wrapper cannot ask for it: two types that refer to each other would each wait for Swift to synthesize the other's conformance,
+/// a circular reference when they are main-actor isolated. Every function of a context that takes the property does ask.
 @propertyWrapper
-public struct Reference<Target: Codable & Identifiable> where Target.ID: Codable {
+public struct Reference<Target: Identifiable> where Target.ID: Codable {
     /// The value this belongs to, once a context has inserted or fetched it. A fetched value's relationships share one.
     let owner: Database.Relationship.Owner
     /// The property's name in the value's JSON, or nil in a value made in code, whose `owner` learns it.
@@ -68,7 +70,10 @@ public struct Reference<Target: Codable & Identifiable> where Target.ID: Codable
     ///
     /// Only one of the two sides names the other. The first use of the type traps when `inverse` is not a relationship, refers
     /// to another type, names another side itself, or is named twice.
-    public init<Owner: Codable & Identifiable>(from inverse: KeyPath<Target, Owner?>) where Owner.ID: Codable {
+    ///
+    /// Nothing is asked of `Owner` here, the type this is in: asking for its conformances while Swift still infers them is a
+    /// circular reference when it is main-actor isolated.
+    public init<Owner>(from inverse: KeyPath<Target, Owner?>) {
         self.init(owner: Self.declare(from: inverse))
     }
 
@@ -77,7 +82,7 @@ public struct Reference<Target: Codable & Identifiable> where Target.ID: Codable
     ///     @Reference(from: \Author.books) var author: Author?
     ///
     /// Otherwise as ``init(from:)`` with a property that refers to one.
-    public init<Owner: Codable & Identifiable>(from inverse: KeyPath<Target, [Owner]>) where Owner.ID: Codable {
+    public init<Owner>(from inverse: KeyPath<Target, [Owner]>) {
         self.init(owner: Self.declare(from: inverse))
     }
 

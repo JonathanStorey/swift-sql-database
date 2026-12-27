@@ -1,6 +1,9 @@
 # swift-sql-database tests
 
-Every test is in the `DatabaseTests` target, in four folders:
+`MainActorTests` is an app's own code as Xcode sets it up, main-actor isolated by default: plain structs, related, saved and
+fetched. That it compiles is most of the test, so nothing in it may say `nonisolated`, `Sendable` or `@MainActor`.
+
+Every other test is in the `DatabaseTests` target, in four folders:
 
 - `DatabaseTests/Units`: Unit suites, one subject each, on hand-built rows and single databases. They run on every `swift test`.
 - `DatabaseTests/Scenarios`: Stories of devices syncing through a test server, each named as a sentence. They run on every `swift test`, and are timed with `BENCHMARK=1`.
@@ -8,7 +11,7 @@ Every test is in the `DatabaseTests` target, in four folders:
 - `DatabaseTests/Support`: Samples and SQLite helpers for tests.
 
 ```sh
-swift test                                                             # units and scenarios, debug
+swift test                                                             # both targets: units and scenarios, debug
 BENCHMARK=1 swift test -c release -Xswiftc -enable-testing --filter Benchmarks
 BENCHMARK=1 swift test -c release -Xswiftc -enable-testing --filter Scenarios
 BENCHMARK_MEMORY=1 swift test -c release -Xswiftc -enable-testing --filter streamingSaveMemory

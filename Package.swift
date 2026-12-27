@@ -12,6 +12,13 @@ let swiftSettings: [SwiftSetting] = [
     .enableUpcomingFeature("MemberImportVisibility"),
 ]
 
+/// An app's own settings, as Xcode makes one: every type is main-actor isolated by default, with nothing said of it.
+let appSettings: [SwiftSetting] = swiftSettings + [
+    .defaultIsolation(MainActor.self),
+    .enableUpcomingFeature("InferIsolatedConformances"),
+    .enableUpcomingFeature("NonisolatedNonsendingByDefault"),
+]
+
 // Apple platforms use the SDK's SQLite3 module, which ships with the OS. Linux uses the system SQLite (libsqlite3-dev)
 // through CSQLite. The target is left out of the manifest elsewhere, because Swift Playgrounds cannot build a package
 // that contains a system library, even when a platform condition leaves it unused.
@@ -54,6 +61,11 @@ let package = Package(
                 .product(name: "Versioning", package: "swift-versioning"),
             ] + sqlite,
             swiftSettings: swiftSettings
+        ),
+        .testTarget(
+            name: "MainActorTests",
+            dependencies: ["Database"],
+            swiftSettings: appSettings
         ),
     ] + systemLibraries,
     swiftLanguageModes: [.v6]
