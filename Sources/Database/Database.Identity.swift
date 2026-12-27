@@ -13,9 +13,6 @@ extension Database {
     struct Identity: Sendable, Equatable {
         /// The path of the field that is the stored type's `id`, nil when it is not `Identifiable` or no one field is it.
         var root: JSONRepresentation.Path? = nil
-        /// Whether the stored type's `id` is text, rather than a number or an object, nil when it is not `Identifiable`: a
-        /// server's `"202612"` may be either.
-        var isText: Bool? = nil
         /// The paths of the fields each `Identifiable` object type in it computes its `id` from, inside the object, by the
         /// anchor its schema gives the object, as ``JSONSchema/objectAnchor`` reads it: nil for a type whose id depends on
         /// no field, or for two types of one anchor that do not agree.
@@ -43,7 +40,6 @@ extension Database {
                 for (codingPath, title, original): JSONBEncoding.Identified in found {
                     let at: JSONRepresentation.Path = Self.path(codingPath)
                     if at.isEmpty {
-                        if case .string = original { isText = true } else { isText = false }
                         // The field that is the id whole, found by its unique placeholder. An id made by changing the field,
                         // such as `name.lowercased()`, may still equal the placeholder, so it must also follow values that
                         // such changes show in.
@@ -129,7 +125,7 @@ extension Database {
         /// is, or `value` lacks that field. Whether such a value reads at all is for its schema to say.
         func matches(_ value: JSONRepresentation, id: Database.Row.ID) -> Bool {
             guard let root, let written: JSONRepresentation = value[root] else { return true }
-            return Self.key(written) == Self.key(id)
+            return Database.Row.ID(id: written) == id
         }
 
         /// What tells an element of the `Identifiable` object type `anchor` from another, read from `value`, its JSON: the

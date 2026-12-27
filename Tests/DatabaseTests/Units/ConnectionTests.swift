@@ -12,11 +12,11 @@ import Versioning
 @Suite struct ConnectionTests {
     @Test func reconciliationWritesOnlyWhenNeededAndPropagatesStorageErrors() throws {
         let database = try Database()
-        let schema = try Database.schema(for: Note.self)
+        let schema = try Database.Schema(for: Note.self)
         let note = Note(id: "n1", title: "First")
         database.mainContext.insert(note)
         try database.mainContext.save()
-        let key = Database.Row.ID.string(note.id)
+        let key: Database.Row.ID = note.id
         let stored = try #require(try database.fetch(id: key, in: schema.table))
         try database.transaction { connection in
             let sql = """
@@ -26,7 +26,7 @@ import Versioning
             let result = sqlite3_exec(connection.handle, sql, nil, nil, nil)
             #expect(result == SQLITE_OK)
             // A settled row should never reach the trigger.
-            try connection.reconcile(stored, over: stored, using: schema)
+            try connection.persist(stored.resolved(using: schema, in: nil), over: stored, in: schema.table, hasAssets: false)
         }
 
         let error = #expect(throws: DatabaseError.self) {
@@ -34,16 +34,17 @@ import Versioning
                 var candidate = stored
                 candidate.schema = nil
                 candidate.ours = try JSONBEncoder().encode(Note(id: "n1", title: "Changed"))
-                try connection.reconcile(candidate, over: stored, using: schema)
+                try connection.persist(candidate.resolved(using: schema, in: nil), over: stored, in: schema.table, hasAssets: false)
             }
         }
         #expect(error?.message.contains("reconciliation write rejected") == true)
         #expect(try database.fetch(id: key, in: schema.table) == stored)
     }
 
-    @Test func invalidStoredKeyFailsRegistrationAsADatabaseError() throws {
+    @Test func invalidStoredKeyFailsAMergeAsADatabaseError() throws {
         let database = try Database()
-        let row = try Database.Row(Note(id: "n1", title: "Stored"))
+        var row = try Database.Row(Note(id: "n1", title: "Stored"))
+        row.base = Database.Row.tombstone
         let table = Database.tableName(for: Note.self)
         try database.insert(row, into: table)
         try database.transaction { connection in
@@ -51,14 +52,14 @@ import Versioning
             let result = sqlite3_exec(connection.handle, sql, nil, nil, nil)
             #expect(result == SQLITE_OK)
         }
-        let error = #expect(throws: DatabaseError.self) { try database.register(Note.self) }
+        let error = #expect(throws: DatabaseError.self) { try database.learn(Note.self) }
         #expect(error?.code == SQLITE_CORRUPT)
     }
 
-    @Test func rowReadResolvesACopyAndRegistrationPersistsTheSameDecision() throws {
+    @Test func rowReadResolvesACopyAndLearningPersistsTheSameDecision() throws {
         let database = try Database()
         let sync = SyncTests()
-        let schema = try Database.schema(for: SyncTests.Tally.self)
+        let schema = try Database.Schema(for: SyncTests.Tally.self)
         var local = sync.original
         local.views.rawValue = 5
         var server = sync.original
@@ -67,12 +68,12 @@ import Versioning
                                ours: try sync.encoded(local), theirs: try sync.encoded(server),
                                base: try sync.encoded(sync.original), tag: Data([2]))
         try database.insert(row, into: sync.table)
-        let value = row.read(SyncTests.Tally.self, using: schema)
+        let value = row.read(SyncTests.Tally.self, using: schema, in: nil)
         #expect(value?.views.rawValue == 6)
         #expect(try sync.stored(in: database) == row)
-        let resolved = row.resolved(using: schema)
+        let resolved = row.resolved(using: schema, in: nil)
         #expect(resolved.base == nil && resolved.schema == schema.id)
-        try database.register(SyncTests.Tally.self)
+        try database.learn(SyncTests.Tally.self)
         #expect(try sync.stored(in: database) == resolved)
     }
 
@@ -218,7 +219,7 @@ import Versioning
         let database: Database = try Database(at: url)
         database.mainContext.insert(Note(id: "n1", title: "Title"))
         try database.mainContext.save()
-        #expect(try database.mainContext.fetchPending().map(\.type) == ["Note"])
+        #expect(try database.fetchPending().map(\.type) == ["Note"])
         func strings(_ sql: String) throws -> [String] {
             try database.connection.withLock { (connection: inout Database.Connection) throws -> [String] in
                 let statement: OpaquePointer = try connection.statement(sql)
@@ -318,12 +319,13 @@ import Versioning
         let reopened = try Database(at: url)
         let context = reopened.mainContext
         let listed = context.fetch(UnsignedRecord.self, sortedBy: [SortDescriptor(\.value)])
-        #expect(listed.map(\.id) == ids)
-        let pending = try context.fetchPending()
+        // Ties come by key: what fits an INTEGER by value, then the rest as text.
+        #expect(listed.map(\.id) == ([0, boundary, .max - 1, .max, boundary + 1, boundary + 2] as [UInt64]))
+        let pending = try context.container.fetchPending()
         #expect(pending.count == ids.count)
         for item in pending {
             let record = try item.row.decode(UnsignedRecord.self)
-            #expect(item.row.id == .number(String(record.id)))
+            #expect(item.row.id == String(record.id))
         }
         context.insert(UnsignedRecord(id: .max, value: 2))
         context.delete(UnsignedRecord.self, id: .max - 1)
@@ -351,16 +353,14 @@ import Versioning
     }
 
     /// A UUID id, as `uuidString` spells it, is keyed by its 16 bytes and read back as the same string. Any other
-    /// spelling stays text, and a composite id never shares a UUID key's length.
+    /// spelling stays text, as a composite id does.
     @Test func uuidKeysAreSixteenBytes() throws {
         let database: Database = try Database()
         let person: Person = DatabaseTests.person
         database.mainContext.insert(person)
         try database.mainContext.save()
-        let lowercase: Database.Row.ID = .string(UUID().uuidString.lowercased())
-        // {"a":"12345678"}: a 5-byte header, 2 bytes of key, 9 of value, 16 in all as the encoder writes it.
-        let composite: Database.Row.ID = .object([(key: "a", value: .string("12345678"))])
-        #expect(try JSONBEncoder().encode(composite).count == 16)
+        let lowercase: Database.Row.ID = UUID().uuidString.lowercased()
+        let composite: Database.Row.ID = #"{"a":"12345678"}"#
         for id: Database.Row.ID in [lowercase, composite] {
             try database.insert(Database.Row(id: id, schema: nil, modified: Date(), ours: try JSONBEncoder().encode(person)), into: "Person")
         }
@@ -375,14 +375,14 @@ import Versioning
             }
             return keys
         }
-        #expect(keys.map(\.type) == ["blob", "blob", "text"])
-        #expect(keys.map(\.length) == [16, 20, 36])
+        #expect(keys.map(\.type) == ["blob", "text", "text"])
+        #expect(keys.map(\.length) == [16, 16, 36])
 
         let ids: [Database.Row.ID] = try database.transaction { (connection: inout Database.Connection) throws -> [Database.Row.ID] in
             try connection.fetch(in: "Person").map(\.id)
         }
         #expect(ids.count == 3)
-        for id: Database.Row.ID in [.string(person.id.uuidString), lowercase, composite] {
+        for id: Database.Row.ID in [person.id.uuidString, lowercase, composite] {
             #expect(ids.contains(id))
             #expect(try database.fetch(id: id, in: "Person")?.id == id)
         }
@@ -438,17 +438,21 @@ import Versioning
         struct Composite: Codable { var a: Int; var b: String }
         for uuid: UUID in [DatabaseTests.person.id, UUID(), UUID(), UUID(uuid: (0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0)),
                            UUID(uuid: (255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255))] {
-            #expect(try Database.Row.ID(id: uuid) == .string(uuid.uuidString))
-            #expect(try Database.Row.ID(id: uuid) == JSONRepresentation(uuid))
+            #expect(try Database.Row.ID(id: uuid) == uuid.uuidString)
+            #expect(try Database.Row.ID(id: JSONRepresentation(uuid)) == uuid.uuidString)
         }
         for integer: Int in [0, 42, -7, .max, .min] {
-            #expect(try Database.Row.ID(id: integer) == JSONRepresentation(integer))
+            #expect(try Database.Row.ID(id: integer) == integer.description)
         }
         for string: String in ["", "a", "quote \" and \\", "日本"] {
-            #expect(try Database.Row.ID(id: string) == JSONRepresentation(string))
+            #expect(try Database.Row.ID(id: string) == string)
         }
         let composite: Composite = Composite(a: 1, b: "x")
-        #expect(try Database.Row.ID(id: composite) == JSONRepresentation(composite))
+        #expect(try Database.Row.ID(id: composite) == JSONRepresentation(composite).description)
+        // A number has one spelling, whatever wrote it.
+        #expect(try Database.Row.ID(id: 7.0) == "7")
+        #expect(try Database.Row.ID(id: 0.5) == "0.5")
+        #expect(Database.Row.ID(id: .number("7.50")) == "7.5")
     }
 
     @Test func checkingTellsWhetherEveryKeyWasRead() throws {

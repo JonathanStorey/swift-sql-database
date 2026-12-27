@@ -23,12 +23,12 @@ import Versioning
 /// container is complete. SQLite permits headers larger than necessary, and does the same itself, so nothing
 /// is ever moved; the cost is up to 4 extra bytes per array or object.
 struct JSONBEncoder {
-    /// The `@Asset` properties of the type, nil for one with none, which are written as paths in its directory.
-    var assets: Database.Assets? = nil
+    /// The folder of the files an `@Asset` property names by their path in it, or nil to write each as its URL.
+    var assetsDirectory: URL? = nil
 
     func encode<T: Encodable>(_ value: T) throws -> Data {
         let encoding: JSONBEncoding = JSONBEncoding()
-        encoding.assets = assets
+        encoding.assetsDirectory = assetsDirectory
         // Closes every container the value opened; a value that writes nothing becomes an empty object.
         try encoding.write(value, at: [])
         // A misordered write a nested container's factory could not throw, or a super encoder left with nothing.
@@ -42,7 +42,7 @@ struct JSONBEncoder {
     /// Each `Identifiable` value in `value`, as encoding it writes them, root first: what ``Database/Identity`` learns from.
     func identified<T: Encodable>(in value: T) throws -> [JSONBEncoding.Identified] {
         let encoding: JSONBEncoding = JSONBEncoding()
-        encoding.assets = assets
+        encoding.assetsDirectory = assetsDirectory
         encoding.identified = []
         try encoding.write(value, at: [])
         if let error: EncodingError = encoding.containerError { throw error }
@@ -72,8 +72,8 @@ final class JSONBEncoding: Encoder, SingleValueEncodingContainer {
 
     var codingPath: [any CodingKey] = []
     let userInfo: [CodingUserInfoKey: Any] = [:]
-    /// See ``JSONBEncoder/assets``.
-    var assets: Database.Assets? = nil
+    /// See ``JSONBEncoder/assetsDirectory``.
+    var assetsDirectory: URL? = nil
     /// Each `Identifiable` value written, while ``JSONBEncoder/identified(in:)`` learns a type's ids; nil otherwise.
     var identified: [Identified]? = nil
 

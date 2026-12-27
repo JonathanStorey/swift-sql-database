@@ -383,15 +383,11 @@ if let failure: Database.Failure = context.failure(of: Note.self, id: note.id) {
 let stuck: [Note.ID: Database.Failure] = context.failures(of: Note.self)
 ```
 
-## Registering types
+## Types
 
-Nothing needs to be registered. A type is registered on its first save. An app may register its types at launch, so
-that changes a server or another version of the app left waiting are merged in one transaction, before anything reads
-them:
-
-```swift
-try database.register(Note.self, Folder.self)
-```
+Nothing needs to be registered. A context learns a type the first time it inserts, deletes or fetches a value of it, and the
+types that it refers to with it. The database itself knows none: it keeps what a server sends as it is, and checks and merges it
+once a context that knows the type reads, saves or syncs.
 
 Stored enums must be raw-value enums that conform to `CaseIterable`, and dictionaries must be keyed by `String`. A type
 that breaks these rules is a programmer error, and traps on its first use.
@@ -402,9 +398,11 @@ A database syncs with one `SyncableServer`, such as CloudKit or a REST service, 
 
 ```swift
 let database: Database = try Database(at: url, server: BookServer())
-try database.register(Book.self)   // so that changes made on two devices merge as they arrive
-try await database.sync()
+try await database.mainContext.sync()
 ```
+
+A context syncs because it knows the app's types: a value changed on two devices merges by the rules of its type, then uploads.
+One of a type this context has not used yet waits, and a fetch shows it merged all the same.
 
 The server only moves values over the network, in two functions. The database decides what to send, merges what arrives, and
 sends again what was not answered:

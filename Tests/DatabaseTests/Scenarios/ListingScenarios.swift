@@ -161,10 +161,10 @@ extension Scenarios {
                         #expect(device.app.fetch(Note.self, where: predicate, sortedBy: sort, limit: 3) == Array(expected.prefix(3)), context)
                     }
                 }
-                // A relaunch forgot the type, so what waits to merge does until an app registers it, as at launch.
+                // A relaunch forgot the type, so what waits to merge does until the app uses it and saves or syncs.
                 for device: TestDevice in devices {
                     device.app.rollback()
-                    try device.register()
+                    try device.learn()
                 }
                 for _ in 0..<8 { for device: TestDevice in devices { try await device.sync(); try device.resolve() } }
                 for _ in 0..<3 { for device: TestDevice in devices { try await device.sync() } }

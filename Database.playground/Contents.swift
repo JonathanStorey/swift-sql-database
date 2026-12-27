@@ -186,7 +186,7 @@ func text(_ duration: Duration) -> String {
 /// Syncs `database`, and says how long it took.
 @MainActor func sync(_ database: Database, _ name: String) async throws {
     let start: ContinuousClock.Instant = clock.now
-    try await database.sync()
+    try await database.mainContext.sync()
     print("   \(name) syncs  [\(text(clock.now - start))]")
 }
 
@@ -204,7 +204,6 @@ chapter("Opening a database")
 let url: URL = folder.appending(path: "Library.db")
 var library: Database = try step("Open a new file, Library.db") { try Database(at: url) }
 check(library.isOpen, "The database is open")
-try step("Register the types, which is optional, so that waiting changes merge at launch") { try library.register(Author.self, Book.self, Tag.self) }
 
 //: ## 2. Saving
 
@@ -374,7 +373,6 @@ chapter("Syncing two devices through a server")
 let server: MemoryServer = MemoryServer(folder: folder)
 let phone: Database = try Database(server: server)
 let mac: Database = try Database(server: server)
-for device: Database in [phone, mac] { try device.register(Author.self, Book.self, Tag.self, Page.self) }
 
 /// Changes the page on `device`, as its app would.
 @MainActor func edit(_ device: Database, _ change: (inout Page) -> Void) throws {
@@ -423,7 +421,7 @@ chapter("When syncing goes wrong")
 server.state.withLock { $0.isOffline = true }
 try edit(phone) { $0.title = "Made offline" }
 do {
-    try await phone.sync()
+    try await phone.mainContext.sync()
     check(false, "The sync should have thrown")
 } catch is MemoryServer.Offline {
     check(true, "A sync with no network throws the server's own error")

@@ -153,7 +153,7 @@ import Versioning
         for id: Int in unreadable {
             // Another version of the app wrote a rank this one cannot read.
             let json: String = #"{"id":\#(id),"kind":"other","title":"match","rank":"first","added":\#(id),"logged":0}"#
-            try database.insert(Database.Row(id: .number("\(id)"), schema: nil, modified: Date(), ours: try JSONBEncoder().encode(parsing: json)), into: Database.tableName(for: Entry.self))
+            try database.insert(Database.Row(id: "\(id)", schema: nil, modified: Date(), ours: try JSONBEncoder().encode(parsing: json)), into: Database.tableName(for: Entry.self))
         }
         for _ in 0..<2 { _ = context.fetch(Entry.self, sortedBy: [SortDescriptor(\Entry.added)], limit: 3) }
         try database.commit()

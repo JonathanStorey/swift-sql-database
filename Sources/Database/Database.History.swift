@@ -7,7 +7,7 @@ extension Database {
         /// The last change of one value: its place in the order, and whether it deleted the value.
         typealias Change = (order: Int, isDeletion: Bool)
 
-        /// By table, then by the value's id as text: see ``Database/Row/ID/text``.
+        /// By table, then by the value's id as text.
         private(set) var changes: [String: [String: Change]] = [:]
         private var count: Int = 0
 
@@ -16,9 +16,8 @@ extension Database {
         mutating func record(isDeletion: Bool, of id: Database.Row.ID, in table: String, at order: Int? = nil) -> Change? {
             guard isDeletion || count > 0 else { return nil }
             count += 1
-            let text: String = id.text
-            let last: Change? = changes[table, default: [:]].updateValue((order: order ?? count, isDeletion: isDeletion), forKey: text)
-            if isDeletion, let last, last.isDeletion { changes[table]?[text] = last }
+            let last: Change? = changes[table, default: [:]].updateValue((order: order ?? count, isDeletion: isDeletion), forKey: id)
+            if isDeletion, let last, last.isDeletion { changes[table]?[id] = last }
             return last
         }
 

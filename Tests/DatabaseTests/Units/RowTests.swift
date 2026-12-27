@@ -8,7 +8,7 @@ import Versioning
         let value: Person = DatabaseTests.person
         let before: Date = Date()
         let row: Database.Row = try Database.Row(value)
-        #expect(row.id == .string("E621E1F8-C36C-495A-93FC-0C247A3E6E5F"))
+        #expect(row.id == "E621E1F8-C36C-495A-93FC-0C247A3E6E5F")
         #expect(row.schema == nil)
         #expect(row.modified >= before && row.modified <= Date())
         #expect(row.failure == nil)
@@ -18,15 +18,15 @@ import Versioning
         #expect(try row.decode(Person.self) == value)
     }
 
-    @Test func idIsTheJSONScalar() throws {
+    @Test func idIsItsText() throws {
         struct Numbered: Codable, Identifiable {
             var id: Int
         }
         struct Named: Codable, Identifiable {
             var id: String
         }
-        #expect(try Database.Row(Numbered(id: 42)).id == .number("42"))
-        #expect(try Database.Row(Named(id: "a")).id == .string("a"))
+        #expect(try Database.Row(Numbered(id: 42)).id == "42")
+        #expect(try Database.Row(Named(id: "a")).id == "a")
     }
 
     @Test func syncStates() throws {

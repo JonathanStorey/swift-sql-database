@@ -317,9 +317,9 @@ extension Scenarios {
                     case 9: device.app.delete(RuledBook.self, id: book.id)
                     case 12:
                         try device.relaunch()
-                        try device.database.register(RuledAuthor.self)
-                        try device.database.register(RuledBook.self)
-                        try device.database.register(RuledTag.self)
+                        try device.database.learn(RuledAuthor.self)
+                        try device.database.learn(RuledBook.self)
+                        try device.database.learn(RuledTag.self)
                     default: do { try await device.sync() } catch is TestServer.Offline {}
                     }
                     try device.save()

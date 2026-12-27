@@ -18,7 +18,12 @@ struct Counter: Codable, Equatable, Identifiable {
     var views: Views
 }
 
-/// Inferring a type's schema, and registering it on a connection, which settles its table.
+/// Named as a type of Versioning is.
+struct Checksum: Codable {
+    var name: String
+}
+
+/// Inferring a type's schema, and what a context keeps of it.
 @Suite struct SchemasTests {
     @Test func tableNames() {
         #expect(Database.tableName(for: Person.self) == "Person")
@@ -27,8 +32,8 @@ struct Counter: Codable, Equatable, Identifiable {
 
     @Test func inferred() throws {
         let schema: JSONSchema = try JSONSchema(for: Person.self)
-        let entry: Database.Schema = try Database.schema(for: Person.self)
-        #expect(entry.schema == schema)
+        let entry: Database.Schema = try Database.Schema(for: Person.self)
+        #expect(entry.json == schema)
         #expect(entry.id == schema.id)
         #expect(entry.table == "Person")
     }
@@ -48,123 +53,107 @@ struct Counter: Codable, Equatable, Identifiable {
     }
 
     /// A relationship's rules reach the type it refers to by its table, so that type's schema is inferred with the one that
-    /// refers to it, and the types that one refers to in turn, for any connection to find without the type.
+    /// refers to it, and the types that one refers to in turn.
     @Test func theTypesARelationshipRefersToAreInferredWithIt() throws {
-        let crate: Database.Schema = try Database.schema(for: Crate.self)
-        #expect(crate.relationships["labels"]?.target == Database.tableName(for: Label.self))
-        let connection: Database.Connection = Database.Connection(handle: nil)
-        #expect(connection.schema(table: Database.tableName(for: Label.self))?.relationships["maker"]?.target == Database.tableName(for: Maker.self))
-        #expect(connection.schema(table: Database.tableName(for: Maker.self))?.table == Database.tableName(for: Maker.self))
+        let types: [String: Database.Schema] = Database.Context(try Database()).learn(Crate.self).types
+        #expect(types[Database.tableName(for: Crate.self)]?.relationships["labels"]?.target == Database.tableName(for: Label.self))
+        #expect(types[Database.tableName(for: Label.self)]?.relationships["maker"]?.target == Database.tableName(for: Maker.self))
+        #expect(types[Database.tableName(for: Maker.self)]?.table == Database.tableName(for: Maker.self))
     }
 
     @Test func twoTypesOfOneShapeShareAnIdButNotATable() throws {
         struct Point: Codable { var x: Double; var y: Double }
         struct Size: Codable { var x: Double; var y: Double }
-        let point: Database.Schema = try Database.schema(for: Point.self)
-        let size: Database.Schema = try Database.schema(for: Size.self)
+        let point: Database.Schema = try Database.Schema(for: Point.self)
+        let size: Database.Schema = try Database.Schema(for: Size.self)
         #expect(point.id == size.id)
         #expect(point.table != size.table)
+    }
+
+    /// The module is no part of a table's name, so a type of the app and one of a package would share a table: the second stops the app.
+    @Test func twoTypesOfOneNameCannotBeStored() async throws {
+        #expect(Database.tableName(for: Checksum.self) == Database.tableName(for: Versioning.Checksum.self))
+        let result: ExitTest.Result? = await #expect(processExitsWith: .failure, observing: [\.standardErrorContent]) {
+            let context: Database.Context = Database.Context(try Database())
+            _ = context.learn(Checksum.self)
+            _ = context.learn(Checksum.self)
+            _ = context.learn(Versioning.Checksum.self)
+        }
+        TrapTests.check(result, says: "Versioning.Checksum cannot be stored: another type named Checksum already is.")
     }
 
     @Test func aChangedShapeHasANewId() throws {
         struct Version1: Codable { var name: String }
         struct Version2: Codable { var name: String; var age: Int? }
-        #expect(try Database.schema(for: Version1.self).id != (try Database.schema(for: Version2.self).id))
+        #expect(try Database.Schema(for: Version1.self).id != (try Database.Schema(for: Version2.self).id))
     }
 
-    // MARK: Registering
+    // MARK: Learning
 
-    /// The types registered on `database`'s connection.
-    func registered(in database: Database) -> [String: Database.Schema] {
-        database.connection.withLock { (connection: inout Database.Connection) -> [String: Database.Schema] in connection.schemas }
-    }
-
-    @Test func registeringKeepsEachTypeOnItsConnection() throws {
-        struct Shelf: Codable { var name: String }
-        struct Bin: Codable { var count: Int }
+    @Test func aContextLearnsATypeOnceItIsUsed() throws {
         let database: Database = try Database()
-        try database.register(Shelf.self, Bin.self)
-        // Registering again does nothing.
-        try database.register(Shelf.self)
-        let kept: [String: Database.Schema] = registered(in: database)
-        #expect(kept.count == 2)
-        #expect(kept[Database.tableName(for: Shelf.self)]?.table == Database.tableName(for: Shelf.self))
-        #expect(kept[Database.tableName(for: Bin.self)]?.table == Database.tableName(for: Bin.self))
-        // Another database knows nothing of them.
-        #expect(registered(in: try Database()).isEmpty)
+        func known(to context: Database.Context) -> [String: Database.Schema] {
+            context.drafts.connection.withLock { (drafts: inout Database.Connection) -> [String: Database.Schema] in drafts.types }
+        }
+        let context: Database.Context = Database.Context(database)
+        #expect(known(to: context).isEmpty)
+        #expect(context.fetch(Counter.self, id: 1) == nil)
+        context.insert(DatabaseTests.person)
+        #expect(Set(known(to: context).keys) == [Database.tableName(for: Counter.self), "Person"])
+        // It outlives the save, which leaves the database none the wiser, as it does any other context.
+        try context.save()
+        #expect(known(to: context).count == 2)
+        #expect(known(to: Database.Context(database)).isEmpty)
+        #expect(database.connection.withLock { (connection: inout Database.Connection) -> Bool in connection.types.isEmpty })
     }
 
-    @Test func registeringIsOptional() throws {
+    @Test func aDownloadNeedsNoType() throws {
         let database: Database = try Database()
         let table: String = Database.tableName(for: Counter.self)
-        // Downloaded before anything registered Counter: stored as the server sent it.
-        let inbox: Database.Context = Database.Context(database)
-        try inbox.insert(json: #"{"id":1,"views":3}"#, id: .number("1"), tag: Data([1]), type: table)
+        let inbox: Inbox = Inbox(database)
+        inbox.insert(json: #"{"id":1,"views":3}"#, id: "1", tag: Data([1]), type: table)
         try inbox.save()
-        #expect(registered(in: database).isEmpty)
 
-        // A context reads it settled in memory, and saving an edit registers the type.
         let context: Database.Context = Database.Context(database)
         #expect(context.fetch(Counter.self, id: 1) == Counter(id: 1, views: Counter.Views(rawValue: 3)))
-        #expect(registered(in: database).isEmpty)
         context.insert(Counter(id: 1, views: Counter.Views(rawValue: 4)))
         try context.save()
-        #expect(registered(in: database)[Database.tableName(for: Counter.self)] != nil)
-        let stored: Database.Row = try #require(try database.fetch(id: .number("1"), in: table))
+        let stored: Database.Row = try #require(try database.fetch(id: "1", in: table))
         #expect(try stored.decode(Counter.self).views.rawValue == 4)
         #expect(stored.needsUpload)
     }
 
-    @Test func firstUseRegisters() throws {
-        let database: Database = try Database()
-        #expect(registered(in: database).isEmpty)
-        database.mainContext.insert(DatabaseTests.person)
-        try database.mainContext.save()
-        #expect(registered(in: database)[Database.tableName(for: Person.self)]?.id == (try Database.schema(for: Person.self).id))
-    }
-
-    @Test func aRolledBackRegistrationIsForgotten() throws {
-        struct Abandon: Error {}
-        let database: Database = try Database()
-        #expect(throws: Abandon.self) {
-            try database.transaction { (connection: inout Database.Connection) -> Void in
-                try connection.register(connection.schema(for: Person.self))
-                throw Abandon()
-            }
-        }
-        #expect(registered(in: database).isEmpty)
-    }
-
-    @Test func registeringSettlesTheTable() throws {
+    @Test func learningWritesTheMergesThatWaitAndNothingElse() throws {
         let database: Database = try Database()
         let table: String = Database.tableName(for: Counter.self)
-        let schema: UUID = try Database.schema(for: Counter.self).id
+        let schema: UUID = try Database.Schema(for: Counter.self).id
         func encoded(_ id: Int, _ views: Int) throws -> Data { try JSONBEncoder().encode(Counter(id: id, views: Counter.Views(rawValue: views))) }
 
-        // Written before the type was registered, as a download or another version of the app leaves them.
-        let unstamped: Database.Row = Database.Row(id: .number("1"), schema: nil, modified: Date(), theirs: try encoded(1, 3), tag: Data([1]))
+        // As a download or another version of the app leaves them.
+        let unstamped: Database.Row = Database.Row(id: "1", schema: nil, modified: Date(), theirs: try encoded(1, 3), tag: Data([1]))
         let waiting: Database.Row = Database.Row(
-            id: .number("2"), schema: nil, modified: Date(),
+            id: "2", schema: nil, modified: Date(),
             ours: try encoded(2, 5), theirs: try encoded(2, 4), base: try encoded(2, 3), tag: Data([2])
         )
         let unreadable: Database.Row = Database.Row(
-            id: .number("3"), schema: nil, modified: Date(),
+            id: "3", schema: nil, modified: Date(),
             theirs: try JSONBEncoder().encode(try JSONRepresentation(parsing: #"{"id":3,"views":"many"}"#)), tag: Data([1])
         )
-        let settled: Database.Row = Database.Row(id: .number("4"), schema: schema, modified: Date(timeIntervalSince1970: 1), theirs: try encoded(4, 7), tag: Data([1]))
+        let settled: Database.Row = Database.Row(id: "4", schema: schema, modified: Date(timeIntervalSince1970: 1), theirs: try encoded(4, 7), tag: Data([1]))
         for row: Database.Row in [unstamped, waiting, unreadable, settled] { try database.insert(row, into: table) }
 
-        try database.register(Counter.self)
+        try database.learn(Counter.self)
 
-        // Validated and stamped.
-        #expect(try database.fetch(id: .number("1"), in: table)?.schema == schema)
+        // Checked when it is read.
+        #expect(try database.fetch(id: "1", in: table)?.schema == nil)
         // Merged by the type's own rules, 3 → 5 here and 3 → 4 there, and ready to upload.
-        let merged: Database.Row = try #require(try database.fetch(id: .number("2"), in: table))
+        let merged: Database.Row = try #require(try database.fetch(id: "2", in: table))
         #expect(!merged.needsMerge && merged.needsUpload && merged.failure == nil)
         #expect(try merged.decode(Counter.self).views.rawValue == 6)
-        // Stamped, so the app sees why it cannot read it.
-        #expect(try database.fetch(id: .number("3"), in: table)?.failure == .schemaMismatch)
+        // As the app is told when it asks.
+        #expect(try database.fetch(id: "3", in: table)?.failure == nil)
+        #expect(database.mainContext.failures(of: Counter.self) == [3: .schemaMismatch])
         // Untouched.
-        #expect(try database.fetch(id: .number("4"), in: table) == settled)
+        #expect(try database.fetch(id: "4", in: table) == settled)
     }
 }

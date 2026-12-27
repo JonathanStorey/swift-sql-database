@@ -740,7 +740,7 @@ import Versioning
     }
 
     @Test func aMergeWaitingInTheContainerIsSettledInMemory() throws {
-        // A download that reached a launch which had not registered its type, over an edit made here: the row waits
+        // A download that reached a launch which had not used its type, over an edit made here: the row waits
         // to merge, 3 → 5 here and 3 → 4 there, which the type sums to 6.
         let sync: SyncTests = SyncTests()
         let database: Database = try sync.synced()
@@ -778,7 +778,7 @@ import Versioning
         #expect(context.fetch(SyncTests.Tally.self) == [merged])
 
         // The writer settles the pending merge exactly once when the type becomes known.
-        try database.register(SyncTests.Tally.self)
+        try database.learn(SyncTests.Tally.self)
         #expect(try sync.stored(in: database)?.needsMerge == false)
         #expect(context.fetch(SyncTests.Tally.self) == [merged])
     }
@@ -840,7 +840,7 @@ import Versioning
         let database: Database = try PredicateTests.database()
         // Another version of the app wrote item 6 with a title this one cannot read.
         let unreadable: Database.Row = Database.Row(
-            id: .number("6"), schema: nil, modified: Date(), ours: try JSONBEncoder().encode(parsing: #"{"id":6,"title":7}"#)
+            id: "6", schema: nil, modified: Date(), ours: try JSONBEncoder().encode(parsing: #"{"id":6,"title":7}"#)
         )
         try database.insert(unreadable, into: "Item")
         let context: Database.Context = Database.Context(database)
@@ -916,12 +916,12 @@ import Versioning
     @Test func tiesBreakByTheIdsStoredOrder() throws {
         let database: Database = try Database()
         let context: Database.Context = Database.Context(database)
-        // Text is ordered by its UTF-8 bytes: capitals first, a decomposed é ("e" then a combining accent) before
+        // Integers come first, by value, then text, ordered by its UTF-8 bytes: capitals first, a decomposed é ("e" then a combining accent) before
         // anything beyond ASCII, unlike `String`'s order, which counts "e\u{301}" and "é" as equal.
         let words: [String] = ["b", "a", "é", "e\u{301}", "Z", "ä", "10", "9"]
         for word: String in words { context.insert(Tied(id: word, group: 0)) }
         let byGroup: [SortDescriptor<Tied<String>>] = [SortDescriptor(\Tied<String>.group)]
-        let bytes: [String] = words.sorted { (lhs: String, rhs: String) -> Bool in Array(lhs.utf8).lexicographicallyPrecedes(Array(rhs.utf8)) }
+        let bytes: [String] = ["9", "10"] + words.dropLast(2).sorted { (lhs: String, rhs: String) -> Bool in Array(lhs.utf8).lexicographicallyPrecedes(Array(rhs.utf8)) }
         #expect(context.fetch(Tied<String>.self, sortedBy: byGroup).map(\.id) == bytes)
         // A UUID is ordered by its 16 bytes, saved or drafted alike.
         let uuids: [UUID] = (0..<8).map { (_: Int) -> UUID in UUID() }
@@ -937,7 +937,7 @@ import Versioning
         #expect(context.fetch(Tied<String>.self, sortedBy: byGroup).map(\.id) == bytes)
     }
 
-    /// A value whose id is two fields, kept as JSONB.
+    /// A value whose id is two fields, kept as its JSON.
     struct Pair: Codable, Identifiable, Equatable, Sendable {
         struct Key: Codable, Hashable, Sendable {
             var shelf: Int

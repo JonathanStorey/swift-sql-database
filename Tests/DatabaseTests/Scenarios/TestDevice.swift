@@ -4,7 +4,7 @@ import Synchronization
 import Testing
 import Versioning
 
-/// A device in a scenario: an app's database, synced with a ``TestServer`` through ``Database/sync()``, and the app's own reads
+/// A device in a scenario: an app's database, synced with a ``TestServer`` through ``Database/Context/sync()``, and the app's own reads
 /// and writes of notes.
 ///
 ///     try phone.edit(note: "n1") { $0.title = "Shopping" }
@@ -43,10 +43,10 @@ final class TestDevice: Sendable {
     }
 
     /// A new launch of the app, as after the process ends: unsaved drafts in the app's context are lost, the session starts anew,
-    /// and no type is registered.
+    /// and no type is known.
     ///
     /// A file is closed and opened again, so every connection, statement and cache starts fresh. A database in memory
-    /// cannot outlive its connection, so it stays open: its registrations are forgotten, and the app gets a new context.
+    /// cannot outlive its connection, so it stays open, and the app gets a new context.
     func relaunch() throws {
         try launch.withLock { (launch: inout (database: Database, app: Database.Context)) throws -> Void in
             if let url {
@@ -55,10 +55,6 @@ final class TestDevice: Sendable {
             } else {
                 let session: Database.Session = Database.Session(launch.database)
                 launch.database.remote.withLock { (remote: inout (server: any SyncableServer, session: Database.Session)?) -> Void in remote = (server: server, session: session) }
-                launch.database.connection.withLock { (connection: inout Database.Connection) -> Void in
-                    connection.schemas = [:]
-                    connection.reconciledVersions = [:]
-                }
             }
             launch.app = Database.Context(launch.database)
         }
@@ -68,12 +64,13 @@ final class TestDevice: Sendable {
 
     /// Syncs as an app does: fetches, sends while anything waits, and merges any conflict.
     func sync() async throws {
-        try await database.sync()
+        try await app.sync()
     }
 
     /// Downloads every change since this device's token.
     func pull() async throws {
         try await server.fetchChanges(session)
+        try app.reconcile()
     }
 
     /// Sends every change and saves the answers, without a pull before or after. A change made while an upload whose answer was
@@ -97,6 +94,7 @@ final class TestDevice: Sendable {
         try await session.transaction { (batch: inout Database.Batch) throws -> Void in
             for (upload, answer): (Database.Upload, Database.Upload.Answer) in uploads { batch.insert(answer, for: upload) }
         }
+        try app.reconcile()
     }
 
     /// The rows the next push would send, read without handing out an upload: every unanswered upload, and every
@@ -119,9 +117,10 @@ final class TestDevice: Sendable {
         try await session.transaction { (batch: inout Database.Batch) throws -> Void in batch.removeToken() }
     }
 
-    /// Registers ``Note``, as an app does at launch.
-    func register() throws {
-        try database.register(Note.self)
+    /// Lets the app's context learn ``Note``, as its first fetch does, and write the merges that waited for it.
+    func learn() throws {
+        _ = app.learn(Note.self)
+        try app.reconcile()
     }
 
     // MARK: The app
@@ -197,7 +196,7 @@ final class TestDevice: Sendable {
 
     /// The stored row of the note with `id`, settled or not.
     func row(_ id: String) throws -> Database.Row? {
-        try database.fetch(id: .string(id), in: TestServer.table)
+        try database.fetch(id: id, in: TestServer.table)
     }
 
     /// Every stored row of notes, tombstones included.

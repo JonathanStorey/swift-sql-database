@@ -25,9 +25,9 @@ extension Database {
     /// A context's drafts have the same shape: `ours` is the app's edit, and `base` the container's value it is based
     /// on, nil when there was none; `theirs` and `tag` stay nil.
     struct Row: Sendable, Hashable, Identifiable {
-        /// The value's id in its canonical JSON form: the scalar `JSONEncoder` writes (a number or a string), so
-        /// rows written from raw data and from a value produce the same key. Composite ids are objects or arrays.
-        typealias ID = JSONRepresentation
+        /// The value's id as text, as a server and a relationship spell it: a `String` as it is, a `UUID` as its `uuidString`, and
+        /// any other id as its JSON. So `7` and `"7"` are one key, and no type is needed to find a row. See ``Swift/String/init(id:)``.
+        typealias ID = String
 
         /// What `ours` holds for a deletion made here: JSONB `null`, one byte no value encodes to, so a deletion is
         /// never mistaken for no change.
@@ -37,13 +37,13 @@ extension Database {
         /// decodes from, so the row can say why, and what the app saves next is an update of that version.
         static let unreadable: Data = Data([0x0C])
 
-        /// The `schema` of an app draft whose value, merged with a save by ``rebased(onto:using:)``, holds fields its type
+        /// The `schema` of an app draft whose value, merged with a save by ``rebased(onto:using:in:)``, holds fields its type
         /// does not read. No type has it, so nothing takes the draft for one written whole by the app.
         static let merged: UUID = UUID(uuid: (0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0))
 
         var id: ID
         /// A schema that fully describes ``value``: the app would write it back unchanged. Nil when unknown, as for a
-        /// row downloaded from a server, until registering its type or a save validates it.
+        /// row downloaded from a server, until a save of its type validates it.
         /// On an app draft this describes the checkout in ``base``, independent of later edits or downloads.
         var schema: UUID?
         /// When ``value`` last changed on this device.
@@ -107,7 +107,7 @@ extension Database {
         var needsUpload: Bool { ours != nil }
 
         /// Whether the server moved on under this device's change, so `ours` must merge with `theirs` before it
-        /// uploads. Registering the row's type makes the merge, as a save makes it for a type already registered.
+        /// uploads. The next save or sync of a context that knows the row's type makes the merge.
         /// While an upload is in flight the merge waits for its answer: its ancestor is what was sent if the server
         /// saved it, and `base` if not.
         var needsMerge: Bool { base != nil && upload == nil }
@@ -125,19 +125,19 @@ extension Database {
             }
         }
 
-        /// Decodes the document as `type`, with its `@Asset` properties, `assets`, if any.
+        /// Decodes the document as `type`, with the files of its `@Asset` properties in `assetsDirectory`.
         /// - Throws: `DecodingError.valueNotFound` for a deleted row, or the decoder's error.
-        func decode<T: Decodable>(_ type: T.Type = T.self, assets: Database.Assets? = nil) throws -> T {
+        func decode<T: Decodable>(_ type: T.Type = T.self, assetsDirectory: URL? = nil) throws -> T {
             guard let value: Data = value else {
                 throw DecodingError.valueNotFound(type, .init(codingPath: [], debugDescription: "The row \(id) is deleted."))
             }
-            return try JSONBDecoder(assets: assets).decode(type, from: value)
+            return try JSONBDecoder(assetsDirectory: assetsDirectory).decode(type, from: value)
         }
     }
 }
 
 extension Database.Row {
-    /// One upload of a row, from when ``Database/Context/fetchPending(type:limit:)`` hands it out until the server's
+    /// One upload of a row, from when ``Database/fetchPending(limit:excluding:)`` hands it out until the server's
     /// answer is received: the same request every time it is handed out, so sending it again after an answer was
     /// lost is answered as the first send was.
     ///
@@ -207,17 +207,29 @@ extension Database.Row {
     }
 }
 
-extension JSONRepresentation {
-    /// The key a row keeps for a value's `id`: the same JSON as ``init(_:)``, built directly for a `UUID`, the one
-    /// common id type the encoder is slow for. `String` and `Int` ids are already nearly free through the encoder,
-    /// and a cast for each would cost more than it saves.
+extension Database.Row.ID {
+    /// The key of the value whose `id` this is.
     ///
-    ///     let key: Database.Row.ID = try Database.Row.ID(id: person.id)   // .string("E621E1F8-…")
+    ///     let key: Database.Row.ID = try Database.Row.ID(id: person.id)   // "E621E1F8-…"
     ///
     /// The type is compared rather than cast: a failed `as? UUID` costs more than an `Int` id's whole encoding.
     init<T: Encodable>(id: T) throws {
-        guard T.self == UUID.self else { try self.init(id); return }
-        self = .string((id as! UUID).text)
+        if T.self == String.self {
+            self = id as! String
+        } else if T.self == UUID.self {
+            self = (id as! UUID).text
+        } else {
+            self.init(id: try JSONRepresentation(id))
+        }
+    }
+
+    /// The key of the value whose id is written as `json`. A number is spelled one way whatever wrote it, so `7.0` is `7`.
+    init(id json: JSONRepresentation) {
+        switch json {
+        case .string(let text): self = text
+        case .number(let text) where Int64(text) == nil: self = Decimal(string: text)?.description ?? text
+        default: self = json.description
+        }
     }
 
     /// The key for `id`, the id of a value of `type`, as ``init(id:)`` makes it, for a context's operations, which

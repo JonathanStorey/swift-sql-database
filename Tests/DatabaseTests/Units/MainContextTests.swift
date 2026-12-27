@@ -34,19 +34,38 @@ import Versioning
         saved.wait()
     }
 
+    /// A server's transaction outside of any sync, such as after a push, tells the main context as a save does.
+    @Test func aServersTransactionTellsTheMainContext() async throws {
+        let database: Database = try Database()
+        func receive(_ json: String, tag: UInt8) throws {
+            var batch: Database.Batch = Database.Batch()
+            batch.insert(json: json, type: "Note", id: "n1", tag: Data([tag]))
+            try database.save(batch)
+        }
+        try receive(#"{"id":"n1","title":"Trip","body":"","likes":0}"#, tag: 1)
+        let context: Database.Context = database.mainContext
+        context.insert(Note(id: "n1", title: "Ski trip"))
+        let watch: Watch = try Watch { _ = context.fetch(Note.self, id: "n1") }
+        try receive(#"{"id":"n1","title":"Trip","body":"Pack","likes":0}"#, tag: 2)
+        await turn()
+        #expect(watch.isTold)
+        #expect(context.fetch(Note.self, id: "n1") == Note(id: "n1", title: "Ski trip", body: "Pack"))
+        #expect(context.hasChanges)
+    }
+
     /// A note is being edited here when the server sends another device's edit of it: the draft takes that edit under its
     /// own, before anything is saved, and saving then writes both.
     @Test func aServersChangeAppearsUnderADraft() async throws {
         let database: Database = try Database()
         let context: Database.Context = database.mainContext
-        let inbox: Database.Context = Database.Context(database)
-        try inbox.insert(json: #"{"id":"n1","title":"Trip","body":"Pack","likes":0}"#, id: .string("n1"), tag: Data([1]), type: "Note")
+        let inbox: Inbox = Inbox(database)
+        inbox.insert(json: #"{"id":"n1","title":"Trip","body":"Pack","likes":0}"#, id: "n1", tag: Data([1]), type: "Note")
         try inbox.save()
         await turn()
         context.insert(Note(id: "n1", title: "Trip", body: "Pack boots"))
         let watch: Watch = try Watch { _ = context.fetch(Note.self, id: "n1") }
 
-        try inbox.insert(json: #"{"id":"n1","title":"Ski trip","body":"Pack","likes":2}"#, id: .string("n1"), tag: Data([2]), type: "Note")
+        inbox.insert(json: #"{"id":"n1","title":"Ski trip","body":"Pack","likes":2}"#, id: "n1", tag: Data([2]), type: "Note")
         try inbox.save()
         await turn()
         #expect(watch.isTold)
@@ -55,7 +74,7 @@ import Versioning
         #expect(context.hasChanges)
         // Typing on starts from the merged note, and a second change from the server merges as the first did.
         context.insert(Note(id: "n1", title: "Ski trip", body: "Pack boots, skis", likes: 2))
-        try inbox.insert(json: #"{"id":"n1","title":"Ski trip in May","body":"Pack","likes":2}"#, id: .string("n1"), tag: Data([3]), type: "Note")
+        inbox.insert(json: #"{"id":"n1","title":"Ski trip in May","body":"Pack","likes":2}"#, id: "n1", tag: Data([3]), type: "Note")
         try inbox.save()
         await turn()
         let last: Note = Note(id: "n1", title: "Ski trip in May", body: "Pack boots, skis", likes: 2)

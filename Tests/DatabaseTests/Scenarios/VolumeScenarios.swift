@@ -93,8 +93,8 @@ extension Scenarios {
                     #expect(page.count == 50)
                     #expect(page.allSatisfy { (note: Note) -> Bool in note.title.hasPrefix("Phone's note") && note.body == "Mac's body" })
                     #expect(try phone.row("n0")?.needsMerge == true)
-                    // Registering settles them on disk, and the next sync sends each merge once.
-                    try phone.register()
+                    // Knowing the type settles them on disk, and the next sync sends each merge once.
+                    try phone.learn()
                     try await phone.sync()
                     try await mac.sync()
                     #expect(try mac.note("n999") == Note(id: "n999", title: "Phone's note 999", body: "Mac's body"))

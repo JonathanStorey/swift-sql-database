@@ -237,7 +237,7 @@ extension Scenarios {
                     try phone.edit(note: "n1") { $0.likes.rawValue += 1 }
                     _ = try await phone.upload()
                     try phone.relaunch()
-                    try phone.register()
+                    try phone.learn()
                     #expect(try phone.waiting().count == 1)
                     let saves: Int = server.saves
                     try await phone.sync()
@@ -249,22 +249,6 @@ extension Scenarios {
             }
         }
 
-        /// Reading the adapter's context while a downloaded page waits to save does not turn the download
-        /// into a confirmation of an upload.
-        @Test func aDownloadReadBeforeItsSaveIsStillADownload() async throws {
-            try await Scenarios.play {
-                let (_, phone, _): (TestServer, TestDevice, TestDevice) = try await Editing.synced()
-                let inbox: Database.Context = Database.Context(phone.database)
-                try inbox.insert(json: #"{"id":"n1","title":"Latest","body":"Body","likes":0}"#,
-                                 id: .string("n1"), tag: TestServer.tag(2), type: TestServer.table)
-                inbox.insert(token: TestServer.tag(2))
-                _ = inbox.fetchCount(Note.self)
-                try inbox.save()
-                #expect(try phone.note("n1")?.title == "Latest")
-                #expect(try await phone.session.token == TestServer.tag(2))
-                #expect(try phone.waiting().isEmpty)
-            }
-        }
     
 
         /// A note created here is deleted while its first upload is in flight. The confirmation
@@ -398,7 +382,7 @@ extension Scenarios {
                     try phone.edit(note: "n1") { $0.likes.rawValue += 1 }
                     _ = try await phone.upload()
                     try phone.relaunch()
-                    try phone.register()
+                    try phone.learn()
                     try phone.edit(note: "n1") { $0.likes.rawValue += 1 }
                     try await phone.sync()
                     let likes: Int? = try server.note("n1")?.likes.rawValue
@@ -455,7 +439,7 @@ extension Scenarios {
         @Test func aNewerVersionTakenAtAnAnswerKeepsAFieldThisAppLacks() async throws {
             try await Scenarios.play {
                 let (server, phone, _): (TestServer, TestDevice, TestDevice) = try await Editing.synced()
-                try phone.register()
+                try phone.learn()
                 try phone.edit(note: "n1") { $0.title = "Sent" }
                 let inFlight: [TestDevice.Upload] = try await phone.upload()
                 server.write(#"{"id":"n1","title":"Sent","body":"Body","likes":0,"color":"red"}"#, id: "n1")
@@ -471,8 +455,8 @@ extension Scenarios {
         }
 
         /// An upload's answer arrives after a pull brought a version the app must not trust over what was sent: one
-        /// naming another note, or with a field this version cannot read. The answer takes it unstamped and settles it
-        /// at once: stamped `schemaMismatch`, never shown, and never uploaded over.
+        /// naming another note, or with a field this version cannot read. The answer takes it unchecked: reported
+        /// as a `schemaMismatch`, never shown, and never uploaded over.
         @Test(arguments: [
             #"{"id":"other","title":"Sent","body":"Body","likes":0}"#,
             #"{"id":"n1","title":"Sent","body":"Body","likes":"many"}"#,
@@ -480,7 +464,7 @@ extension Scenarios {
         func anUntrustedVersionTakenAtAnAnswerIsQuarantined(json: String) async throws {
             try await Scenarios.play(variant: json.contains("other") ? "another id" : "unreadable field") {
                 let (server, phone, _): (TestServer, TestDevice, TestDevice) = try await Editing.synced()
-                try phone.register()
+                try phone.learn()
                 try phone.edit(note: "n1") { $0.title = "Sent" }
                 let inFlight: [TestDevice.Upload] = try await phone.upload()
                 server.write(json, id: "n1")
@@ -488,7 +472,7 @@ extension Scenarios {
                 try await phone.confirm(inFlight)
                 let row: Database.Row = try #require(try phone.row("n1"))
                 #expect(row.schema == nil)
-                #expect(row.failure == .schemaMismatch)
+                #expect(phone.app.failure(of: Note.self, id: "n1") == .schemaMismatch)
                 #expect(try phone.note("n1") == nil)
                 #expect(try phone.waiting().isEmpty)
             }

@@ -434,10 +434,10 @@ import Versioning
     /// read merged.
     @Test func aWaitingMergeIsReadMerged() throws {
         let database: Database = try Database()
-        let server: Database.Context = Database.Context(database)
+        let server: Inbox = Inbox(database)
         var author: Author = Author(id: 1, name: "Theirs", age: 40)
         func download(tag: String) throws {
-            try server.insert(json: String(decoding: JSONEncoder().encode(author), as: UTF8.self), id: .number("1"), tag: Data(tag.utf8), type: Database.tableName(for: Author.self))
+            try server.insert(json: String(decoding: JSONEncoder().encode(author), as: UTF8.self), id: "1", tag: Data(tag.utf8), type: Database.tableName(for: Author.self))
             try server.save()
         }
         try download(tag: "1")

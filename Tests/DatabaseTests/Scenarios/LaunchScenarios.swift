@@ -5,7 +5,7 @@ import Testing
 extension Scenarios {
     /// What a new launch finds, and pages that fail partway.
     @Suite struct Launching {
-        @Test func aMergeThatArrivedBeforeTheTypeWasRegisteredSettlesAtLaunch() async throws {
+        @Test func aMergeThatArrivedBeforeTheTypeWasUsedSettlesAtLaunch() async throws {
             try await Scenarios.play {
                 let (server, phone, mac): (TestServer, TestDevice, TestDevice) = try await Editing.synced()
                 try phone.edit(note: "n1") { $0.title = "Phone's title" }
@@ -17,7 +17,7 @@ extension Scenarios {
                 #expect(try phone.row("n1")?.needsMerge == true)
                 // A row waiting to merge is not sent: what it would send is not settled yet.
                 #expect(try phone.waiting().isEmpty)
-                try phone.register()
+                try phone.learn()
                 try await phone.push()
                 try await mac.sync()
                 let merged: Note = Note(id: "n1", title: "Phone's title", body: "Mac's body")
@@ -34,7 +34,7 @@ extension Scenarios {
                 try await phone.sync()
                 let before: Set<Database.Row> = Set(try phone.rows())
                 try phone.relaunch()
-                try phone.register()
+                try phone.learn()
                 // The launch pass reads every row and writes none.
                 #expect(Set(try phone.rows()) == before)
             }
@@ -61,7 +61,7 @@ extension Scenarios {
                 }
                 // The app quits, and launches again from its file.
                 let phone: TestDevice = try TestDevice(server, at: url)
-                try phone.register()
+                try phone.learn()
                 #expect(listed.count == 10)
                 #expect(try phone.notes() == listed)
                 #expect(try await phone.session.token == TestServer.tag(10))

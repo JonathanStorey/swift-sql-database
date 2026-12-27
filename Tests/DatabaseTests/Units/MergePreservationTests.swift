@@ -37,19 +37,19 @@ import Versioning
 
     private func edited(_ change: (inout Record) -> Void) throws -> JSONRepresentation {
         let db = try Database()
-        let inbox = Database.Context(db)
+        let inbox = Inbox(db)
         let original = #"""
         {"id":1,"items":[{"key":1,"name":"A","extra":"a"},{"key":2,"name":"B","extra":"b"}],
          "address":{"city":"Oslo","zip":"0150"},"stops":[{"city":"Lyon","extra":1}]}
         """#
-        try inbox.insert(json: original, id: .number("1"), tag: Data([1]), type: Database.tableName(for: Record.self))
+        inbox.insert(json: original, id: "1", tag: Data([1]), type: Database.tableName(for: Record.self))
         try inbox.save()
         let app = Database.Context(db)
         var record = try #require(app.fetch(Record.self, id: 1))
         change(&record)
         app.insert(record)
         try app.save()
-        let bytes = try #require(try inbox.fetchPending().first?.row.value)
+        let bytes = try #require(try inbox.database.fetchPending().first?.row.value)
         return try JSONBDecoder().decode(JSONRepresentation.self, from: bytes)
     }
 
@@ -98,14 +98,14 @@ import Versioning
         #"{"id":1,"items":[{"key":1,"name":"A","extra":"a"},{"key":1,"name":"B","extra":"b"}],"stops":[]}"#,
     ])
     func brokenStoredDataIsInvalidData(stored json: String) throws {
-        let entry: Database.Schema = try Database.schema(for: Record.self)
+        let entry: Database.Schema = try Database.Schema(for: Record.self)
         let checkout: Data = SQLite().jsonb(json)
-        let stored: Database.Row = Database.Row(id: .number("1"), schema: nil, modified: Date(), theirs: checkout, tag: Data([1]))
+        let stored: Database.Row = Database.Row(id: "1", schema: nil, modified: Date(), theirs: checkout, tag: Data([1]))
         var record: Record = Record(id: 1, items: [Entry(id: 1, name: "Edited")], address: Detail(city: "Bergen"), stops: [Detail(city: "Rome")])
         if json.contains(#""city":"Lyon""#) { record.items = [] }
         var draft: Database.Row = try Database.Row(record)
         draft.base = checkout
-        #expect(throws: Database.Failure.invalidData) { _ = try stored.merging(draft, using: entry) }
+        #expect(throws: Database.Failure.invalidData) { _ = try stored.merging(draft, using: entry, in: nil) }
     }
 
     @Test(arguments: [true, false])
@@ -134,7 +134,7 @@ import Versioning
         server.write(#"{"id":"n1","title":"T","body":"","likes":0,"color":"red"}"#, id: "n1")
         for batch in 0..<2 {
             let phone = try TestDevice(server, at: url)
-            try phone.register()
+            try phone.learn()
             try await phone.pull()
             for i in 1...5 {
                 try phone.edit(note: "n1") { $0.title = String(batch * 5 + i) }
@@ -155,16 +155,16 @@ import Versioning
 
     @Test func recursiveChildrenKeepTheirFields() throws {
         let db = try Database()
-        let inbox = Database.Context(db)
+        let inbox = Inbox(db)
         let original = #"{"id":1,"name":"root","children":[{"id":2,"name":"old","children":[],"extra":true}]}"#
-        try inbox.insert(json: original, id: .number("1"), tag: Data([1]), type: Database.tableName(for: Tree.self))
+        inbox.insert(json: original, id: "1", tag: Data([1]), type: Database.tableName(for: Tree.self))
         try inbox.save()
         let app = Database.Context(db)
         var tree = try #require(app.fetch(Tree.self, id: 1))
         tree.children[0].name = "new"
         app.insert(tree)
         try app.save()
-        let bytes = try #require(try inbox.fetchPending().first?.row.value)
+        let bytes = try #require(try inbox.database.fetchPending().first?.row.value)
         let value = try JSONBDecoder().decode(JSONRepresentation.self, from: bytes)
         #expect(value[["children", 0, "extra"]] == .bool(true))
     }
@@ -173,7 +173,7 @@ import Versioning
         let server = TestServer()
         let phone = try TestDevice(server)
         server.write(#"{"likes":2.0,"id":"n1","body":"B","title":"T","extra":true}"#, id: "n1")
-        try phone.register()
+        try phone.learn()
         try await phone.pull()
         let before = try #require(try phone.row("n1"))
         try phone.insert(try #require(try phone.note("n1")))
@@ -207,16 +207,16 @@ extension MergePreservationTests {
     /// Editing a top-level field keeps a nested field this type does not model.
     @Test func editingNamePreservesUnknownNestedField() throws {
         let database: Database = try Database()
-        let inbox: Database.Context = Database.Context(database)
+        let inbox: Inbox = Inbox(database)
         let table: String = Database.tableName(for: Contact.self)
-        try inbox.insert(json: #"{"id":1,"name":"Ada","address":{"city":"Oslo","zip":"0150"}}"#,
-                         id: .number("1"), tag: Data([1]), type: table)
+        inbox.insert(json: #"{"id":1,"name":"Ada","address":{"city":"Oslo","zip":"0150"}}"#,
+                         id: "1", tag: Data([1]), type: table)
         try inbox.save()
         let app: Database.Context = Database.Context(database)
         var local: Contact = try #require(app.fetch(Contact.self, id: 1))
         local.name = "New"
         app.insert(local)
         try app.save()
-        #expect(try inbox.fetchPending().first?.row.json?.contains("0150") == true)
+        #expect(try inbox.database.fetchPending().first?.row.json?.contains("0150") == true)
     }
 }

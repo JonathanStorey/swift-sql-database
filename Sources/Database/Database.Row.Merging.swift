@@ -25,7 +25,7 @@ extension Database.Row {
     }
 
     /// What two sides' changes since one ancestor come to, before either merge's own rules apply: the one decision
-    /// behind saving a draft, ``merging(_:using:)``, and settling a server's version, ``merge(using:)``. Each maps
+    /// behind saving a draft, ``merging(_:using:in:)``, and settling a server's version, ``merge(using:)``. Each maps
     /// every case in its own exhaustive `switch`, so how an app's edit and a server's change differ stays in view
     /// where each is made.
     enum Outcome: Hashable, Sendable {
@@ -56,18 +56,18 @@ extension Database.Row {
 
     /// `ours` and `theirs`, both JSONB, merged as JSON by `strategy`, `ours` winning each conflict: three ways from
     /// `base`, or two ways when there is none, as when both sides created the id. The one merge behind saving a
-    /// draft, ``merging(_:using:)``, and settling a server's version, ``resolve(as:using:)``.
+    /// draft, ``merging(_:using:in:)``, and settling a server's version, ``resolve(as:using:in:)``.
     ///
     /// Merged as JSON by the type's own rules, so `Mergeable` values, identified arrays, sets and optionals merge as
     /// their types do.
     /// The content of an `@Asset` property that merges is read from the files of all versions, and what it comes to is a new file.
     /// - Throws: An error decoding a version as JSON, or merging or encoding the result.
-    private func merge(_ ours: Data, _ theirs: Data, from base: Data?, using entry: Database.Schema) throws -> Data {
+    private func merge(_ ours: Data, _ theirs: Data, from base: Data?, using entry: Database.Schema, in directory: URL?) throws -> Data {
         let decoder: JSONBDecoder = JSONBDecoder()
         let mine: JSONRepresentation = try decoder.decode(JSONRepresentation.self, from: ours)
         let yours: JSONRepresentation = try decoder.decode(JSONRepresentation.self, from: theirs)
         let original: JSONRepresentation? = if let base { try decoder.decode(JSONRepresentation.self, from: base) } else { nil }
-        guard let assets: Database.Assets = entry.assets else {
+        guard let assets: Database.Assets = Database.Assets(of: entry, in: directory) else {
             let merged: JSONRepresentation = if let original { try entry.merge.merge(base: original, ours: mine, theirs: yours) } else { try entry.merge.merge(ours: mine, theirs: yours) }
             return try JSONBEncoder().encode(merged)
         }
@@ -119,12 +119,13 @@ extension Database.Row {
     /// nil when it is the server's version again, so the row is back in sync, and ``tombstone`` for a deletion. Its
     /// `failure` is clear, and so is `base` when this row had a failure: writing over a merge with the server that
     /// failed settles it as the app chose.
+    /// `directory` is the folder of the files its `@Asset` properties name, nil for a type known to have none.
     /// - Throws: ``Database/Failure/localMergeConflict``; ``Database/Failure/schemaMismatch`` when the result does
     ///   not decode as the app's type; or an error decoding or encoding the JSONB being merged.
     ///
-    /// `entry` is the draft's type, as the connection registered it: its schema guides the merge, and it decodes the
+    /// `entry` is the draft's type, as its context learned it: its schema guides the merge, and it decodes the
     /// result.
-    func merging(_ draft: Database.Row, using entry: Database.Schema) throws -> Database.Row? {
+    func merging(_ draft: Database.Row, using entry: Database.Schema, in directory: URL?) throws -> Database.Row? {
         // A stored row whose server version names another record stays failed: an app's save neither clears that nor
         // merges the other record's fields into this one.
         if failure == .schemaMismatch, let theirs, mismatches(theirs, using: entry) {
@@ -151,8 +152,8 @@ extension Database.Row {
                 // The checkout as the app's type reads it: its schema compares the two as the same value. One the type
                 // cannot read is replaced by the edit.
                 let checkout: JSONRepresentation = try decoder.decode(JSONRepresentation.self, from: ancestor)
-                guard entry.schema.contains(checkout) else { return false }
-                return try entry.schema.reads(checkout, asTheSameAs: decoder.decode(JSONRepresentation.self, from: edited))
+                guard entry.json.contains(checkout) else { return false }
+                return try entry.json.reads(checkout, asTheSameAs: decoder.decode(JSONRepresentation.self, from: edited))
             }()
             // Saving it again still settles a merge with the server that failed.
             if unchanged, failure == nil || base == nil { return nil }
@@ -196,8 +197,8 @@ extension Database.Row {
             // Merged even when the two are equal: both sides making the same change to a `Mergeable` value, such as
             // adding one like each, adds up. A draft is never an echo of the row it saves over. Favoring ours settles
             // every conflict with the draft's side instead of throwing.
-            value = try merge(ours, stored, from: ancestor, using: entry)
-            if let assets: Database.Assets = entry.assets, let theirs, base == nil {
+            value = try merge(ours, stored, from: ancestor, using: entry, in: directory)
+            if let assets: Database.Assets = Database.Assets(of: entry, in: directory), let theirs, base == nil {
                 let awaited: Set<String> = assets.awaited(ours, stored, from: ancestor).intersection(assets.awaited(ours, theirs, from: ancestor))
                 if !awaited.isEmpty { awaiting = try Self.replacing(awaited, of: theirs, with: ancestor) }
             }
@@ -215,7 +216,7 @@ extension Database.Row {
             let json: JSONRepresentation
             do { json = try decoder.decode(JSONRepresentation.self, from: value) } catch { throw Database.Failure.schemaMismatch }
             // The other side may have added or removed fields the type does not model.
-            let read: (reads: Bool, readsEveryKey: Bool) = entry.schema.reading(json)
+            let read: (reads: Bool, readsEveryKey: Bool) = entry.json.reading(json)
             guard read.reads, entry.identity.matches(json, id: id) else { throw Database.Failure.schemaMismatch }
             // A completed draft holds the fields just carried, which the type does not read, so it is never stamped.
             describes = isMerged && read.readsEveryKey
@@ -245,16 +246,16 @@ extension Database.Row {
     ///
     ///     let rebased: Database.Row? = try draft.rebased(onto: stored, using: schema)   // nil: drop the draft
     ///
-    /// The value is the one saving the draft now would write, merged by ``merging(_:using:)``, and `base` becomes the
+    /// The value is the one saving the draft now would write, merged by ``merging(_:using:in:)``, and `base` becomes the
     /// value of `stored`, so the draft holds the same edit against the newer version. A merge that fails, such as a
     /// deletion of a value edited since, leaves the draft as it was made and stamps why.
     /// - Throws: An error decoding or encoding the JSONB being merged.
-    func rebased(onto stored: Database.Row?, using entry: Database.Schema) throws -> Database.Row? {
+    func rebased(onto stored: Database.Row?, using entry: Database.Schema, in directory: URL?) throws -> Database.Row? {
         // A missing row merges as a deletion, as when saving.
         let current: Database.Row = stored ?? Database.Row(id: id, schema: nil, modified: modified)
         var draft: Database.Row = self
         do {
-            guard let written: Database.Row = try current.merging(self, using: entry) else { return nil }
+            guard let written: Database.Row = try current.merging(self, using: entry, in: directory) else { return nil }
             // Its save leaves the merge to wait for the server's file, which this would forget.
             guard written.failure != .missingFile else { return self }
             draft.ours = written.value ?? Self.tombstone
@@ -270,7 +271,7 @@ extension Database.Row {
 
 extension Database.Row {
     /// Whether `model`, a value decoded from a row, is that row's own: its `id`, read through its type, so computed ids
-    /// and coding keys count, is the row's key `id`. A registered type that is not `Identifiable` has no id to check.
+    /// and coding keys count, is the row's key `id`. A type that is not `Identifiable` has no id to check.
     static func matches(_ model: Any, id: ID) -> Bool {
         guard let record: any Identifiable = model as? any Identifiable else { return true }
         guard let key: any Encodable = record.id as? any Encodable else { return false }
@@ -292,9 +293,9 @@ extension Database.Row {
 
     /// The stored row's value as `type`, settled in memory without writing anything, or nil when deleted, unreadable,
     /// or another record's. A draft keeps its checkout in `base`, so a context decodes drafts directly instead.
-    func read<T: Codable>(_ type: T.Type, using entry: Database.Schema) -> T? {
-        guard needsResolution(using: entry) else { return try? decode(type, assets: entry.assets) }
-        return resolve(as: type, using: entry).value
+    func read<T: Codable>(_ type: T.Type, using entry: Database.Schema, in directory: URL?) -> T? {
+        guard needsResolution(using: entry) else { return try? decode(type, assetsDirectory: directory) }
+        return resolve(as: type, using: entry, in: directory).value
     }
 
     /// The row settled as `type` reads it, and its value: a merge the server left waiting is made, and the value is
@@ -304,22 +305,22 @@ extension Database.Row {
     /// The type has the last word: a stamped row is checked too, as the schema that stamped it knows neither what the type's
     /// own `init(from:)` refuses nor an id that no field is.
     func resolve<T: Codable>(
-        as type: T.Type, using entry: Database.Schema
+        as type: T.Type, using entry: Database.Schema, in directory: URL?
     ) -> (row: Self, value: T?) {
-        resolve(using: entry, reading: { (bytes: Data, counts: Bool) throws -> (value: T, readsEveryKey: Bool) in
-            let decoder: JSONBDecoder = JSONBDecoder(assets: entry.assets)
+        resolve(using: entry, in: directory, reading: { (bytes: Data, counts: Bool) throws -> (value: T, readsEveryKey: Bool) in
+            let decoder: JSONBDecoder = JSONBDecoder(assetsDirectory: directory)
             return counts ? try decoder.decode(type, checking: bytes) : (value: try decoder.decode(type, from: bytes), readsEveryKey: true)
-        }, matches: { (value: T) -> Bool in Self.matches(value, id: id) }, unsettled: { () -> T? in try? decode(type, assets: entry.assets) })
+        }, matches: { (value: T) -> Bool in Self.matches(value, id: id) }, unsettled: { () -> T? in try? decode(type, assetsDirectory: directory) })
     }
 
-    /// The row settled as ``resolve(as:using:)`` settles it, for a writer or a checkout that needs only its bytes: a
+    /// The row settled as ``resolve(as:using:in:)`` settles it, for a writer or a checkout that needs only its bytes: a
     /// row already settled is returned as it is. The value is checked by `entry`'s schema and identity, so neither
     /// needs the type, and whatever runs this, such as a session's download, need not be where the type may be used.
-    func resolved(using entry: Database.Schema) -> Self {
+    func resolved(using entry: Database.Schema, in directory: URL?) -> Self {
         guard needsResolution(using: entry) else { return self }
-        return resolve(using: entry, reading: { (bytes: Data, counts: Bool) throws -> (value: JSONRepresentation, readsEveryKey: Bool) in
+        return resolve(using: entry, in: directory, reading: { (bytes: Data, counts: Bool) throws -> (value: JSONRepresentation, readsEveryKey: Bool) in
             let json: JSONRepresentation = try JSONBDecoder().decode(JSONRepresentation.self, from: bytes)
-            let read: (reads: Bool, readsEveryKey: Bool) = entry.schema.reading(json)
+            let read: (reads: Bool, readsEveryKey: Bool) = entry.json.reading(json)
             guard read.reads else { throw Database.Failure.schemaMismatch }
             return (value: json, readsEveryKey: !counts || read.readsEveryKey)
         }, matches: { (json: JSONRepresentation) -> Bool in entry.identity.matches(json, id: id) }, unsettled: { () -> JSONRepresentation? in nil }).row
@@ -330,6 +331,7 @@ extension Database.Row {
     /// merge that cannot be made.
     private func resolve<Value>(
         using entry: Database.Schema,
+        in directory: URL?,
         reading read: (Data, Bool) throws -> (value: Value, readsEveryKey: Bool),
         matches: (Value) -> Bool,
         unsettled: () -> Value?
@@ -344,7 +346,7 @@ extension Database.Row {
                 row.failure = .schemaMismatch
                 return (row, unsettled())
             }
-            do throws(Database.Failure) { try row.merge(using: entry) }
+            do throws(Database.Failure) { try row.merge(using: entry, in: directory) }
             catch { row.failure = error }
         }
         guard let bytes: Data = row.value else { return (row, nil) }
@@ -376,8 +378,8 @@ extension Database.Row {
     ///
     ///     try merge(using: entry)
     ///
-    /// Only ``resolve(as:using:)`` merges, as a download of a type not registered yet cannot: the merge waits for
-    /// the type. Each side's change is measured against `base`, the server's
+    /// Only ``resolve(as:using:in:)`` merges, as a download, which has no type, cannot: the merge waits for a
+    /// context that knows it. Each side's change is measured against `base`, the server's
     /// version `ours` was made from:
     ///
     /// | Here | On the server | Outcome |
@@ -393,7 +395,7 @@ extension Database.Row {
     /// A relationship is the exception: one made again on either side outlives the other's removal, so neither failure waits.
     ///
     /// The resolver validates the candidate before accepting it. Failure leaves the versions intact.
-    private mutating func merge(using entry: Database.Schema) throws(Database.Failure) {
+    private mutating func merge(using entry: Database.Schema, in directory: URL?) throws(Database.Failure) {
         guard let base else { return }
         let isRelationship: Bool = entry.table == Database.Relationship.table
         let ancestor: Data? = base == Self.tombstone ? nil : base
@@ -420,16 +422,17 @@ extension Database.Row {
                 preconditionFailure("An inserted or updated side has a value.")
             }
             // Merging without a file would lose what the server's side added to it, so the versions wait for it.
-            guard entry.assets?.awaited(ours, theirs, from: ancestor).isEmpty ?? true else { throw .missingFile }
-            guard let encoded: Data = try? merge(ours, theirs, from: ancestor, using: entry) else { throw .serverMergeConflict }
+            guard Database.Assets(of: entry, in: directory)?.awaited(ours, theirs, from: ancestor).isEmpty ?? true else { throw .missingFile }
+            guard let encoded: Data = try? merge(ours, theirs, from: ancestor, using: entry, in: directory) else { throw .serverMergeConflict }
             merged = encoded
         }
 
         // Ours only while it differs from the server's version; nothing of its own is in sync.
         ours = merged == theirs ? nil : (merged ?? Self.tombstone)
         self.base = nil
-        failure = nil
-        // The schema described the value before; a new one waits for registering or a save to validate it.
+        // A file that was gone when the app saved is still the app's to answer for.
+        if failure != .missingFile { failure = nil }
+        // The schema described the value before; a new one is checked when it is read or saved.
         if value != previous { schema = nil }
     }
 }
@@ -438,11 +441,11 @@ extension Database.Row {
     /// Whether a schema stamp on the row holds: unstamped by `entry`, deleted, or a value that decodes as its type,
     /// whose every field the type reads, and whose own id is the row's key. A stamped row is read without these
     /// checks, so debug builds assert this wherever a row is written. What only the type can tell is not among them: see
-    /// ``resolve(as:using:)``.
+    /// ``resolve(as:using:in:)``.
     func stampHolds(using entry: Database.Schema) -> Bool {
         guard schema == entry.id, let value else { return true }
         guard let json: JSONRepresentation = try? JSONBDecoder().decode(JSONRepresentation.self, from: value) else { return false }
-        let read: (reads: Bool, readsEveryKey: Bool) = entry.schema.reading(json)
+        let read: (reads: Bool, readsEveryKey: Bool) = entry.json.reading(json)
         return read.reads && read.readsEveryKey && entry.identity.matches(json, id: id)
     }
 }

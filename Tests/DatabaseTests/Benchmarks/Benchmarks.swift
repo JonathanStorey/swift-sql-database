@@ -52,8 +52,8 @@ struct Benchmarks {
     /// Times a server batch of 1,000 Person records as JSON text, per row:
     /// - converting the text to JSONB in one pass, `encode(parsing:)`, against the tree route it replaces,
     ///   `JSONRepresentation(parsing:)` then encoding the tree;
-    /// - downloading new ids: received by a server context, written to its drafts, then saved in one transaction;
-    /// - listing them with `fetchPending(type:)` after each was edited here, so every row waits to upload.
+    /// - downloading new ids: received by a server's batch, then saved in one transaction;
+    /// - listing them with `fetchPending()` after each was edited here, so every row waits to upload.
     @Test func syncPerson() throws {
         let count: Int = 1_000
         let people: [Person] = (0..<count).map { (_: Int) -> Person in
@@ -74,7 +74,7 @@ struct Benchmarks {
             for text: String in texts { sink &+= try JSONBEncoder().encode(try JSONRepresentation(parsing: text)).count }
         } / Double(count)
 
-        // A new database for each run, so every row downloads as new: received by a server context, then saved.
+        // A new database for each run, so every row downloads as new: received by a batch, then saved.
         let clock: ContinuousClock = ContinuousClock()
         /// Nanoseconds per row in `duration`.
         func perRow(_ duration: Duration) -> Double {
@@ -85,18 +85,18 @@ struct Benchmarks {
         var saved: Double = .infinity
         for _ in 0..<5 {
             let database: Database = try Database()
-            let context: Database.Context = Database.Context(database)
-            let receiving: Duration = try clock.measure {
-                for index: Int in 0..<count { try context.insert(json: texts[index], id: ids[index], tag: Data([1]), type: "Person") }
+            let inbox: Inbox = Inbox(database)
+            let receiving: Duration = clock.measure {
+                for index: Int in 0..<count { inbox.insert(json: texts[index], id: ids[index], tag: Data([1]), type: "Person") }
             }
-            let saving: Duration = try clock.measure { try context.save() }
+            let saving: Duration = try clock.measure { try inbox.save() }
             if perRow(receiving) + perRow(saving) < received + saved { (received, saved) = (perRow(receiving), perRow(saving)) }
         }
 
         let database: Database = try Database()
-        let context: Database.Context = Database.Context(database)
-        for index: Int in 0..<count { try context.insert(json: texts[index], id: ids[index], tag: Data([1]), type: "Person") }
-        try context.save()
+        let inbox: Inbox = Inbox(database)
+        for index: Int in 0..<count { inbox.insert(json: texts[index], id: ids[index], tag: Data([1]), type: "Person") }
+        try inbox.save()
         let editing: Database.Context = Database.Context(database)
         for var person: Person in people {
             person.age += 1
@@ -104,7 +104,7 @@ struct Benchmarks {
         }
         try editing.save()
         let pending: Double = try nanoseconds(20) {
-            sink &+= try context.fetchPending(type: "Person").count
+            sink &+= try database.fetchPending().count
         } / Double(count)
 
         print("""
@@ -189,15 +189,13 @@ struct Benchmarks {
         }
     }
 
-    // MARK: Registering a type
+    // MARK: Learning a type
 
-    /// Times registering Person on a table of 10,000 rows, the once-per-launch pass that settles a table:
-    /// - when every row is already settled, as after any launch whose type did not change: a scan, no decoding;
-    /// - when no row is, as after the type changed or a batch downloaded before the type was known: every row is
-    ///   decoded, encoded again, and stamped;
-    /// - downloading a record as JSON text, in its own transaction, when the type is registered, which settles it as
-    ///   it is written, against the same download before registering, which stores it as it is.
-    @Test func registerPerson() throws {
+    /// Times what a context that knows Person does on a table of 10,000 rows:
+    /// - looking for merges that wait, as every save and sync does, when there are none;
+    /// - writing 10,000 of them, as after a launch that downloaded before the app used the type;
+    /// - downloading a record as JSON text, in its own transaction, and looking for a merge after it, as a sync does.
+    @Test func learnPerson() throws {
         let count: Int = 10_000
         let people: [Person] = (0..<count).map { (_: Int) -> Person in
             var person: Person = DatabaseTests.person
@@ -205,33 +203,31 @@ struct Benchmarks {
             return person
         }
         let table: String = Database.tableName(for: Person.self)
-        /// Forgets every registered type, as a new launch does.
-        func forget(_ database: Database) {
-            database.connection.withLock { (connection: inout Database.Connection) -> Void in connection.schemas = [:] }
-        }
 
         let settled: Database = try Database()
-        let seeding: Database.Context = Database.Context(settled)
-        for person: Person in people { seeding.insert(person) }
-        try seeding.save()
-        let launch: Double = try nanoseconds(20) {
-            forget(settled)
-            try settled.register(Person.self)
-        }
+        settled.mainContext.insert(people)
+        try settled.mainContext.save()
+        let nothing: Double = try nanoseconds(1_000) { try settled.mainContext.reconcile() }
 
-        // Rows as a download leaves them for a type not registered yet: no schema.
-        let rows: [Database.Row] = try people.map { (person: Person) throws -> Database.Row in try Database.Row(synced: person, tag: Data([1])) }
-        let unsettled: Database = try Database()
+        // Rows as a download leaves them beside an edit made here.
+        let rows: [Database.Row] = try people.map { (person: Person) throws -> Database.Row in
+            var row: Database.Row = try Database.Row(synced: person, tag: Data([1]))
+            var edited: Person = person
+            edited.age += 1
+            row.ours = try JSONBEncoder().encode(edited)
+            row.base = Database.Row.tombstone
+            return row
+        }
+        let waiting: Database = try Database()
         let full: Double = try nanoseconds(3) {
-            forget(unsettled)
-            try unsettled.transaction { (connection: inout Database.Connection) -> Void in
+            try waiting.transaction { (connection: inout Database.Connection) -> Void in
                 for row: Database.Row in rows { try connection.insert(row, into: table) }
             }
-            try unsettled.register(Person.self)
+            try waiting.learn(Person.self)
         }
-        // The same writes alone, to take out of the full pass.
+        // The same writes alone, to take out of the merges.
         let writes: Double = try nanoseconds(3) {
-            try unsettled.transaction { (connection: inout Database.Connection) -> Void in
+            try waiting.transaction { (connection: inout Database.Connection) -> Void in
                 for row: Database.Row in rows { try connection.insert(row, into: table) }
             }
         }
@@ -246,8 +242,8 @@ struct Benchmarks {
         }
         let keys: [Database.Row.ID] = try people.prefix(1_000).map { (person: Person) throws -> Database.Row.ID in try Database.Row.ID(id: person.id) }
         let downloads: Database = try Database()
-        // One server context, saved after each download, as a sync adapter saves each batch.
-        let context: Database.Context = Database.Context(downloads)
+        try downloads.learn(Person.self)
+        let inbox: Inbox = Inbox(downloads)
         var next: Int = 0
         /// Downloads the next of the thousand records again, with a new tag: the version stored, or when `changing`,
         /// the other one.
@@ -257,34 +253,27 @@ struct Benchmarks {
             // is a new value, and an even number of passes ends where it began.
             let version: Int = changing ? (next / keys.count + 1) % 2 : 0
             next += 1
-            try context.insert(json: versions[version][index], id: keys[index], tag: Data([UInt8(truncatingIfNeeded: next)]), type: table)
-            try context.save()
+            inbox.insert(json: versions[version][index], id: keys[index], tag: Data([UInt8(truncatingIfNeeded: next)]), type: table)
+            try inbox.save()
         }
         // Every id stored once first, so each run updates rows that are there; whole passes keep versions in step.
         for _ in 0..<keys.count { try download(changing: false) }
-        let rawSame: Double = try nanoseconds(10_000) { try download(changing: false) }
+        let same: Double = try nanoseconds(10_000) { try download(changing: false) }
         next = 0
-        let rawChanged: Double = try nanoseconds(10_000) { try download(changing: true) }
-        try downloads.register(Person.self)
-        next = 0
-        let registeredSame: Double = try nanoseconds(10_000) { try download(changing: false) }
-        next = 0
-        let registeredChanged: Double = try nanoseconds(10_000) { try download(changing: true) }
+        let changed: Double = try nanoseconds(10_000) { try download(changing: true) }
 
         print("""
-            Register Person, \(count) rows
-              Launch, all settled    \(Int((launch / 1_000).rounded())) µs, \(Int((launch / Double(count)).rounded())) ns per row
-              Full reconcile         \(Int(((full - writes) / Double(count)).rounded())) ns per row
-            Download Person again, one transaction each, not registered / registered
-              Same version           \(Int(rawSame.rounded())) / \(Int(registeredSame.rounded())) ns
-              New version            \(Int(rawChanged.rounded())) / \(Int(registeredChanged.rounded())) ns
+            Learn Person, \(count) rows
+              No merge waiting       \(Int(nothing.rounded())) ns
+              Every row waiting      \(Int(((full - writes) / Double(count)).rounded())) ns per row
+            Download Person again, one transaction each
+              Same version           \(Int(same.rounded())) ns
+              New version            \(Int(changed.rounded())) ns
             """)
-        Benchmark.check("Register Person: launch, all settled, per row", nanoseconds: launch / Double(count))
-        Benchmark.check("Register Person: full reconcile, per row", nanoseconds: (full - writes) / Double(count))
-        Benchmark.check("Register Person: download same version, not registered", nanoseconds: rawSame)
-        Benchmark.check("Register Person: download same version, registered", nanoseconds: registeredSame)
-        Benchmark.check("Register Person: download new version, not registered", nanoseconds: rawChanged)
-        Benchmark.check("Register Person: download new version, registered", nanoseconds: registeredChanged)
+        Benchmark.check("Learn Person: no merge waiting", nanoseconds: nothing)
+        Benchmark.check("Learn Person: every row waiting, per row", nanoseconds: (full - writes) / Double(count))
+        Benchmark.check("Learn Person: download same version", nanoseconds: same)
+        Benchmark.check("Learn Person: download new version", nanoseconds: changed)
     }
 
     // MARK: Scenarios
@@ -302,7 +291,7 @@ struct Benchmarks {
             return Double(components.seconds) * 1e6 + Double(components.attoseconds) / 1e12
         }
         let steps: [String] = ["Open a database", "First use of Note", "Insert, one transaction each", "Uploads",
-                               "Server save", "Confirm uploads", "Download", "First read (registers)", "Fetch every row"]
+                               "Server save", "Confirm uploads", "Download", "First read", "Fetch every row"]
         var best: [Double] = Array(repeating: .infinity, count: steps.count)
         var sink: Int = 0
         for _ in 0..<20 {
@@ -390,7 +379,7 @@ struct Benchmarks {
                 }
                 let database: Database = store == 0 ? try Database() : try Database(at: URL(filePath: path))
                 let context: Database.Context = Database.Context(database)
-                // Registers Person on both, so no step pays for its first use.
+                // Learns Person in both, so no step pays for its first use.
                 context.insert(DatabaseTests.person)
                 try context.save()
 
@@ -787,13 +776,13 @@ struct Benchmarks {
             if case .string(let text) = JSONRepresentation("record-1042") { sink &+= text.utf8.count }
         }
         let uuidFast: Double = try nanoseconds(iterations) {
-            if case .string(let text) = try Database.Row.ID(id: uuid) { sink &+= text.utf8.count }
+            sink &+= try Database.Row.ID(id: uuid).utf8.count
         }
         let intFast: Double = try nanoseconds(iterations) {
-            if case .number(let text) = try Database.Row.ID(id: 1_042) { sink &+= text.utf8.count }
+            sink &+= try Database.Row.ID(id: 1_042).utf8.count
         }
         let stringFast: Double = try nanoseconds(iterations) {
-            if case .string(let text) = try Database.Row.ID(id: "record-1042") { sink &+= text.utf8.count }
+            sink &+= try Database.Row.ID(id: "record-1042").utf8.count
         }
 
         print("""

@@ -416,7 +416,7 @@ extension Scenarios {
             }
         }
 
-        /// A launch that has changed no relationship merges those that arrive, as no app can register their type.
+        /// A launch that has changed no relationship merges those that arrive, as no app uses their type.
         @Test func aRelationshipMergesInALaunchThatMadeNone() async throws {
             try await Scenarios.play(iterations: 10) {
                 try await Scenarios.onFile { (url: URL) async throws -> Void in

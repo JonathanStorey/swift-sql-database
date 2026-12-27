@@ -38,7 +38,7 @@ extension Scenarios {
         }
 
         /// The extension downloads a server version over the app's edit without knowing the type; the app,
-        /// which has the type registered, still merges it before reading and uploading.
+        /// which knows the type, still merges it before reading and uploading.
         @Test func aDownloadByTheExtensionCannotStrandTheAppsMerge() async throws {
             try await Scenarios.play(iterations: 10) {
                 try await Scenarios.onFile { (url: URL) async throws -> Void in
@@ -50,7 +50,7 @@ extension Scenarios {
                     let widget: TestDevice = try TestDevice(server, at: url)
                     server.write(#"{"id":"n1","title":"original","body":"remote","likes":0}"#, id: "n1")
                     try await widget.pull()
-                    try app.register()
+                    try app.learn()
                     let visible: Note? = try app.note("n1")
                     #expect(visible?.title == "mine" && visible?.body == "remote")
                     try await app.sync()

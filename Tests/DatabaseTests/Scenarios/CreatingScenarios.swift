@@ -80,9 +80,9 @@ extension Scenarios {
                 // A read settles it in memory and writes nothing.
                 #expect(try phone.note("n1")?.title == "Groceries")
                 #expect(try phone.row("n1")?.schema == nil)
-                // Registering the type, as the app's first save or its launch does, settles the row.
-                try phone.register()
-                #expect(try phone.row("n1")?.schema != nil)
+                // Nor does knowing the type, as nothing waits to merge.
+                try phone.learn()
+                #expect(try phone.row("n1")?.schema == nil)
                 #expect(try phone.waiting().isEmpty)
             }
         }

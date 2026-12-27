@@ -49,7 +49,7 @@ extension Scenarios {
             phone.app.insert(Page(title: "A", scan: scan, drawing: drawing))
             try phone.app.save()
             try await phone.sync()
-            try mac.database.register(Page.self)
+            try mac.database.learn(Page.self)
             try await mac.sync()
             return (phone: phone, mac: mac)
         }
@@ -251,7 +251,7 @@ extension Scenarios {
                 #expect(try failure(mac) == .missingFile)
                 #expect(try page(mac).drawing == Drawing(1, 3), "The app still has its own.")
                 try mac.relaunch()
-                try mac.database.register(Page.self)
+                try mac.database.learn(Page.self)
                 #expect(try failure(mac) == .missingFile)
                 try await deliverFiles(to: mac)
                 #expect(try failure(mac) == nil)
@@ -390,7 +390,7 @@ extension Scenarios {
             try await Scenarios.play {
                 let database: Database = try Database()
                 let session: Database.Session = Database.Session(database)
-                let name: String = Database.Assets.folder(of: .string("p1"), in: Database.tableName(for: Page.self)) + "/" + Data([1]).assetName
+                let name: String = Database.Assets.folder(of: "p1", in: Database.tableName(for: Page.self)) + "/" + Data([1]).assetName
                 let other: URL = try file(Data([2]))
                 try await session.transaction { (batch: inout Database.Batch) throws -> Void in
                     batch.insert(json: #"{"id":"p1","title":"A","scan":"\#(name)"}"#, type: Database.tableName(for: Page.self), id: "p1", tag: Data([1]), assets: ["scan": other, "drawing": other])
@@ -415,7 +415,7 @@ extension Scenarios {
                 let type: String = Database.tableName(for: Page.self)
                 let scan: URL = try file(Data([1]))
                 @Sendable func json(_ id: String) -> String {
-                    #"{"id":"\#(id)","title":"","scan":"\#(Database.Assets.folder(of: .string(id), in: type))/\#(Data([1]).assetName)"}"#
+                    #"{"id":"\#(id)","title":"","scan":"\#(Database.Assets.folder(of: id, in: type))/\#(Data([1]).assetName)"}"#
                 }
                 try await session.transaction { (batch: inout Database.Batch) throws -> Void in
                     batch.insert(json: json("p1"), type: type, id: "p1", tag: Data([1]), assets: ["scan": scan])
@@ -440,7 +440,7 @@ extension Scenarios {
                 let server: TestServer = TestServer(limit: seed % 2 == 0 ? 1 : nil, pageSize: seed % 3 == 0 ? 1 : nil)
                 server.with { $0.faults = SeededGenerator(state: seed &+ 100) }
                 let devices: [TestDevice] = [try TestDevice(server), try TestDevice(server), try TestDevice(server)]
-                for device: TestDevice in devices.dropLast() { try device.database.register(Sketch.self) }
+                for device: TestDevice in devices.dropLast() { try device.database.learn(Sketch.self) }
                 let ids: [String] = ["s1", "s2"]
                 var drawn: [String: Set<UInt8>] = [:]
                 func clean(_ device: TestDevice) {
@@ -474,7 +474,7 @@ extension Scenarios {
                 server.with { $0.faults = nil; $0.files = .all }
                 for device: TestDevice in devices {
                     try device.app.save()
-                    try device.database.register(Sketch.self)
+                    try device.database.learn(Sketch.self)
                 }
                 for _ in 0..<3 {
                     for device: TestDevice in devices {

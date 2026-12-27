@@ -4,8 +4,7 @@ import Synchronization
 import Testing
 import Versioning
 
-/// The server operations on a context: downloads, merges waiting on a type, uploads, and their confirmations, as a
-/// sync adapter records them in a context and saves it once per batch.
+/// What a server's batch does to rows: downloads, merges waiting on a type, uploads, and their confirmations.
 @Suite struct SyncTests {
     /// A record with a counter that merges by adding both sides' changes, so a merge guided by the type is visible.
     struct Tally: Codable, Equatable, Identifiable {
@@ -24,7 +23,7 @@ import Versioning
 
     let original: Tally = Tally(id: 1, title: "Title", views: Tally.Views(rawValue: 3))
     let table: String = Database.tableName(for: Tally.self)
-    let key: Database.Row.ID = .number("1")
+    let key: Database.Row.ID = "1"
 
     /// The JSON text a server would hand back for `value`: this app's own JSONB as text.
     func json<T: Encodable>(_ value: T) throws -> String {
@@ -36,16 +35,16 @@ import Versioning
 
     /// Downloads `value` as the server's version with `tag`, or the server's deletion for nil.
     func download(_ value: Tally?, tag: UInt8, in database: Database) throws {
-        try receive(in: database) { (context: Database.Context) -> Void in
+        try receive(in: database) { (inbox: Inbox) -> Void in
             if let value {
-                try context.insert(json: try json(value), id: .number(String(value.id)), tag: Data([tag]), type: table)
+                try inbox.insert(json: json(value), id: String(value.id), tag: Data([tag]), type: table)
             } else {
-                try context.delete(id: key, tag: Data([tag]), type: table)
+                inbox.delete(id: key, tag: Data([tag]), type: table)
             }
         }
     }
 
-    /// Saves `value` here, as the app does: inserted in the main context, whose save registers its type.
+    /// Saves `value` here, as the app does: inserted in the main context, which knows its type from then on.
     func edit(_ value: Tally, in database: Database) throws {
         database.mainContext.insert(value)
         try database.mainContext.save()
@@ -57,10 +56,9 @@ import Versioning
         try database.mainContext.save()
     }
 
-    /// Forgets the types registered on `database`'s connection, as a new launch does, so a download stays as it is
-    /// until a save or ``Database/register(_:)`` registers its type again.
+    /// Forgets the main context, as a new launch does, so a merge waits until the app uses its type again.
     func forget(in database: Database) {
-        database.connection.withLock { (connection: inout Database.Connection) -> Void in connection.schemas = [:] }
+        database.main.withLock { (main: inout Database.Context?) -> Void in main = nil }
     }
 
     /// Tally 1 as the app reads it, through the main context: settled in memory, never written.
@@ -72,16 +70,15 @@ import Versioning
     func stored(in database: Database) throws -> Database.Row? { try database.fetch(id: key, in: table) }
 
     /// The rows waiting to upload.
-    func pending(type: String? = nil, limit: Int? = nil, in database: Database) throws -> [(type: String, row: Database.Row)] {
-        try Database.Context(database).fetchPending(type: type, limit: limit)
+    func pending(limit: Int? = nil, in database: Database) throws -> [(type: String, row: Database.Row)] {
+        try database.fetchPending(limit: limit)
     }
 
-    /// Receives what `body` records into a server context of its own, then saves it, as a sync adapter does for
-    /// each batch. If `body` throws, nothing is saved.
-    func receive(in database: Database, _ body: (Database.Context) throws -> Void) throws {
-        let context: Database.Context = Database.Context(database)
-        try body(context)
-        try context.save()
+    /// Receives what `body` records into one batch and saves it. If `body` throws, nothing is saved.
+    func receive(in database: Database, _ body: (Inbox) throws -> Void) throws {
+        let inbox: Inbox = Inbox(database)
+        try body(inbox)
+        try inbox.save()
     }
 
     /// A database holding `original` in sync with the server as of tag 1.
@@ -102,32 +99,28 @@ import Versioning
         // A read decodes it and writes nothing.
         #expect(try fetch(in: database) == original)
         #expect(try stored(in: database)?.schema == nil)
-        // Registering validates it once and stamps the app's schema.
-        try database.register(Tally.self)
-        #expect(try stored(in: database)?.schema == (try Database.schema(for: Tally.self).id))
     }
 
     @Test func theAppsOwnJSONComesBackAsTheSameBytes() throws {
         let database: Database = try Database()
         let person: Person = DatabaseTests.person
-        let id: Database.Row.ID = try JSONRepresentation(person.id)
-        try receive(in: database) { (context: Database.Context) -> Void in
-            try context.insert(json: try json(person), id: id, tag: Data([1]), type: "Person")
+        let id: Database.Row.ID = try Database.Row.ID(id: person.id)
+        try receive(in: database) { (inbox: Inbox) -> Void in
+            try inbox.insert(json: json(person), id: id, tag: Data([1]), type: "Person")
         }
         #expect(try database.fetch(id: id, in: "Person")?.theirs == encoded(person))
     }
 
     @Test func aServersSpellingOfTheAppsFieldsSettles() throws {
         let database: Database = try Database()
-        try database.register(Tally.self)
+        try database.learn(Tally.self)
         // Keys out of the app's order, and a whole number spelled as a decimal: the same fields, other bytes.
         let text: String = #"{"views":3.0,"title":"Title","id":1}"#
-        try receive(in: database) { (context: Database.Context) -> Void in
-            try context.insert(json: text, id: key, tag: Data([1]), type: table)
+        try receive(in: database) { (inbox: Inbox) -> Void in
+            inbox.insert(json: text, id: key, tag: Data([1]), type: table)
         }
         let row: Database.Row = try #require(try stored(in: database))
         #expect(try row.theirs != encoded(original))
-        #expect(row.schema == (try Database.schema(for: Tally.self).id))
         #expect(row.failure == nil)
         #expect(try fetch(in: database) == original)
     }
@@ -135,45 +128,32 @@ import Versioning
     @Test func aTypeTheAppDoesNotHaveIsStoredWhole() throws {
         let database: Database = try Database()
         let text: String = #"{"id":1,"name":"Urgent","color":"red"}"#
-        try receive(in: database) { (context: Database.Context) -> Void in
-            try context.insert(json: text, id: .number("1"), tag: Data([1]), type: "Label")
+        try receive(in: database) { (inbox: Inbox) -> Void in
+            inbox.insert(json: text, id: "1", tag: Data([1]), type: "Label")
         }
-        let row: Database.Row = try #require(try database.fetch(id: .number("1"), in: "Label"))
+        let row: Database.Row = try #require(try database.fetch(id: "1", in: "Label"))
         #expect(try row.json == text)
     }
 
-    @Test func invalidJSONThrows() throws {
+    @Test func invalidJSONIsAFailureOnItsRow() throws {
         let database: Database = try Database()
-        #expect(throws: DecodingError.self) {
-            try receive(in: database) { (context: Database.Context) -> Void in
-                try context.insert(json: #"{"id":"#, id: .number("1"), tag: Data([1]), type: "Label")
-            }
+        try receive(in: database) { (inbox: Inbox) -> Void in
+            inbox.insert(json: #"{"id":"#, id: "1", tag: Data([1]), type: "Label")
         }
+        #expect(try database.fetch(id: "1", in: "Label")?.failure == .invalidData)
     }
 
     @Test func unsafeTableNamesThrow() throws {
         let database: Database = try Database()
-        let row: Database.Row = try Database.Row(original)
         for name: String in ["", #"Tally" ; DROP TABLE "Tally"#, "sqlite_master", "SQLITE_extra", "nul\0l"] {
             #expect(throws: DatabaseError.self) {
-                try receive(in: database) { (context: Database.Context) -> Void in
-                    try context.insert(json: "{}", id: .number("1"), tag: Data([1]), type: name)
+                try receive(in: database) { (inbox: Inbox) -> Void in
+                    inbox.insert(json: "{}", id: "1", tag: Data([1]), type: name)
                 }
             }
             #expect(throws: DatabaseError.self) {
-                try receive(in: database) { (context: Database.Context) -> Void in
-                    try context.delete(id: .number("1"), tag: Data([1]), type: name)
-                }
-            }
-            #expect(throws: DatabaseError.self) { try pending(type: name, in: database) }
-            #expect(throws: DatabaseError.self) {
-                try receive(in: database) { (context: Database.Context) -> Void in
-                    try context.insert(uploaded: row, tag: Data([1]), type: name)
-                }
-            }
-            #expect(throws: DatabaseError.self) {
-                try receive(in: database) { (context: Database.Context) -> Void in
-                    try context.insert(failure: .recordTooLarge, uploaded: row, type: name)
+                try receive(in: database) { (inbox: Inbox) -> Void in
+                    inbox.delete(id: "1", tag: Data([1]), type: name)
                 }
             }
         }
@@ -181,29 +161,24 @@ import Versioning
 
     @Test func aRowInSyncTakesTheServersVersion() throws {
         let database: Database = try synced()
-        try database.register(Tally.self)
+        try database.learn(Tally.self)
         var server: Tally = original
         server.title = "Server"
         try download(server, tag: 2, in: database)
         let row: Database.Row = try #require(try stored(in: database))
         #expect(try row.theirs == encoded(server))
         #expect(row.tag == Data([2]) && row.ours == nil && row.base == nil)
-        // The type is registered, so the download is validated as it is written.
-        #expect(row.schema == (try Database.schema(for: Tally.self).id))
-        // Unregistered, a new value is unknown until its type is registered again.
-        forget(in: database)
-        server.title = "Later"
-        try download(server, tag: 3, in: database)
-        #expect(try stored(in: database)?.schema == nil)
     }
 
     @Test func theSameVersionAgainKeepsItsSchema() throws {
-        let database: Database = try synced()
-        try database.register(Tally.self)
+        let database: Database = try Database()
+        try edit(original, in: database)
+        let sent: Database.Row = try #require(try pending(in: database).first?.row)
+        try receive(in: database) { (inbox: Inbox) -> Void in try inbox.insert(.saved(tag: Data([1])), for: sent, type: table) }
         try download(original, tag: 2, in: database)
         let row: Database.Row = try #require(try stored(in: database))
         #expect(row.tag == Data([2]))
-        #expect(row.schema == (try Database.schema(for: Tally.self).id))
+        #expect(row.schema == (try Database.Schema(for: Tally.self).id))
     }
 
     @Test func anEditHereWaitsToMerge() throws {
@@ -211,7 +186,7 @@ import Versioning
         var local: Tally = original
         local.title = "Ours"
         try edit(local, in: database)
-        // A new launch: the type is not registered, so the download cannot merge.
+        // A new launch: the app has not used the type, so the download cannot merge.
         forget(in: database)
         var server: Tally = original
         server.views.rawValue = 4
@@ -229,7 +204,7 @@ import Versioning
         var local: Tally = original
         local.title = "Ours"
         try edit(local, in: database)
-        // A new launch: the type is not registered, so the download cannot merge.
+        // A new launch: the app has not used the type, so the download cannot merge.
         forget(in: database)
         var server: Tally = original
         server.views.rawValue = 4
@@ -270,8 +245,8 @@ import Versioning
         // A read merges two ways in memory, the edit here winning the conflict, and writes nothing.
         #expect(try fetch(in: database) == local)
         #expect(try stored(in: database)?.needsMerge == true)
-        // Registering the type makes the same merge on disk.
-        try database.register(Tally.self)
+        // Knowing the type makes the same merge on disk.
+        try database.learn(Tally.self)
         let merged: Database.Row = try #require(try stored(in: database))
         #expect(!merged.needsMerge && merged.needsUpload && merged.tag == Data([1]))
     }
@@ -354,8 +329,8 @@ import Versioning
         edited.title = "Refused"
         try edit(edited, in: database)
         let sent: Database.Row = try #require(try pending(in: database).first?.row)
-        try receive(in: database) { (context: Database.Context) -> Void in
-            try context.insert(failure: .permissionDenied, uploaded: sent, type: table)
+        try receive(in: database) { (inbox: Inbox) -> Void in
+            try inbox.insert(.permissionDenied, for: sent, type: table)
         }
         #expect(try stored(in: database)?.failure == .permissionDenied)
         var server: Tally = original
@@ -398,7 +373,7 @@ import Versioning
         // Read as the server's version, settled in memory only.
         #expect(try fetch(in: database) == server)
         #expect(try stored(in: database) == before)
-        try database.register(Tally.self)
+        try database.learn(Tally.self)
         let settled: Database.Row = try #require(try stored(in: database))
         #expect(settled.ours == nil && settled.base == nil && !settled.needsUpload)
     }
@@ -416,7 +391,7 @@ import Versioning
         #expect(row.ours == Database.Row.tombstone && row.needsMerge)
     }
 
-    @Test func aMergeTheTypeCannotReadIsStamped() throws {
+    @Test func aMergeTheTypeCannotReadWaitsForOneThatCan() throws {
         let database: Database = try Database()
         var local: Tally = original
         local.title = "Ours"
@@ -427,12 +402,14 @@ import Versioning
             ours: try encoded(local), theirs: server, base: try encoded(original), tag: Data([2])
         )
         try database.insert(row, into: table)
-        // The edit here still reads, and registering stamps why it waits.
-        #expect(try fetch(in: database) == local)
-        try database.register(Tally.self)
-        #expect(try stored(in: database)?.failure == .schemaMismatch)
-        #expect(try fetch(in: database) == local)
-        #expect(try stored(in: database)?.failure == .schemaMismatch)
+        // The edit here still reads, the app is told why it waits, and nothing is sent.
+        for _ in 0..<2 {
+            #expect(try fetch(in: database) == local)
+            #expect(database.mainContext.failure(of: Tally.self, id: 1) == .schemaMismatch)
+            #expect(try pending(in: database).isEmpty)
+            try database.learn(Tally.self)
+            #expect(try stored(in: database)?.needsMerge == true)
+        }
     }
 
     // MARK: Uploads
@@ -454,14 +431,12 @@ import Versioning
         stuck.failure = .recordTooLarge
         try database.insert(stuck, into: table)
 
-        #expect(try pending(in: database).map { $0.row.id } == [.number("2"), .number("3"), .number("1")])
+        #expect(try pending(in: database).map { $0.row.id } == ["2", "3", "1"])
         #expect(try pending(in: database).map { $0.type } == [table, "Label", table])
-        #expect(try pending(limit: 2, in: database).map { $0.row.id } == [.number("2"), .number("3")])
-        #expect(try pending(type: "Label", in: database).map { $0.row.id } == [.number("3")])
-        #expect(try pending(type: "Missing", in: database).isEmpty)
+        #expect(try pending(limit: 2, in: database).map { $0.row.id } == ["2", "3"])
     }
 
-    @Test func aRegisteredTypeMergesAsItDownloads() throws {
+    @Test func aKnownTypeMergesAsItDownloads() throws {
         let database: Database = try synced()
         var local: Tally = original
         local.views.rawValue = 5
@@ -477,7 +452,7 @@ import Versioning
         #expect(try stored(in: database) == found.first?.row)
     }
 
-    @Test func pendingSkipsMergesOfUnregisteredTypes() throws {
+    @Test func pendingSkipsMergesOfUnknownTypes() throws {
         let database: Database = try Database()
         // Whole milliseconds, as stored, so the row reads back equal.
         let row: Database.Row = Database.Row(
@@ -485,9 +460,9 @@ import Versioning
             ours: try encoded(["id": 1, "n": 2]), theirs: try encoded(["id": 1, "n": 3]), base: try encoded(["id": 1, "n": 1]),
             tag: Data([2])
         )
-        try database.insert(row, into: "Unregistered")
+        try database.insert(row, into: "Unknown")
         #expect(try pending(in: database).isEmpty)
-        #expect(try database.fetch(id: key, in: "Unregistered") == row)
+        #expect(try database.fetch(id: key, in: "Unknown") == row)
     }
 
     @Test func pendingSkipsAFailedMerge() throws {
@@ -505,8 +480,8 @@ import Versioning
         try edit(original, in: database)
         let sent: Database.Row = try #require(try pending(in: database).first?.row)
         #expect(sent.tag == nil)
-        try receive(in: database) { (context: Database.Context) -> Void in
-            try context.insert(uploaded: sent, tag: Data([1]), type: table)
+        try receive(in: database) { (inbox: Inbox) -> Void in
+            try inbox.insert(.saved(tag: Data([1])), for: sent, type: table)
         }
         let row: Database.Row = try #require(try stored(in: database))
         #expect(row.ours == nil && row.base == nil && row.tag == Data([1]))
@@ -521,8 +496,8 @@ import Versioning
         var later: Tally = original
         later.title = "Later"
         try edit(later, in: database)
-        try receive(in: database) { (context: Database.Context) -> Void in
-            try context.insert(uploaded: sent, tag: Data([1]), type: table)
+        try receive(in: database) { (inbox: Inbox) -> Void in
+            try inbox.insert(.saved(tag: Data([1])), for: sent, type: table)
         }
         let row: Database.Row = try #require(try stored(in: database))
         #expect(try row.theirs == encoded(original))
@@ -535,8 +510,8 @@ import Versioning
         try delete(in: database)
         let sent: Database.Row = try #require(try pending(in: database).first?.row)
         #expect(try sent.json == nil)
-        try receive(in: database) { (context: Database.Context) -> Void in
-            try context.insert(uploaded: sent, tag: Data([2]), type: table)
+        try receive(in: database) { (inbox: Inbox) -> Void in
+            try inbox.insert(.saved(tag: Data([2])), for: sent, type: table)
         }
         #expect(try stored(in: database) == nil)
     }
@@ -546,13 +521,13 @@ import Versioning
         try edit(original, in: database)
         let sent: Database.Row = try #require(try pending(in: database).first?.row)
         let missing: Database.Row.Upload = Database.Row.Upload(key: UUID(), tag: nil, creates: true, sent: Database.Row.tombstone)
-        try receive(in: database) { (context: Database.Context) -> Void in
-            try context.insert(failure: .recordTooLarge, uploaded: sent, type: table)
+        try receive(in: database) { (inbox: Inbox) -> Void in
+            try inbox.insert(.recordTooLarge, for: sent, type: table)
             // A row that is not there is left alone.
-            try context.insert(failure: .recordTooLarge, uploaded: Database.Row(id: .number("2"), schema: nil, modified: Date(), upload: missing), type: table)
+            try inbox.insert(.recordTooLarge, for: Database.Row(id: "2", schema: nil, modified: Date(), upload: missing), type: table)
         }
         #expect(try stored(in: database)?.failure == .recordTooLarge)
-        #expect(try database.fetch(id: .number("2"), in: table) == nil)
+        #expect(try database.fetch(id: "2", in: table) == nil)
         #expect(try pending(in: database).isEmpty)
         // Writing the value again clears it.
         var edited: Tally = original
@@ -565,49 +540,38 @@ import Versioning
 
     /// The token kept in `database`.
     func token(in database: Database) throws -> Data? {
-        try Database.Context(database).fetchToken()
+        try database.fetchToken()
     }
 
     @Test func aNewerTokenReplacesTheOlderAndNilForgetsIt() throws {
         let database: Database = try Database()
         // None yet: the table does not even exist, and forgetting does not create it.
         #expect(try token(in: database) == nil)
-        try receive(in: database) { (context: Database.Context) -> Void in context.insert(token: nil) }
+        try receive(in: database) { (inbox: Inbox) -> Void in inbox.insert(token: nil) }
         #expect(try token(in: database) == nil)
-        try receive(in: database) { (context: Database.Context) -> Void in context.insert(token: Data([1])) }
+        try receive(in: database) { (inbox: Inbox) -> Void in inbox.insert(token: Data([1])) }
         #expect(try token(in: database) == Data([1]))
-        try receive(in: database) { (context: Database.Context) -> Void in context.insert(token: Data([2])) }
+        try receive(in: database) { (inbox: Inbox) -> Void in inbox.insert(token: Data([2])) }
         #expect(try token(in: database) == Data([2]))
-        try receive(in: database) { (context: Database.Context) -> Void in context.insert(token: nil) }
+        try receive(in: database) { (inbox: Inbox) -> Void in inbox.insert(token: nil) }
         #expect(try token(in: database) == nil)
-    }
-
-    @Test func aClosedDatabaseTakesATokenAndARollbackWithoutTrapping() throws {
-        let database: Database = try Database()
-        let context: Database.Context = Database.Context(database)
-        context.insert(token: Data([1]))
-        try database.close()
-        context.insert(token: Data([2]))
-        #expect(throws: DatabaseError.self) { try context.save() }
-        context.rollback()
-        #expect(context.token.withLock { (token: inout Data??) -> Bool in token == nil })
     }
 
     @Test func aTokenCommitsAndRollsBackWithItsBatch() throws {
         struct Abandon: Error {}
         let database: Database = try Database()
         #expect(throws: Abandon.self) {
-            try receive(in: database) { (context: Database.Context) -> Void in
-                try context.insert(json: try json(original), id: key, tag: Data([1]), type: table)
-                context.insert(token: Data([1]))
+            try receive(in: database) { (inbox: Inbox) -> Void in
+                try inbox.insert(json: json(original), id: key, tag: Data([1]), type: table)
+                inbox.insert(token: Data([1]))
                 throw Abandon()
             }
         }
         #expect(try stored(in: database) == nil)
         #expect(try token(in: database) == nil)
-        try receive(in: database) { (context: Database.Context) -> Void in
-            try context.insert(json: try json(original), id: key, tag: Data([1]), type: table)
-            context.insert(token: Data([1]))
+        try receive(in: database) { (inbox: Inbox) -> Void in
+            try inbox.insert(json: json(original), id: key, tag: Data([1]), type: table)
+            inbox.insert(token: Data([1]))
         }
         #expect(try stored(in: database) != nil)
         #expect(try token(in: database) == Data([1]))
@@ -616,33 +580,30 @@ import Versioning
     @Test func theTokenTableIsNotATypesTable() throws {
         let database: Database = try Database()
         try edit(original, in: database)
-        try receive(in: database) { (context: Database.Context) -> Void in context.insert(token: Data([1])) }
+        try receive(in: database) { (inbox: Inbox) -> Void in inbox.insert(token: Data([1])) }
         // Listing every table to upload skips it, and no server record can name it.
         #expect(try pending(in: database).count == 1)
         #expect(throws: DatabaseError.self) {
-            try receive(in: database) { (context: Database.Context) -> Void in
-                try context.insert(json: "{}", id: key, tag: Data([1]), type: "_server")
+            try receive(in: database) { (inbox: Inbox) -> Void in
+                inbox.insert(json: "{}", id: key, tag: Data([1]), type: "_server")
             }
         }
     }
 
     // MARK: Transaction rules
 
-    @Test func aCaughtErrorKeepsTheRestOfTheTransaction() throws {
+    @Test func aBadRecordKeepsTheRestOfTheBatch() throws {
         let database: Database = try Database()
         var second: Tally = original
         second.id = 2
-        try receive(in: database) { (context: Database.Context) -> Void in
-            try context.insert(json: try json(original), id: key, tag: Data([1]), type: table)
-            // One bad record throws having written nothing, so a sync can skip it and keep the batch.
-            do {
-                try context.insert(json: #"{"id":"#, id: .number("3"), tag: Data([1]), type: table)
-            } catch {}
-            try context.insert(json: try json(second), id: .number("2"), tag: Data([1]), type: table)
+        try receive(in: database) { (inbox: Inbox) -> Void in
+            try inbox.insert(json: json(original), id: key, tag: Data([1]), type: table)
+            inbox.insert(json: #"{"id":"#, id: "3", tag: Data([1]), type: table)
+            try inbox.insert(json: json(second), id: "2", tag: Data([1]), type: table)
         }
         #expect(try stored(in: database) != nil)
-        #expect(try database.fetch(id: .number("2"), in: table) != nil)
-        #expect(try database.fetch(id: .number("3"), in: table) == nil)
+        #expect(try database.fetch(id: "2", in: table) != nil)
+        #expect(try database.fetch(id: "3", in: table)?.failure == .invalidData)
     }
 
     @Test func savingToAClosedDatabaseThrowsADatabaseError() throws {
@@ -672,11 +633,12 @@ extension SyncTests {
         let database: Database = try Database()
         let context: Database.Context = database.mainContext
         let table: String = Database.tableName(for: ComputedRecord.self)
-        try database.register(ComputedRecord.self)
+        try database.learn(ComputedRecord.self)
+        let inbox: Inbox = Inbox(database)
         for key: String in ["record-a", "record-b"] {
-            try context.insert(json: #"{"remote_key":"a"}"#, id: .string(key), tag: Data([1]), type: table)
+            inbox.insert(json: #"{"remote_key":"a"}"#, id: key, tag: Data([1]), type: table)
         }
-        try context.save()
+        try inbox.save()
         #expect(context.fetch(ComputedRecord.self).map(\.id) == ["record-a"])
         // Known when the type reads it, as no field is the id.
         #expect(context.failures(of: ComputedRecord.self) == ["record-b": .schemaMismatch])

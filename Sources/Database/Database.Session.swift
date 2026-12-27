@@ -14,26 +14,27 @@ extension Database {
     /// once that is closed or gone.
     public actor Session {
         private weak var database: Database?
-        /// The context everything is saved through, which the database's life bounds, as it does that of its main context.
-        private let context: Context
         /// The values whose last upload met a conflict, by type, each with the tag it had, as it is not handed out before another
         /// version arrives.
         private var conflicts: [String: [Row.ID: Data?]] = [:]
         /// How many uploads were answered, and how many of those met no conflict.
         private var answered: (all: Int, settled: Int) = (all: 0, settled: 0)
+        /// The relationships that arrived since the last reconcile, for the contexts that sync to settle.
+        private var arrived: [Row.ID] = []
         /// The start under way or done, nil when none was made or it threw.
         private var starting: Task<Void, any Error>?
         /// The sync under way, and the one that follows it, which every call made meanwhile shares.
         private var syncing: (running: Task<Void, any Error>?, waiting: Task<Void, any Error>?) = (running: nil, waiting: nil)
+        /// The contexts that called the next sync, whose types merge what it downloads.
+        private var contexts: [Context] = []
         /// The session whose sync the current task is part of, and the number of that sync, so a server that calls
-        /// ``Database/sync()`` from its own functions throws rather than waits for itself.
+        /// ``Context/sync()`` from its own functions throws rather than waits for itself.
         @TaskLocal private static var current: (session: ObjectIdentifier, run: Int)?
         /// The number of the sync under way, nil when none is, and how many there were.
         private var run: (current: Int?, count: Int) = (current: nil, count: 0)
 
         init(_ database: Database) {
             self.database = database
-            context = Context(ownedBy: database)
         }
 
         /// The database, kept alive for as long as the caller holds it.
@@ -46,10 +47,7 @@ extension Database {
 
         /// The token saved last, where the next fetch starts, or nil to start from the beginning.
         public var token: Data? {
-            get throws {
-                let database: Database = try open()
-                return try withExtendedLifetime(database) { () throws -> Data? in try context.fetchToken() }
-            }
+            get throws { try open().fetchToken() }
         }
 
         /// The changes to send, at most `limit` of them.
@@ -61,10 +59,8 @@ extension Database {
         /// fetch.
         public func uploads(limit: Int? = nil) throws -> [Upload] {
             let database: Database = try open()
-            return try withExtendedLifetime(database) { () throws -> [Upload] in
-                try context.fetchPending(limit: limit, excluding: conflicts).compactMap { (pending: (type: String, row: Row)) throws -> Upload? in
-                    try Upload(type: pending.type, row: pending.row, assetsDirectory: database.assetsDirectory)
-                }
+            return try database.fetchPending(limit: limit, excluding: conflicts).compactMap { (pending: (type: String, row: Row)) throws -> Upload? in
+                try Upload(type: pending.type, row: pending.row, assetsDirectory: database.assetsDirectory)
             }
         }
 
@@ -76,79 +72,30 @@ extension Database {
             return FileManager.default.fileExists(atPath: directory.appending(path: name).path(percentEncoded: false))
         }
 
-        /// Saves what `body` gives the batch, or none of it when `body` throws.
+        /// Saves what `body` gives the batch, in one transaction, or none of it when anything throws.
         ///
         /// It throws only what `body` does, a database error, such as a full disk, or for a type that no value can have, such as an
         /// empty one. A record that is wrong in itself is saved as a ``Failure`` on its row.
-        ///
-        /// A download and an answer for the same value are saved one after the other. The token goes with the last, so ending
-        /// between them, as in a crash, never skips a change.
         public func transaction(_ body: @Sendable (inout Batch) throws -> Void) throws {
-            let database: Database = try open()
-            try withExtendedLifetime(database) { () throws -> Void in
-                var batch: Batch = Batch()
-                try body(&batch)
-                do {
-                    try save(batch, in: database)
-                } catch {
-                    context.rollback()
-                    throw error
-                }
-            }
-        }
-
-        private func save(_ batch: Batch, in database: Database) throws {
-            // The context keeps one draft for each value, so an answer and a download of the same one need two saves.
-            var isAnswer: [String: [Row.ID: Bool]] = [:]
-            func prepare(_ type: String, _ id: Row.ID, asAnswer: Bool) throws {
-                if let kept: Bool = isAnswer[type]?[id], kept != asAnswer {
-                    try context.save()
-                    isAnswer = [:]
-                }
-                isAnswer[type, default: [:]][id] = asAnswer
-            }
+            var batch: Batch = Batch()
+            try body(&batch)
+            arrived += try open().save(batch)
             for change: Batch.Change in batch.changes {
                 switch change {
-                case .download(let version, let type, let text, let tag, let assets):
-                    let id: Row.ID = try context.id(text, of: (try? version.get()) ?? nil, type: type)
-                    try prepare(type, id, asAnswer: false)
-                    switch version {
-                    case .success(let theirs): try context.insert(theirs: theirs, id: id, tag: tag, type: type, assets: assets)
-                    case .failure(let failure): try context.insert(failure: failure, id: id, tag: tag, type: type)
-                    }
-                case .answer(let answer, let upload):
-                    let id: Row.ID = upload.pending.id
-                    try prepare(upload.type, id, asAnswer: true)
-                    let row: Row = Row(id: id, schema: nil, modified: Date(), upload: upload.pending.upload)
+                case .answer(.conflict, let upload):
                     answered.all += 1
-                    if case .saved(let tag) = answer {
-                        try context.insert(uploaded: row, tag: tag, type: upload.type)
-                    } else if let failure: Failure = answer.failure {
-                        try context.insert(failure: failure, uploaded: row, type: upload.type)
-                    } else {
-                        try context.insert(conflicted: row, type: upload.type)
-                        conflicts[upload.type, default: [:]].updateValue(upload.pending.upload.tag, forKey: id)
-                    }
-                    if answer != .conflict { answered.settled += 1 }
-                case .replacement(let targets, let property, let source, let added, let tag):
-                    for (relationship, theirs): (Relationship, Data?) in try database.replacing(property, of: source, with: targets, added: added) {
-                        let id: Row.ID = .string(relationship.id.uuidString)
-                        try prepare(Relationship.table, id, asAnswer: false)
-                        try context.insert(theirs: theirs, id: id, tag: tag, type: Relationship.table)
-                    }
-                case .removal(let value):
-                    if let value { try context.validate(value.type) }
-                    try context.save()
-                    isAnswer = [:]
-                    let row: (type: String, id: Row.ID)? = try value.map { (value: (type: String, id: String)) throws -> (type: String, id: Row.ID) in
-                        (type: value.type, id: try context.id(value.id, of: nil, type: value.type))
-                    }
-                    try database.transaction { (connection: inout Connection) throws -> Void in try connection.removeTags(of: row) }
-                    if let row { conflicts[row.type]?.removeValue(forKey: row.id) } else { conflicts = [:] }
+                    conflicts[upload.type, default: [:]].updateValue(upload.pending.upload.tag, forKey: upload.pending.id)
+                case .answer:
+                    answered.all += 1
+                    answered.settled += 1
+                case .removal(let value?):
+                    conflicts[value.type] = conflicts[value.type]?.filter { (conflict: (key: Row.ID, value: Data?)) -> Bool in conflict.key != value.id }
+                case .removal(nil):
+                    conflicts = [:]
+                case .download, .replacement:
+                    break
                 }
             }
-            if let token: Data? = batch.token { context.insert(token: token) }
-            try context.save()
         }
 
         // MARK: What the database calls
@@ -173,11 +120,13 @@ extension Database {
             try open().transaction { (connection: inout Connection) throws -> Void in try connection.adopt(server: name) }
         }
 
-        /// Syncs with `server` after every change made before this call. Calls made while one runs share the next.
-        func sync(with server: any SyncableServer) async throws {
+        /// Syncs with `server` after every change made before this call, merging what arrives with the types that `context` knows.
+        /// Calls made while one runs share the next.
+        func sync(with server: any SyncableServer, for context: Context) async throws {
             if let current: (session: ObjectIdentifier, run: Int) = Self.current, current.session == ObjectIdentifier(self), current.run == run.current {
                 throw DatabaseError.misuse("A server called sync() on the database that is syncing with it, which would wait for itself.")
             }
+            if !contexts.contains(where: { (other: Context) -> Bool in other === context }) { contexts.append(context) }
             if let waiting: Task<Void, any Error> = syncing.waiting { return try await waiting.value }
             let previous: Task<Void, any Error>? = syncing.running
             let task: Task<Void, any Error> = Task { () async throws -> Void in
@@ -186,36 +135,47 @@ extension Database {
                     syncing = (running: syncing.waiting, waiting: nil)
                 }
                 run = (current: run.count + 1, count: run.count + 1)
+                let contexts: [Context] = contexts
+                self.contexts = []
                 defer {
                     run.current = nil
                     if syncing.waiting == nil { syncing.running = nil }
                 }
-                try await Self.$current.withValue((session: ObjectIdentifier(self), run: run.count)) { () async throws -> Void in try await exchange(with: server) }
+                try await Self.$current.withValue((session: ObjectIdentifier(self), run: run.count)) { () async throws -> Void in try await exchange(with: server, for: contexts) }
             }
             if previous == nil { syncing.running = task } else { syncing.waiting = task }
             try await task.value
         }
 
         /// Fetches, then sends while anything waits, and fetches again after a conflict, to merge with what was met.
-        private func exchange(with server: any SyncableServer) async throws {
+        private func exchange(with server: any SyncableServer, for contexts: [Context]) async throws {
             try await start(server)
-            try await fetch(server)
+            try await fetch(server, for: contexts)
             // Sends in a row that settled nothing, as when another device saves the same value each time.
             var futile: Int = 0
             while futile < 3, try isWaiting() {
                 let before: (all: Int, settled: Int) = answered
                 try await server.sendChanges(self)
+                // An answer may leave an edit made since to merge.
+                try reconcile(contexts)
                 // A server that answers nothing has nothing more to do now.
                 guard answered.all > before.all else { return }
                 futile = answered.settled > before.settled ? 0 : futile + 1
-                if answered.all - before.all > answered.settled - before.settled { try await fetch(server) }
+                if answered.all - before.all > answered.settled - before.settled { try await fetch(server, for: contexts) }
             }
         }
 
-        private func fetch(_ server: any SyncableServer) async throws {
+        private func fetch(_ server: any SyncableServer, for contexts: [Context]) async throws {
             // What the server has now arrives, so any left is worth sending again.
             conflicts = [:]
             try await server.fetchChanges(self)
+            // A value changed on both sides uploads once a type has merged it.
+            try reconcile(contexts)
+        }
+
+        private func reconcile(_ contexts: [Context]) throws {
+            for context: Context in contexts { try context.reconcile(arrived: arrived) }
+            arrived = []
         }
 
         private func isWaiting() throws -> Bool {
@@ -226,75 +186,65 @@ extension Database {
             }
         }
     }
-
-    /// Syncs with the server this database was opened with: downloads what changed there, merges, and uploads what changed here.
-    ///
-    ///     try await database.sync()
-    ///
-    /// Only what a context saved is uploaded. A call made while another runs waits for it, then syncs again for whatever was saved
-    /// since, once for all who wait.
-    ///
-    /// A value changed both here and there is merged by the rules of its type, so it waits to upload until that type is known. Name
-    /// the types that sync at launch with ``register(_:)``, or it waits for the first save of one.
-    /// - Throws: The server's error, such as one of the network, or a database error. Nothing is lost, and the next call continues.
-    public func sync() async throws {
-        guard let (server, session): (any SyncableServer, Session) = remote.withLock({ (remote: inout (server: any SyncableServer, session: Session)?) -> (server: any SyncableServer, session: Session)? in remote }) else {
-            throw DatabaseError.misuse("Open the database with a server to sync it: Database(at: url, server: server).")
-        }
-        // The session does not keep this alive.
-        defer { withExtendedLifetime(self) {} }
-        try await session.sync(with: server)
-    }
-
-    /// What changes when `targets` are all the server lists for `property` of `source`: each relationship to insert, with its
-    /// JSONB, or to delete, with none. Those made here that it never had are not among them.
-    fileprivate func replacing(_ property: String, of source: Relationship.End, with targets: [Relationship.End], added: Date) throws -> [(relationship: Relationship, theirs: Data?)] {
-        try transaction { (connection: inout Connection) throws -> [(relationship: Relationship, theirs: Data?)] in
-            var changes: [(relationship: Relationship, theirs: Data?)] = []
-            /// The server's version of a relationship as kept here, nil for one it never had.
-            func theirs(_ id: UUID) throws -> Data? {
-                try connection.fetch(id: .string(id.uuidString), in: Relationship.table)?.theirs
-            }
-            for (index, target): (Int, Relationship.End) in targets.enumerated() {
-                // A millisecond apart, as a `@References` is in the order they were added.
-                let relationship: Relationship = Relationship(source: source, property: property, target: target, added: added.addingTimeInterval(Double(index) / 1000))
-                // One it had stays as it is, but for the tag, which is now that of this version.
-                changes.append((relationship: relationship, theirs: try theirs(relationship.id) ?? JSONBEncoder().encode(relationship)))
-            }
-            for relationship: Relationship.Undated in try connection.relationships(of: source, property: property) where !targets.contains(relationship.target) {
-                if try theirs(relationship.id) != nil { changes.append((relationship: Relationship(source: source, property: property, target: relationship.target), theirs: nil)) }
-            }
-            return changes
-        }
-    }
 }
 
 extension Database.Context {
-    /// The id that `text`, a server's spelling of it, is of: one kind for every value of a type, but `"7"` may be the number or
-    /// the string. The value's own `id` tells, then the value already kept, then the type that reads it.
-    fileprivate func id(_ text: String, of value: Data?, type: String) throws -> Database.Row.ID {
-        let ids: [Database.Row.ID] = Database.Row.ID.reading(text)
-        guard ids.count > 1 else { return ids[0] }
-        if let value, case .object(let fields) = try JSONBDecoder().decode(JSONRepresentation.self, from: value),
-           let id: Database.Row.ID = fields.first(where: { $0.key == "id" })?.value, ids.contains(id) { return id }
-        let kept: Database.Row.ID? = try drafts.connection.withLock { (drafts: inout Database.Connection) throws -> Database.Row.ID? in
-            try ids.first { (id: Database.Row.ID) throws -> Bool in
-                if drafts.changed.contains(type), try drafts.fetch(id: id, in: type) != nil { return true }
-                return try drafts.fetch(id: id, in: type, of: "container") != nil
-            }
+    /// Syncs the database with the server it was opened with: downloads what changed there, merges, and uploads what changed here.
+    ///
+    ///     try await context.sync()
+    ///
+    /// Only what was saved is uploaded, so save this context first. A call made while another runs waits for it, then syncs again
+    /// for whatever was saved since, once for all who wait.
+    ///
+    /// A value changed both here and there is merged by the rules of its type, so it uploads once a context that has used the type
+    /// syncs or saves. Until then it waits, and is read merged all the same.
+    /// - Throws: The server's error, such as one of the network, or a database error. Nothing is lost, and the next call continues.
+    public func sync() async throws {
+        // The session keeps neither the database nor its main context alive.
+        let database: Database = container
+        defer { withExtendedLifetime(database) {} }
+        guard let (server, session): (any SyncableServer, Database.Session) = database.remote.withLock({ (remote: inout (server: any SyncableServer, session: Database.Session)?) -> (server: any SyncableServer, session: Database.Session)? in remote }) else {
+            throw DatabaseError.misuse("Open the database with a server to sync it: Database(at: url, server: server).")
         }
-        if let kept { return kept }
-        // An id the type keeps under another key, or computes, is of the kind its other ids are.
-        if let identity: Database.Identity = container.connection.withLock({ (connection: inout Database.Connection) -> Database.Identity? in
-            connection.schemas.values.first { (schema: Database.Schema) -> Bool in schema.table == type }?.identity
-        }), identity.isText == true { return .string(text) }
-        return ids[0]
+        try await session.sync(with: server, for: self)
+    }
+
+    /// Writes the merges that wait for a type this context has used, so that they can upload, and deletes each relationship
+    /// that lost to one of those that `arrived`. Its drafts stay as they are.
+    func reconcile(arrived: [Database.Row.ID] = []) throws {
+        let types: [String: Database.Schema] = drafts.connection.withLock { (drafts: inout Database.Connection) -> [String: Database.Schema] in drafts.types }
+        try container.transaction { (connection: inout Database.Connection) throws -> Void in
+            for schema: Database.Schema in types.values { try connection.reconcile(schema) }
+            if !arrived.isEmpty { try connection.settleRelationships(arrived: arrived, using: types) }
+        }
     }
 }
 
 extension Database.Connection {
+    /// What changes when `targets` are all the server lists for `property` of `source`: the id of each relationship to insert, with
+    /// its JSONB, or to delete, with none. Those made here that it never had are not among them.
+    mutating func replacing(_ property: String, of source: Database.Relationship.End, with targets: [Database.Relationship.End], added: Date) throws -> [(id: Database.Row.ID, theirs: Data?)] {
+        var changes: [(id: Database.Row.ID, theirs: Data?)] = []
+        for (index, target): (Int, Database.Relationship.End) in targets.enumerated() {
+            // A millisecond apart, as a `@References` is in the order they were added.
+            let relationship: Database.Relationship = Database.Relationship(source: source, property: property, target: target, added: added.addingTimeInterval(Double(index) / 1000))
+            let id: Database.Row.ID = relationship.id.text
+            // One it had stays as it is, but for the tag, which is now that of this version.
+            changes.append((id: id, theirs: try fetch(id: id, in: Database.Relationship.table)?.theirs ?? JSONBEncoder().encode(relationship)))
+        }
+        for relationship: Database.Relationship.Undated in try relationships(of: source, property: property) where !targets.contains(relationship.target) {
+            let id: Database.Row.ID = Database.Relationship(source: source, property: property, target: relationship.target).id.text
+            if try fetch(id: id, in: Database.Relationship.table)?.theirs != nil { changes.append((id: id, theirs: nil)) }
+        }
+        return changes
+    }
+
     /// The SQL condition that selects a row with a change to upload, and none in flight.
     static let isReady: String = "ours IS NOT NULL AND failure IS NULL AND base IS NULL AND upload IS NULL"
+
+    /// The SQL condition that selects a row whose merge waits for its type, or for a file: rows with no base merge nothing, and
+    /// those that failed otherwise wait for the app. The `waiting` index has them all.
+    static let isWaiting: String = "ours IS NOT NULL AND base IS NOT NULL AND (failure IS NULL OR failure = 'missingFile')"
 
     /// Keeps `name` as that of the server this database syncs with. When another was kept, what that one has is forgotten first,
     /// and its token.
@@ -335,17 +285,16 @@ extension Database.Connection {
 
     /// Makes `row`, or for nil every row, one the server never had: its value is a change made here, with no upload in flight, and a
     /// row whose value was deleted, or never read, is removed. For every row the token goes too, as it would skip what they are to meet again.
-    fileprivate mutating func removeTags(of row: (type: String, id: Database.Row.ID)? = nil) throws {
+    mutating func removeTags(of row: (type: String, id: Database.Row.ID)? = nil) throws {
         guard let handle: OpaquePointer = handle else { throw DatabaseError.closed }
         let condition: String = row == nil ? "" : " AND id = ?1"
-        let assets: Database.Assets? = assets
         for table: String in try row.map({ (row: (type: String, id: Database.Row.ID)) -> [String] in [row.type] }) ?? tables() {
             // The server's versions go, and with them what only they named. A file still named is kept, whatever is noted.
             var forgotten: [Database.Row] = []
             try forEachRow(in: table, where: "(instr(theirs, x'2E6173736574') OR instr(base, x'2E6173736574') OR instr(upload, x'2E6173736574'))") { (stored: Database.Row) -> Void in
                 if row == nil || row?.id == stored.id { forgotten.append(stored) }
             }
-            for stored: Database.Row in forgotten { try noteAssets(of: stored, replacedBy: nil, in: table, using: assets) }
+            for stored: Database.Row in forgotten { try noteAssets(of: stored, replacedBy: nil, in: table) }
             for sql: String in [
                 #"DELETE FROM main."\#(table)" WHERE coalesce(ours, theirs, x'00') IN (x'00', x'\#(Database.Row.unreadable.map { String(format: "%02x", $0) }.joined())')"#,
                 // A value that its type cannot read stays so, whatever the server.
@@ -354,7 +303,7 @@ extension Database.Connection {
                 guard let statement: OpaquePointer = try self.statement(ifTablesExist: sql + condition) else { break }
                 defer { sqlite3_reset(statement); sqlite3_clear_bindings(statement) }
                 if let row {
-                    let bound: Int32 = try Self.bind(row.id, to: statement, at: 1)
+                    let bound: Int32 = Self.bind(row.id, to: statement, at: 1)
                     guard bound == SQLITE_OK else { throw DatabaseError(code: bound, handle: handle) }
                 }
                 let stepped: Int32 = sqlite3_step(statement)

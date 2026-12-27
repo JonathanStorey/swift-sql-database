@@ -71,7 +71,7 @@ extension Scenarios {
                     server.whileSending { throw TestServer.Offline() }
                     await #expect(throws: TestServer.Offline.self) { try await phone.sync() }
                     try phone.relaunch()
-                    try phone.register()
+                    try phone.learn()
                     try phone.edit(note: "n1") { $0.likes.rawValue += 1 }
                     try await mac.sync()
                     for id: String in ["n1", "n2"] { try mac.edit(note: id) { $0.likes.rawValue += 1 } }

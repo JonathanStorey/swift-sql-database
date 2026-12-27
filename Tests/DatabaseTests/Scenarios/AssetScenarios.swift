@@ -18,7 +18,7 @@ extension Scenarios {
 
         /// Where `database` keeps a file with `bytes` for the page with `id`.
         private func place(_ bytes: Data, of id: String = "p1", in database: Database) throws -> URL {
-            try #require(database.assetsDirectory).appending(path: Database.Assets.folder(of: .string(id), in: Self.table) + "/" + bytes.assetName)
+            try #require(database.assetsDirectory).appending(path: Database.Assets.folder(of: id, in: Self.table) + "/" + bytes.assetName)
         }
 
         private func isKept(_ bytes: Data, of id: String = "p1", in database: Database) throws -> Bool {
@@ -52,8 +52,8 @@ extension Scenarios {
                 try bytes.write(to: place)
                 fields[property] = try place.assetPath(in: #require(database.assetsDirectory))
             }
-            let inbox: Database.Context = Database.Context(database)
-            try inbox.insert(json: String(decoding: JSONEncoder().encode(fields), as: UTF8.self), id: .string(id), tag: Data([tag]), type: Self.table)
+            let inbox: Inbox = Inbox(database)
+            try inbox.insert(json: String(decoding: JSONEncoder().encode(fields), as: UTF8.self), id: id, tag: Data([tag]), type: Self.table)
             try inbox.save()
         }
 
@@ -163,14 +163,14 @@ extension Scenarios {
                 #expect(saved.scan == Data([1]))
                 #expect(context.fetch(Page.self, id: "p2")?.title == "New", "Other values are not held up.")
                 #expect(context.failures(of: Page.self) == ["p1": .missingFile])
-                #expect(try context.fetchPending().map(\.row.id) == [.string("p2")], "It waits for the app.")
+                #expect(try context.container.fetchPending().map(\.row.id) == ["p2"], "It waits for the app.")
 
                 // The user picks another file.
                 try edit(context) { $0.scan = Data([2]) }
                 try context.save()
                 #expect(context.failures(of: Page.self).isEmpty)
                 #expect(context.fetch(Page.self, id: "p1")?.scan == Data([2]))
-                #expect(try context.fetchPending().count == 2)
+                #expect(try context.container.fetchPending().count == 2)
             }
         }
 
@@ -189,7 +189,7 @@ extension Scenarios {
                 context.insert(saved)
                 try context.save()
                 #expect(context.failure(of: Page.self, id: "p1") == nil)
-                #expect(try context.fetchPending().count == 1)
+                #expect(try context.container.fetchPending().count == 1)
                 // The same, of a value the server has.
                 try receive(database, id: "p3", title: "C", scan: Data([3]), tag: 1)
                 try edit(context, id: "p3") { $0.$scan = URL(string: "https://example.com/scan.png") }
@@ -199,7 +199,7 @@ extension Scenarios {
                 try context.save()
                 #expect(context.failures(of: Page.self).isEmpty)
                 #expect(context.fetch(Page.self, id: "p3")?.scan == Data([3]))
-                #expect(try context.fetchPending().allSatisfy { $0.row.id != .string("p3") }, "Nothing changed for the server.")
+                #expect(try context.container.fetchPending().allSatisfy { $0.row.id != "p3" }, "Nothing changed for the server.")
             }
         }
 
@@ -282,12 +282,12 @@ extension Scenarios {
                     #expect(context.fetch(Page.self, id: "p1")?.drawing == Drawing(1, 2, 3))
                     #expect(context.fetch(Page.self).map(\.drawing) == [Drawing(1, 2, 3)])
                     launchADayLater(database)
-                    try database.register(Page.self)
+                    try database.learn(Page.self)
                     launchADayLater(database)
                     let page: Page = try #require(context.fetch(Page.self, id: "p1"))
                     #expect(page.drawing == Drawing(1, 2, 3))
                     #expect(page.title == "B")
-                    let upload: Database.Row.Upload = try #require(try context.fetchPending().first?.row.upload)
+                    let upload: Database.Row.Upload = try #require(try context.container.fetchPending().first?.row.upload)
                     #expect(try upload.json?.contains(Data([1, 2, 3]).assetName) == true)
                     #expect(try upload.json?.contains("file:") == false)
                 }
@@ -412,20 +412,21 @@ extension Scenarios {
                 try await Scenarios.onFile { (url: URL) async throws -> Void in
                     let database: Database = try Database(at: url)
                     let context: Database.Context = database.mainContext
+                    let inbox: Inbox = Inbox(database)
                     context.insert(Page(scan: Data([1])))
                     try context.save()
-                    let pending: (type: String, row: Database.Row) = try #require(try context.fetchPending().first)
+                    let pending: (type: String, row: Database.Row) = try #require(try context.container.fetchPending().first)
                     try edit(context) { $0.scan = Data([2]) }
                     try context.save()
                     launchADayLater(database)
                     #expect(try isKept(Data([1]), in: database), "Its upload has no answer yet.")
-                    try context.insert(uploaded: pending.row, tag: Data([1]), type: pending.type)
-                    try context.save()
+                    try inbox.insert(.saved(tag: Data([1])), for: pending.row, type: pending.type)
+                    try inbox.save()
                     launchADayLater(database)
                     #expect(try isKept(Data([1]), in: database), "It is the server's version, which the next merge starts from.")
-                    let next: (type: String, row: Database.Row) = try #require(try context.fetchPending().first)
-                    try context.insert(uploaded: next.row, tag: Data([2]), type: next.type)
-                    try context.save()
+                    let next: (type: String, row: Database.Row) = try #require(try context.container.fetchPending().first)
+                    try inbox.insert(.saved(tag: Data([2])), for: next.row, type: next.type)
+                    try inbox.save()
                     // A launch the same day leaves it, as another process may still show it.
                     try Database(at: url).close()
                     #expect(try isKept(Data([1]), in: database))
@@ -436,9 +437,9 @@ extension Scenarios {
                     try context.save()
                     launchADayLater(database)
                     #expect(try isKept(Data([2]), in: database), "The server has yet to hear of the deletion.")
-                    let deletion: (type: String, row: Database.Row) = try #require(try context.fetchPending().first)
-                    try context.insert(uploaded: deletion.row, tag: Data([3]), type: deletion.type)
-                    try context.save()
+                    let deletion: (type: String, row: Database.Row) = try #require(try context.container.fetchPending().first)
+                    try inbox.insert(.saved(tag: Data([3])), for: deletion.row, type: deletion.type)
+                    try inbox.save()
                     launchADayLater(database)
                     #expect(try FileManager.default.contentsOfDirectory(atPath: url.path() + ".assets") == [".changes"])
                 }
@@ -458,7 +459,7 @@ extension Scenarios {
                     for (id, isMoved): (String, Bool) in [("p1", false), ("p1", true), ("p2", true)] {
                         let bytes: Data = Data([8, isMoved ? 1 : 0])
                         let place: URL = try place(bytes, of: id, in: database)
-                        try Database.Assets.note(#require(place.assetPath(in: directory)), of: .string(id), in: Self.table, at: directory)
+                        try Database.Assets.note(#require(place.assetPath(in: directory)), of: id, in: Self.table, at: directory)
                         guard isMoved else { continue }
                         try FileManager.default.createDirectory(at: place.deletingLastPathComponent(), withIntermediateDirectories: true)
                         try bytes.write(to: place)
@@ -564,9 +565,9 @@ extension Scenarios {
                     case 5, 6: do { try context.save() } catch is Database.Failure { context.rollback() }
                     case 7: try receive(database, id: id, title: "\(step)", scan: Data([step % 5]), drawing: Drawing(step), tag: step)
                     case 8:
-                        for (type, row): (String, Database.Row) in try contexts[0].fetchPending() where Bool.random(using: &generator) {
-                            let inbox: Database.Context = Database.Context(database)
-                            try inbox.insert(uploaded: row, tag: Data([step, 1]), type: type)
+                        for (type, row): (String, Database.Row) in try contexts[0].container.fetchPending() where Bool.random(using: &generator) {
+                            let inbox: Inbox = Inbox(database)
+                            try inbox.insert(.saved(tag: Data([step, 1])), for: row, type: type)
                             try inbox.save()
                         }
                     default: launchADayLater(database)
@@ -576,8 +577,9 @@ extension Scenarios {
                 for context: Database.Context in contexts { context.rollback() }
                 for id: String in ids { contexts[0].delete(Page.self, id: id) }
                 do { try contexts[0].save() } catch is Database.Failure { return }
-                for (type, row): (String, Database.Row) in try contexts[0].fetchPending() { try contexts[1].insert(uploaded: row, tag: Data([99]), type: type) }
-                try contexts[1].save()
+                let inbox: Inbox = Inbox(database)
+                for (type, row): (String, Database.Row) in try database.fetchPending() { try inbox.insert(.saved(tag: Data([99])), for: row, type: type) }
+                try inbox.save()
                 launchADayLater(database)
                 try check()
                 try database.transaction { (connection: inout Database.Connection) throws -> Void in
