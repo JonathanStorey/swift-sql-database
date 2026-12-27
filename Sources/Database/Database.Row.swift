@@ -37,7 +37,7 @@ extension Database {
         /// decodes from, so the row can say why, and what the app saves next is an update of that version.
         static let unreadable: Data = Data([0x0C])
 
-        /// The `schema` of an app draft whose value, merged with a save by ``rebased(onto:using:)``, holds fields its type
+        /// The `schema` of an app draft whose value, merged with a save by ``rebased(onto:using:in:)``, holds fields its type
         /// does not read. No type has it, so nothing takes the draft for one written whole by the app.
         static let merged: UUID = UUID(uuid: (0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0))
 
@@ -125,13 +125,13 @@ extension Database {
             }
         }
 
-        /// Decodes the document as `type`, with its `@Asset` properties, `assets`, if any.
+        /// Decodes the document as `type`, with the files of its `@Asset` properties in `assetsDirectory`.
         /// - Throws: `DecodingError.valueNotFound` for a deleted row, or the decoder's error.
-        func decode<T: Decodable>(_ type: T.Type = T.self, assets: Database.Assets? = nil) throws -> T {
+        func decode<T: Decodable>(_ type: T.Type = T.self, assetsDirectory: URL? = nil) throws -> T {
             guard let value: Data = value else {
                 throw DecodingError.valueNotFound(type, .init(codingPath: [], debugDescription: "The row \(id) is deleted."))
             }
-            return try JSONBDecoder(assets: assets).decode(type, from: value)
+            return try JSONBDecoder(assetsDirectory: assetsDirectory).decode(type, from: value)
         }
     }
 }

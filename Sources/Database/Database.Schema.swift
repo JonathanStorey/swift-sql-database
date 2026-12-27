@@ -21,18 +21,16 @@ extension Database {
         let merge: DefaultMerge<JSONRepresentation>
         /// Its `@Reference` and `@References` properties. A type with none reads and writes as if there were no such thing.
         let relationships: RelationshipProperties
-        /// Its `@Asset` properties, nil for a type with none. Their folder is that of the database a context is of, so one that learns
-        /// the type from another context sets its own.
-        var assets: Assets?
+        /// Its `@Asset` properties, and whether the content of each merges. The database that stores the type knows the folder their files
+        /// are in: see ``Assets``.
+        let assets: [String: Bool]
         /// Where it and the `Identifiable` values in it write their ids, so a row's id is checked without the type.
         let identity: Identity
 
         /// The schema of `type`, inferred from the type alone: no database is involved, and nothing is kept.
-        ///
-        /// `assetsDirectory` is where the files of its `@Asset` properties are kept, by the database that stores the type.
         /// - Throws: `DecodingError` when the type has no schema, such as an enum with associated values, and ``DatabaseError`` when
         ///   its relationships are not declared as they must be.
-        init<T: Codable>(for type: T.Type, assetsDirectory: URL? = nil) throws {
+        init<T: Codable>(for type: T.Type) throws {
             // Inferring it decodes the type, so its relationships are heard as they are when it is read.
             let scope: Relationship.Scope = Relationship.Scope(isDecoding: true, isLearning: true)
             json = try Relationship.Scope.$current.withValue(scope) { () throws -> JSONSchema in try JSONSchema(for: type) }
@@ -41,7 +39,7 @@ extension Database {
             table = tableName(for: type)
             id = json.id
             merge = DefaultMerge(favoring: .ours, for: type)
-            assets = try Assets(json, directory: assetsDirectory)
+            assets = try Assets.properties(of: json)
             identity = Identity(for: type)
         }
     }
@@ -55,38 +53,47 @@ extension Database.Relationship {
     }()
 }
 
-extension Database.Connection {
-    /// The schema of `type`, learned the first time a context uses it.
+/// The types a context has used, and each type those refer to, by name.
+extension [String: Database.Schema] {
+    /// The schema of `type`, learned the first time it is asked for, with that of each type its relationships refer to: a
+    /// relationship's rules reach the type it refers to by its name alone.
+    ///
+    ///     let schema: Database.Schema = types[Book.self]
     ///
     /// It traps for a type that cannot be stored, and for one with the name of another in use here, such as `Note` in the app and in
     /// a package, as both would share a table.
-    mutating func schema<T: Codable>(for type: T.Type) -> Database.Schema {
-        if let kept: Database.Schema = types[Database.tableName(for: type)] {
-            precondition(kept.type == ObjectIdentifier(type), "\(String(reflecting: type)) cannot be stored: another type named \(kept.table) already is. Rename one, or nest it in another type.")
-            return kept
-        }
-        do {
-            return try learn(type)
-        } catch {
-            preconditionFailure("""
-                \(type) cannot be stored: \(error)
-                Stored enums must be raw-value enums that conform to CaseIterable, and dictionaries must be keyed by String.
-                """)
+    subscript<T: Codable>(type: T.Type) -> Database.Schema {
+        mutating get {
+            if let kept: Database.Schema = self[Database.tableName(for: type)] {
+                precondition(kept.type == ObjectIdentifier(type), "\(String(reflecting: type)) cannot be stored: another type named \(kept.table) already is. Rename one, or nest it in another type.")
+                return kept
+            }
+            func learn<Stored: Codable>(_ type: Stored.Type) throws -> Database.Schema {
+                let schema: Database.Schema = try Database.Schema(for: type)
+                // Kept before those it refers to are learned, so that one that refers back finds it.
+                self[schema.table] = schema
+                guard !schema.relationships.isEmpty else { return schema }
+                for declaration: Database.Declaration in try Database.declarations(of: type).properties.values where self[declaration.target] == nil {
+                    // One that cannot be stored fails where it is used, as before any type referred to it.
+                    _ = try? learn(declaration.type)
+                }
+                return schema
+            }
+            do {
+                return try learn(type)
+            } catch {
+                preconditionFailure("""
+                    \(type) cannot be stored: \(error)
+                    Stored enums must be raw-value enums that conform to CaseIterable, and dictionaries must be keyed by String.
+                    """)
+            }
         }
     }
 
-    /// Keeps the schema of `type` in ``types``, with that of each type its relationships refer to that is not there yet: a
-    /// relationship's rules reach the type it refers to by its name alone.
-    @discardableResult
-    private mutating func learn<T: Codable>(_ type: T.Type) throws -> Database.Schema {
-        let schema: Database.Schema = try Database.Schema(for: type, assetsDirectory: assetsDirectory)
-        // Kept before those it refers to are learned, so that one that refers back finds it.
-        types[schema.table] = schema
-        guard !schema.relationships.isEmpty else { return schema }
-        for declaration: Database.Declaration in try Database.declarations(of: type).properties.values where types[declaration.target] == nil {
-            // One that cannot be stored fails where it is used, as before any type referred to it.
-            _ = try? learn(declaration.type)
-        }
-        return schema
+    /// The other side of `side`, where a value from another context brings the types that one had `learned`.
+    mutating func inverse(of side: Database.Side, learning learned: Self = [:]) -> Database.Side? {
+        if self[side.type] == nil { merge(learned) { (known: Database.Schema, _: Database.Schema) -> Database.Schema in known } }
+        guard let relationships: Database.RelationshipProperties = self[side.type]?.relationships, let target: String = relationships[side.property]?.target else { return nil }
+        return Database.inverse(of: side, in: relationships, answeredBy: self[target]?.relationships ?? [:])
     }
 }

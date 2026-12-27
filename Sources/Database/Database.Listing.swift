@@ -99,7 +99,7 @@ extension Database.Connection {
         guard created == SQLITE_OK else { throw DatabaseError(code: created, handle: handle) }
         let insert: OpaquePointer = try statement(#"INSERT INTO temp."\#(table).settled" (id, ours) VALUES (?1, ?2)"#)
         for row: Database.Row in rows {
-            let settled: Database.Row = row.resolved(using: schema)
+            let settled: Database.Row = row.resolved(using: schema, in: assetsDirectory)
             defer { sqlite3_reset(insert); sqlite3_clear_bindings(insert) }
             var code: Int32 = Self.bind(settled.id, to: insert, at: 1)
             if code == SQLITE_OK { code = Self.bind(settled.value, to: insert, at: 2) }
@@ -428,7 +428,7 @@ extension Database.Connection {
         var bound: Int? = order.isEmpty ? nil : limit
         var skipped: Int = 0
         var count: Int = 0
-        let decoder: JSONBDecoder = JSONBDecoder(assets: types[Database.tableName(for: type)]?.assets)
+        let decoder: JSONBDecoder = JSONBDecoder(assetsDirectory: assetsDirectory)
         // Told each row it reads, when the type has relationships.
         let scope: Database.Relationship.Scope? = Database.Relationship.Scope.current
         var way: Way = try self.way(through: table, where: predicate, orderedBy: order, limit: limit)
@@ -483,7 +483,7 @@ extension Database.Connection {
     /// One statement, bound and stepped once for each: faster than one query for all of them, which would keep their order and
     /// find each again by its id.
     mutating func forEachValue<T: Decodable & Identifiable>(of type: T.Type, ids: [String], in table: String, _ body: (Int, T?) -> Void) throws where T.ID: Encodable {
-        let decoder: JSONBDecoder = JSONBDecoder(assets: types[Database.tableName(for: type)]?.assets)
+        let decoder: JSONBDecoder = JSONBDecoder(assetsDirectory: assetsDirectory)
         let scope: Database.Relationship.Scope? = Database.Relationship.Scope.current
         try forEachRow(ids: ids, in: table, selecting: Database.Connection.document) { (index: Int, row: OpaquePointer?) -> Void in
             scope?.value?.id = ids[index]

@@ -18,7 +18,7 @@ extension Database.Context {
         read { () throws -> Target? in
             guard let (place, types): (Database.Place, [String: Database.Schema]) = Database.Relationship.Scope.place(of: reference) else { return nil }
             return try drafts.connection.withLock { (drafts: inout Database.Connection) throws -> sending Target? in
-                let inverse: Database.Side? = drafts.inverse(of: place.side, learning: types)
+                let inverse: Database.Side? = drafts.types.inverse(of: place.side, learning: types)
                 guard let id: String = try drafts.targets(of: place, inverse: inverse).first,
                       let value: Target = try value(of: Target.self, key: id, drafts: &drafts), Database.Row.matches(value, id: id) else { return nil }
                 return value
@@ -49,7 +49,7 @@ extension Database.Context {
             return try drafts.connection.withLock { (drafts: inout Database.Connection) throws -> Int in
                 try drafts.snapshot { (drafts: inout Database.Connection) throws -> Int in
                     let schema: Database.Schema = try update(Target.self, drafts: &drafts)
-                    let inverse: Database.Side? = drafts.inverse(of: place.side, learning: types)
+                    let inverse: Database.Side? = drafts.types.inverse(of: place.side, learning: types)
                     return try drafts.count(of: place, inverse: inverse, in: schema.table)
                 }
             }
@@ -174,7 +174,7 @@ extension Database.Context {
                 // `snapshot(_:)` asks.
                 try drafts.snapshot { (drafts: inout Database.Connection) throws -> Void in
                     let holder: Database.Relationship.End = Database.Relationship.End(type: place.side.type, id: place.id)
-                    let inverse: Database.Side? = drafts.inverse(of: place.side, learning: types)
+                    let inverse: Database.Side? = drafts.types.inverse(of: place.side, learning: types)
                     var changed: [Encoded] = []
                     var deleted: [Encoded] = []
                     var ended: [UUID] = []
@@ -185,7 +185,7 @@ extension Database.Context {
                     for (index, other): (Int, Database.Relationship.End) in others.enumerated() {
                         let value: Encoded = values[index]
                         let draft: Database.Row? = drafts.changed.contains(schema.table) ? try drafts.fetch(id: value.id, in: schema.table) : nil
-                        let shown: Database.Row? = try draft ?? drafts.fetch(id: value.id, in: schema.table, of: "container")?.resolved(using: schema)
+                        let shown: Database.Row? = try draft ?? drafts.fetch(id: value.id, in: schema.table, of: "container")?.resolved(using: schema, in: drafts.assetsDirectory)
                         if drafts.history.isDeleted(other) {
                             deleted.append(value)
                         } else if shown?.value != value.ours || draft?.failure != nil {
@@ -228,7 +228,7 @@ extension Database.Context {
             try drafts.connection.withLock { (drafts: inout Database.Connection) throws -> Void in
                 // One transaction, as in `relate(_:at:)`.
                 try drafts.snapshot { (drafts: inout Database.Connection) throws -> Void in
-                    let inverse: Database.Side? = drafts.inverse(of: place.side, learning: types)
+                    let inverse: Database.Side? = drafts.types.inverse(of: place.side, learning: types)
                     var ended: Set<UUID> = []
                     for id: String in try ids ?? drafts.targets(of: place, inverse: inverse) {
                         let found: (isRelated: Bool, ids: Set<UUID>) = try Self.relationships(of: place, to: id, inverse: inverse, drafts: &drafts)
@@ -252,7 +252,7 @@ extension Database.Context {
             // Inferred with the type that refers to it.
             guard let schema: Database.Schema = drafts.types[declared.target] else { continue }
             let side: Database.Side = (type: end.type, property: property, isToOne: declared.isToOne)
-            let inverse: Database.Side? = drafts.inverse(of: side)
+            let inverse: Database.Side? = drafts.types.inverse(of: side)
             for target: String in try drafts.targets(of: (id: end.id, side: side), inverse: inverse) {
                 let other: Database.Relationship.End = Database.Relationship.End(type: schema.table, id: target)
                 guard other != end, others.contains(other), !drafts.history.isInserted(other, after: order) else { continue }
@@ -309,7 +309,7 @@ extension Database.Context {
             try drafts.connection.withLock { (drafts: inout Database.Connection) throws -> [[Target]] in
                 try drafts.snapshot { (drafts: inout Database.Connection) throws -> [[Target]] in
                     let schema: Database.Schema = try update(type, drafts: &drafts)
-                    let inverse: Database.Side? = drafts.inverse(of: sources[0].side, learning: types)
+                    let inverse: Database.Side? = drafts.types.inverse(of: sources[0].side, learning: types)
                     let targets: [[String]] = try sources.map { (source: Database.Place) throws -> [String] in try drafts.targets(of: source, inverse: inverse) }
                     let scope: Database.Relationship.Scope? = schema.relationships.isEmpty ? nil : Database.Relationship.Scope(value: (type: schema.table, id: "", types: drafts.types), isDecoding: true)
                     // A value several refer to is read once.

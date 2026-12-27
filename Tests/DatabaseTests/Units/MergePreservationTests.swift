@@ -105,7 +105,7 @@ import Versioning
         if json.contains(#""city":"Lyon""#) { record.items = [] }
         var draft: Database.Row = try Database.Row(record)
         draft.base = checkout
-        #expect(throws: Database.Failure.invalidData) { _ = try stored.merging(draft, using: entry) }
+        #expect(throws: Database.Failure.invalidData) { _ = try stored.merging(draft, using: entry, in: nil) }
     }
 
     @Test(arguments: [true, false])

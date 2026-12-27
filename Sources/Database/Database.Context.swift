@@ -220,8 +220,8 @@ extension Database.Context {
                     var found: [Database.Row] = []
                     try drafts.forEachRow(in: schema.table) { (draft: Database.Row) -> Void in found.append(draft) }
                     for draft: Database.Row in found {
-                        let stored: Database.Row? = try drafts.fetch(id: draft.id, in: schema.table, of: "container")?.resolved(using: schema)
-                        rebased.append((table: schema.table, draft: draft, result: try draft.rebased(onto: stored, using: schema)))
+                        let stored: Database.Row? = try drafts.fetch(id: draft.id, in: schema.table, of: "container")?.resolved(using: schema, in: drafts.assetsDirectory)
+                        rebased.append((table: schema.table, draft: draft, result: try draft.rebased(onto: stored, using: schema, in: drafts.assetsDirectory)))
                     }
                 }
             }
@@ -289,18 +289,20 @@ extension Database.Context {
 
     /// The schema of `type`, learned the first time it is used.
     func learn<T: Codable>(_ type: T.Type) -> Learned {
-        drafts.connection.withLock { (drafts: inout Database.Connection) -> Learned in (schema: drafts.schema(for: type), types: drafts.types) }
+        drafts.connection.withLock { (drafts: inout Database.Connection) -> Learned in (schema: drafts.types[type], types: drafts.types) }
     }
 
     /// `value`, of the type `learned`, as its draft keeps it.
     func encode<T: Codable & Identifiable>(_ value: T, as learned: Learned) -> Encoded where T.ID: Encodable {
         let schema: Database.Schema = learned.schema
         let id: Database.Row.ID = Database.Row.ID(key: value.id, of: T.self)
+        // Built only for a type with files.
+        let directory: URL? = schema.assets.isEmpty ? nil : container.assetsDirectory
         do {
-            guard !schema.relationships.isEmpty else { return (id: id, ours: try JSONBEncoder(assets: schema.assets).encode(value)) }
+            guard !schema.relationships.isEmpty else { return (id: id, ours: try JSONBEncoder(assetsDirectory: directory).encode(value)) }
             // Encoding tells each relationship which value it belongs to.
             let scope: Database.Relationship.Scope = Database.Relationship.Scope(value: (type: schema.table, id: id, types: learned.types))
-            let ours: Data = try Database.Relationship.Scope.$current.withValue(scope) { () throws -> Data in try JSONBEncoder(assets: schema.assets).encode(value) }
+            let ours: Data = try Database.Relationship.Scope.$current.withValue(scope) { () throws -> Data in try JSONBEncoder(assetsDirectory: directory).encode(value) }
             return (id: id, ours: ours)
         } catch {
             preconditionFailure("A \(T.self) cannot be stored: \(error)")
@@ -347,19 +349,20 @@ extension Database.Context {
     /// The value of `type` with `key`, its relationships told which value they belong to: the one read behind
     /// ``fetch(_:id:)`` and ``fetch(_:)``, whose callers check its id.
     func value<T: Codable>(of type: T.Type, key: Database.Row.ID, drafts: inout Database.Connection) throws -> sending T? {
-        let schema: Database.Schema = drafts.schema(for: type)
+        let schema: Database.Schema = drafts.types[type]
         // Only committed rows can have a pending server merge. Settle a copy without taking
         // the writer lock or checking the result out as an edit.
         let draft: Database.Row? = drafts.changed.contains(schema.table) ? try drafts.fetch(id: key, in: schema.table) : nil
         guard let row: Database.Row = try draft ?? drafts.fetch(id: key, in: schema.table, of: "container") else { return nil }
+        let directory: URL? = drafts.assetsDirectory
         guard !schema.relationships.isEmpty else {
             // Decoded here from the row's bytes alone, so nothing else holds it, though the compiler counts it with `type`.
-            nonisolated(unsafe) let value: T? = draft == nil ? row.read(type, using: schema) : try? row.decode(type, assets: schema.assets)
+            nonisolated(unsafe) let value: T? = draft == nil ? row.read(type, using: schema, in: directory) : try? row.decode(type, assetsDirectory: directory)
             return value
         }
         // Decoded here from the row's bytes alone, so nothing else holds it, which the compiler cannot see through a closure.
         nonisolated(unsafe) let value: T? = Database.Relationship.Scope.$current.withValue(Database.Relationship.Scope(value: (type: schema.table, id: key, types: drafts.types), isDecoding: true)) { () -> T? in
-            draft == nil ? row.read(type, using: schema) : try? row.decode(type, assets: schema.assets)
+            draft == nil ? row.read(type, using: schema, in: directory) : try? row.decode(type, assetsDirectory: directory)
         }
         return value
     }
@@ -380,11 +383,11 @@ extension Database.Context {
         read { () throws -> Database.Failure? in
             let key: Database.Row.ID = Database.Row.ID(key: id, of: type)
             return try drafts.connection.withLock { (drafts: inout Database.Connection) throws -> Database.Failure? in
-                let schema: Database.Schema = drafts.schema(for: type)
+                let schema: Database.Schema = drafts.types[type]
                 if drafts.changed.contains(schema.table), let failure: Database.Failure = try drafts.fetch(id: key, in: schema.table)?.failure {
                     return failure
                 }
-                return try drafts.fetch(id: key, in: schema.table, of: "container")?.resolve(as: type, using: schema).row.failure
+                return try drafts.fetch(id: key, in: schema.table, of: "container")?.resolve(as: type, using: schema, in: drafts.assetsDirectory).row.failure
             }
         }
     }
@@ -406,10 +409,11 @@ extension Database.Context {
             let found: [Database.Row.ID: Database.Failure] = try drafts.connection.withLock { (drafts: inout Database.Connection) throws -> [Database.Row.ID: Database.Failure] in
                 // One snapshot, so every failure is from the same commit.
                 try drafts.snapshot { (drafts: inout Database.Connection) throws -> [Database.Row.ID: Database.Failure] in
-                    let schema: Database.Schema = drafts.schema(for: type)
+                    let schema: Database.Schema = drafts.types[type]
                     var found: [Database.Row.ID: Database.Failure] = [:]
+                    let directory: URL? = drafts.assetsDirectory
                     try drafts.forEachRow(in: schema.table, of: "container") { (row: Database.Row) -> Void in
-                        if let failure: Database.Failure = row.resolve(as: type, using: schema).row.failure { found[row.id] = failure }
+                        if let failure: Database.Failure = row.resolve(as: type, using: schema, in: directory).row.failure { found[row.id] = failure }
                     }
                     // Read last, as a draft's failure is the one the app sees.
                     try drafts.forEachRow(in: schema.table, where: "failure IS NOT NULL") { (draft: Database.Row) -> Void in
@@ -565,7 +569,7 @@ extension Database.Context {
     /// The schema of `type`, with the container's rows waiting to merge settled for a list fetch, again only when the
     /// container committed since: the drafts are read by the query itself, so they never call for settling.
     func update<T: Codable>(_ type: T.Type, drafts: inout Database.Connection) throws -> Database.Schema {
-        let schema: Database.Schema = drafts.schema(for: type)
+        let schema: Database.Schema = drafts.types[type]
         let table: String = schema.table
         let version: Int64 = try drafts.dataVersion(of: "container")
         if drafts.checked[table] != version {
@@ -586,7 +590,7 @@ extension Database.Context {
     /// at `order`.
     static func insert<T: Codable>(ours: Data, id: Database.Row.ID, as type: T.Type, at order: Int? = nil, drafts: inout Database.Connection) {
         // As in `fetch(_:id:)`.
-        insert(ours: ours, id: id, using: drafts.schema(for: type), at: order, drafts: &drafts)
+        insert(ours: ours, id: id, using: drafts.types[type], at: order, drafts: &drafts)
     }
 
     /// As ``insert(ours:id:as:at:drafts:)``, for the type of `schema`.
@@ -604,7 +608,7 @@ extension Database.Context {
                 return
             }
             // Capture resolved bytes, including any fields the app's decoder did not consume.
-            let stored: Database.Row? = try drafts.fetch(id: id, in: schema.table, of: "container")?.resolved(using: schema)
+            let stored: Database.Row? = try drafts.fetch(id: id, in: schema.table, of: "container")?.resolved(using: schema, in: drafts.assetsDirectory)
             let draft: Database.Row = Database.Row(id: id, schema: stored?.value == nil ? nil : stored?.schema, modified: now, ours: ours, base: stored?.value)
             try drafts.insert(draft, into: schema.table)
         } catch {

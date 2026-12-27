@@ -370,19 +370,6 @@ extension Database {
 }
 
 extension Database.Connection {
-    /// The other side of `side`, on a context's drafts, which learn of `known` types that a value from another context brings.
-    mutating func inverse(of side: Database.Side, learning known: [String: Database.Schema] = [:]) -> Database.Side? {
-        if types[side.type] == nil {
-            for (table, schema): (String, Database.Schema) in known where types[table] == nil {
-                types[table] = schema
-                // The other context may be of another database.
-                if let assets: Database.Assets = schema.assets, let assetsDirectory { types[table]?.assets = Database.Assets(directory: assetsDirectory, properties: assets.properties) }
-            }
-        }
-        guard let relationships: Database.RelationshipProperties = types[side.type]?.relationships, let target: String = relationships[side.property]?.target else { return nil }
-        return Database.inverse(of: side, in: relationships, answeredBy: types[target]?.relationships ?? [:])
-    }
-
     /// The relationships a property holds, newest first, or only those with the value whose id is `other`.
     ///
     ///     let newest: String? = try drafts.relationships(of: place, inverse: (type: "Passport", property: "owner", isToOne: true)).first?.other
@@ -503,7 +490,7 @@ extension Database.Connection {
                 kept.ours = nil
                 kept.base = nil
                 kept.schema = nil
-                try persist(kept.resolved(using: Database.Relationship.schema), over: stored, in: table, using: nil)
+                try persist(kept.resolved(using: Database.Relationship.schema, in: nil), over: stored, in: table, hasAssets: false)
                 returned.append(stored.id)
             }
         }

@@ -108,10 +108,10 @@ extension Database {
                 }
                 // The schema described the value before.
                 if row.value != stored?.value { row.schema = nil }
-                if table == Relationship.table { row = row.resolved(using: Relationship.schema) }
+                if table == Relationship.table { row = row.resolved(using: Relationship.schema, in: nil) }
                 // A file the app has not answered for stays in doubt, but says less than a merge that failed.
                 if let refusal, refusal != .missingFile || row.failure == nil { row.failure = refusal }
-                try connection.persist(row, over: stored, in: table, using: connection.assets)
+                try connection.persist(row, over: stored, in: table)
             }
 
             /// Saves `version`, the server's of the value with `id`, nil for its deletion, or why it cannot be read.
@@ -124,7 +124,7 @@ extension Database {
                     row.tag = tag
                     row.upload = nil
                     if case .failure(let failure) = version { row.failure = failure }
-                    return try connection.persist(row, over: stored, in: table, using: connection.assets)
+                    return try connection.persist(row, over: stored, in: table)
                 }
                 if table == Relationship.table {
                     if theirs != nil { arrived.append(id) } else if let value: Data = stored?.value { removed.append(value) }
@@ -135,8 +135,8 @@ extension Database {
                 }
                 // Asked before this version's files arrive: with all others here, the one missing is one the app saved, and
                 // only the app answers for it.
-                let isAppsFile: Bool = if let stored, stored.failure == .missingFile, let assets: Assets = connection.assets {
-                    stored.missingAssets(in: assets.directory).isEmpty
+                let isAppsFile: Bool = if let stored, stored.failure == .missingFile, let directory: URL = connection.assetsDirectory {
+                    stored.missingAssets(in: directory).isEmpty
                 } else {
                     false
                 }
@@ -191,7 +191,7 @@ extension Database {
                             row.base = nil
                             if row.ours != nil, let base, let theirs, let sent: Data = row.theirs {
                                 // A change made meanwhile waits to merge with a file the server had before, which what was
-                                // sent names too: see `Row.merging(_:using:)`.
+                                // sent names too: see `Row.merging(_:using:in:)`.
                                 let (old, new): ([String: String], [String: String]) = (Row.assetPaths(in: base), Row.assetPaths(in: theirs))
                                 row.base = try Row.replacing(Set(new.keys.filter { (name: String) -> Bool in old[name] != new[name] }), of: sent, with: base)
                             }

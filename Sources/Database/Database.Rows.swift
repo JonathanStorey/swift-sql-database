@@ -290,27 +290,27 @@ extension Database.Connection {
         // Read first, then written, so no write happens while the statement is stepping.
         var waiting: [Database.Row] = []
         try forEachRow(in: schema.table, where: "\(Self.isWaiting) AND upload IS NULL") { (row: Database.Row) -> Void in waiting.append(row) }
-        if schema.assets != nil, !waiting.isEmpty { try lockForWriting() }
+        if !schema.assets.isEmpty, !waiting.isEmpty { try lockForWriting() }
         for stored: Database.Row in waiting {
-            let row: Database.Row = stored.resolved(using: schema)
+            let row: Database.Row = stored.resolved(using: schema, in: assetsDirectory)
             assert(row.stampHolds(using: schema), "A schema was stamped on \(row.id) without validating it.")
-            if row.failure != .schemaMismatch { try persist(row, over: stored, in: schema.table, using: schema.assets) }
+            if row.failure != .schemaMismatch { try persist(row, over: stored, in: schema.table, hasAssets: !schema.assets.isEmpty) }
         }
     }
 
     /// Writes `row` over `stored` when it differs: a row with neither `ours` nor `theirs`, deleted on both sides, is
-    /// removed instead, as nothing is left to sync. `assets` are those of the table's type, with no properties
-    /// when the type is not known.
+    /// removed instead, as nothing is left to sync. A type known to have no `@Asset` property `hasAssets`
+    /// false, which saves a look for files.
     ///
     /// One in sync that names a file which is not here says so, with ``Database/Failure/missingFile``.
-    mutating func persist(_ row: Database.Row, over stored: Database.Row?, in table: String, using assets: Database.Assets?) throws(DatabaseError) {
-        if let assets, row.failure == nil, row.ours == nil, !row.missingAssets(in: assets.directory).isEmpty {
+    mutating func persist(_ row: Database.Row, over stored: Database.Row?, in table: String, hasAssets: Bool = true) throws(DatabaseError) {
+        if hasAssets, let assetsDirectory, row.failure == nil, row.ours == nil, !row.missingAssets(in: assetsDirectory).isEmpty {
             var row: Database.Row = row
             row.failure = .missingFile
-            return try persist(row, over: stored, in: table, using: assets)
+            return try persist(row, over: stored, in: table)
         }
         guard row != stored else { return }
-        try noteAssets(of: stored, replacedBy: row, in: table, using: assets)
+        if hasAssets { try noteAssets(of: stored, replacedBy: row, in: table) }
         do {
             if row.ours == nil && row.theirs == nil {
                 if stored != nil { try remove(id: row.id, from: table) }
@@ -330,7 +330,7 @@ extension Database.Connection {
     ///
     ///     try connection.merge(draft, over: try connection.fetch(id: draft.id, in: table), into: table, using: schema)
     ///
-    /// The draft is merged with `stored` by ``Database/Row/merging(_:using:)``, measured against `draft.base`, the
+    /// The draft is merged with `stored` by ``Database/Row/merging(_:using:in:)``, measured against `draft.base`, the
     /// version it checked out. A missing row has the same value as a deletion.
     /// A tombstone the server never saw, or one it already has, removes the row instead, as there is nothing to tell
     /// it.
@@ -340,12 +340,12 @@ extension Database.Connection {
     /// - Throws: A ``Database/Failure`` before anything is written, such as a delete of a row edited since, or a
     ///   database error, or an error copying a file.
     mutating func merge(_ draft: Database.Row, over stored: Database.Row?, into table: String, using schema: Database.Schema) throws {
-        if schema.assets != nil { try lockForWriting() }
+        if !schema.assets.isEmpty { try lockForWriting() }
         // A missing row merges as a deletion: a draft that changed nothing follows it, and an edit restores the value. One a server
         // wrote is settled as the draft's own copy of it was.
-        let current: Database.Row = stored?.resolved(using: schema) ?? Database.Row(id: draft.id, schema: nil, modified: draft.modified)
-        guard let assets: Database.Assets = schema.assets else {
-            if let written: Database.Row = try current.merging(draft, using: schema) { try write(written, over: stored, into: table, using: schema) }
+        let current: Database.Row = stored?.resolved(using: schema, in: assetsDirectory) ?? Database.Row(id: draft.id, schema: nil, modified: draft.modified)
+        guard let assets: Database.Assets = Database.Assets(of: schema, in: assetsDirectory) else {
+            if let written: Database.Row = try current.merging(draft, using: schema, in: assetsDirectory) { try write(written, over: stored, into: table, using: schema) }
             return
         }
         var draft: Database.Row = draft
@@ -364,12 +364,12 @@ extension Database.Connection {
         }
         // Any save of the value is the app's answer to a file that was missing. A merge that waits for one is settled by `merging`.
         if current.failure == .missingFile, current.base == nil { answered.failure = nil }
-        let merged: Database.Row? = try answered.merging(draft, using: schema)
+        let merged: Database.Row? = try answered.merging(draft, using: schema, in: assetsDirectory)
         guard var written: Database.Row = merged ?? (stored != nil && (isMissing || answered != current) ? answered : nil) else { return }
         // One that waited for a file may not need to anymore, and one that must now says so.
-        if written.needsMerge { written = written.resolved(using: schema) }
+        if written.needsMerge { written = written.resolved(using: schema, in: assetsDirectory) }
         if isMissing, !written.isDeleted { written.failure = .missingFile }
-        try noteAssets(of: stored, replacedBy: written, in: table, using: assets)
+        try noteAssets(of: stored, replacedBy: written, in: table)
         try write(written, over: stored, into: table, using: schema)
     }
 

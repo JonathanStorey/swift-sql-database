@@ -26,7 +26,7 @@ import Versioning
             let result = sqlite3_exec(connection.handle, sql, nil, nil, nil)
             #expect(result == SQLITE_OK)
             // A settled row should never reach the trigger.
-            try connection.persist(stored.resolved(using: schema), over: stored, in: schema.table, using: nil)
+            try connection.persist(stored.resolved(using: schema, in: nil), over: stored, in: schema.table, hasAssets: false)
         }
 
         let error = #expect(throws: DatabaseError.self) {
@@ -34,7 +34,7 @@ import Versioning
                 var candidate = stored
                 candidate.schema = nil
                 candidate.ours = try JSONBEncoder().encode(Note(id: "n1", title: "Changed"))
-                try connection.persist(candidate.resolved(using: schema), over: stored, in: schema.table, using: nil)
+                try connection.persist(candidate.resolved(using: schema, in: nil), over: stored, in: schema.table, hasAssets: false)
             }
         }
         #expect(error?.message.contains("reconciliation write rejected") == true)
@@ -68,10 +68,10 @@ import Versioning
                                ours: try sync.encoded(local), theirs: try sync.encoded(server),
                                base: try sync.encoded(sync.original), tag: Data([2]))
         try database.insert(row, into: sync.table)
-        let value = row.read(SyncTests.Tally.self, using: schema)
+        let value = row.read(SyncTests.Tally.self, using: schema, in: nil)
         #expect(value?.views.rawValue == 6)
         #expect(try sync.stored(in: database) == row)
-        let resolved = row.resolved(using: schema)
+        let resolved = row.resolved(using: schema, in: nil)
         #expect(resolved.base == nil && resolved.schema == schema.id)
         try database.learn(SyncTests.Tally.self)
         #expect(try sync.stored(in: database) == resolved)

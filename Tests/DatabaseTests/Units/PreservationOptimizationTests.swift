@@ -27,7 +27,7 @@ import Versioning
         page.lines[1].title = "A2"
         var draft = try Database.Row(page)
         draft.base = original
-        let result = try #require(try stored.merging(draft, using: schema))
+        let result = try #require(try stored.merging(draft, using: schema, in: nil))
         let bytes = try #require(result.ours)
         let raw = try JSONBEncoder().encode(parsing: extra)
         #expect(bytes.range(of: raw) != nil)
@@ -44,7 +44,7 @@ import Versioning
         let stored = Database.Row(id: "1", schema: nil, modified: Date(), theirs: original)
         var draft = try Database.Row(stored.decode(Page.self))
         draft.base = original
-        #expect(try stored.merging(draft, using: Database.Schema(for: Page.self)) == nil)
+        #expect(try stored.merging(draft, using: Database.Schema(for: Page.self), in: nil) == nil)
     }
 
     struct Book: Codable, Identifiable {
@@ -67,7 +67,7 @@ import Versioning
         book.pages["first"]?.lines[0].title = "edited"
         var draft = try Database.Row(book)
         draft.base = original
-        let result = try #require(try stored.merging(draft, using: Database.Schema(for: Book.self)))
+        let result = try #require(try stored.merging(draft, using: Database.Schema(for: Book.self), in: nil))
         let bytes = try #require(result.ours)
         let tree = try JSONBDecoder().decode(JSONRepresentation.self, from: bytes)
         #expect(tree[["pages", "deleted"]] == nil)

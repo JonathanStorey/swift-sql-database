@@ -32,12 +32,10 @@ public final class Database: Sendable {
     /// methods compile and keep statements, so they are `mutating`.
     struct Connection {
         var handle: OpaquePointer?
-        /// Where the files of `@Asset` properties are kept, as text until a type has one: see ``Database/Assets``.
+        /// Where the files of `@Asset` properties are kept: see ``Database/Assets``.
         var assetsPath: String?
-        var assetsDirectory: URL? { assetsPath.map { (path: String) -> URL in URL(filePath: path, directoryHint: .isDirectory) } }
-        /// For a table whose type is not known, which may have files too: that folder, with no properties. Made once, as building a URL
-        /// costs more than the rest of a small save's work for files.
-        lazy var assets: Assets? = assetsDirectory.map { (directory: URL) -> Assets in Assets(directory: directory, properties: [:]) }
+        /// The same, made once, as building a URL costs more than the rest of a small save's work for files.
+        lazy var assetsDirectory: URL? = assetsPath.map { (path: String) -> URL in URL(filePath: path, directoryHint: .isDirectory) }
         var isDrafts: Bool = false
         var statements: [String: OpaquePointer] = [:]
         /// On a context's drafts, every type the context has used, and each type those refer to, by name. The one place types are

@@ -81,9 +81,9 @@ func file(_ bytes: Data) throws -> URL {
         for (url, text): (URL, String) in try [(directory.appending(path: path), path), (directory.appending(path: "x"), nil), (file(bytes), nil)].map({ ($0.0, $0.1 ?? $0.0.absoluteString) }) {
             var note: Attached = Attached()
             note.$attachment = url
-            let encoded: Data = try JSONBEncoder(assets: Database.Assets(directory: directory, properties: [:])).encode(note)
+            let encoded: Data = try JSONBEncoder(assetsDirectory: directory).encode(note)
             #expect(try JSONBDecoder().decode(JSONRepresentation.self, from: encoded) == ["attachment": .string(text)])
-            #expect(try JSONBDecoder(assets: Database.Assets(directory: directory, properties: [:])).decode(Attached.self, from: encoded).$attachment?.absoluteString == url.absoluteString)
+            #expect(try JSONBDecoder(assetsDirectory: directory).decode(Attached.self, from: encoded).$attachment?.absoluteString == url.absoluteString)
         }
     }
 
@@ -91,9 +91,8 @@ func file(_ bytes: Data) throws -> URL {
         let text: String = try JSONSchema(for: Attached.self).description
         #expect(text.contains(#""attachment":{"type":"string","format":"uri-reference","x-asset":true}"#), "\(text)")
         #expect(!text.contains(#""required""#))
-        let directory: URL = URL.temporaryDirectory
-        #expect(try Database.Schema(for: Attached.self, assetsDirectory: directory).assets?.properties == ["attachment": false, "drawing": true])
-        #expect(try Database.Schema(for: Person.self, assetsDirectory: directory).assets == nil)
+        #expect(try Database.Schema(for: Attached.self).assets == ["attachment": false, "drawing": true])
+        #expect(try Database.Schema(for: Person.self).assets.isEmpty)
     }
 
     @Test func anAssetInANestedValueIsRefused() throws {
