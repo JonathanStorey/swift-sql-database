@@ -285,9 +285,11 @@ extension Database.Connection {
     ///
     /// The merges are found through the `waiting` index, so this costs next to nothing when there are none.
     mutating func reconcile(_ schema: Database.Schema) throws {
-        // A server spells an id as text, and a type that computes its own may have been taken for one with numbers: see `id(_:of:in:)`.
-        // SQLite orders numbers before all text, so the primary key finds them.
-        if schema.identity.isText == true, try hasRow(in: schema.table, where: "id < ''"), let statement: OpaquePointer = try statement(ifTablesExist: #"UPDATE OR IGNORE main."\#(schema.table)" SET id = CAST(id AS TEXT) WHERE id < ''"#) {
+        // Relationships merge as they arrive.
+        guard schema.table != Database.Relationship.table else { return }
+        // A server spells an id as text, and a type that computes or renames its own may have been taken for one with numbers: see
+        // `id(_:of:in:)`. SQLite orders numbers before all text, so the primary key finds them.
+        if schema.identity.isText == true, schema.identity.root != [.key("id")], try hasRow(in: schema.table, where: "id < ''"), let statement: OpaquePointer = try statement(ifTablesExist: #"UPDATE OR IGNORE main."\#(schema.table)" SET id = CAST(id AS TEXT) WHERE id < ''"#) {
             defer { sqlite3_reset(statement) }
             guard let handle: OpaquePointer = handle else { throw DatabaseError.closed }
             let stepped: Int32 = sqlite3_step(statement)
