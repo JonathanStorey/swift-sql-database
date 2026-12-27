@@ -217,9 +217,8 @@ extension Database.Row {
             // The other side may have added or removed fields the type does not model.
             let read: (reads: Bool, readsEveryKey: Bool) = entry.schema.reading(json)
             guard read.reads, entry.identity.matches(json, id: id) else { throw Database.Failure.schemaMismatch }
-            // A completed draft holds the fields just carried, which the type does not read, so it is never stamped; nor
-            // is one whose id its JSON cannot tell, until its type reads it.
-            describes = isMerged && read.readsEveryKey && entry.identity.verifies
+            // A completed draft holds the fields just carried, which the type does not read, so it is never stamped.
+            describes = isMerged && read.readsEveryKey
         }
         // Stamped only once the value's own id is known to be this row's key: a stamped row is read without either check.
         var written: Database.Row = self
@@ -301,7 +300,10 @@ extension Database.Row {
     /// The row settled as `type` reads it, and its value: a merge the server left waiting is made, and the value is
     /// checked to decode as `type` with the row's own id, then stamped when the type reads every field. A failure is
     /// stamped on the row instead, keeping the edit made here and its ancestor. Nothing is written: the caller does.
-    private func resolve<T: Codable>(
+    ///
+    /// The type has the last word: a stamped row is checked too, as the schema that stamped it knows neither what the type's
+    /// own `init(from:)` refuses nor an id that no field is.
+    func resolve<T: Codable>(
         as type: T.Type, using entry: Database.Schema
     ) -> (row: Self, value: T?) {
         resolve(using: entry, reading: { (bytes: Data, counts: Bool) throws -> (value: T, readsEveryKey: Bool) in
@@ -319,8 +321,7 @@ extension Database.Row {
             let json: JSONRepresentation = try JSONBDecoder().decode(JSONRepresentation.self, from: bytes)
             let read: (reads: Bool, readsEveryKey: Bool) = entry.schema.reading(json)
             guard read.reads else { throw Database.Failure.schemaMismatch }
-            // A row whose id its JSON cannot tell is left for its type to stamp, when it reads it.
-            return (value: json, readsEveryKey: !counts || read.readsEveryKey && entry.identity.verifies)
+            return (value: json, readsEveryKey: !counts || read.readsEveryKey)
         }, matches: { (json: JSONRepresentation) -> Bool in entry.identity.matches(json, id: id) }, unsettled: { () -> JSONRepresentation? in nil }).row
     }
 
@@ -436,7 +437,8 @@ extension Database.Row {
 extension Database.Row {
     /// Whether a schema stamp on the row holds: unstamped by `entry`, deleted, or a value that decodes as its type,
     /// whose every field the type reads, and whose own id is the row's key. A stamped row is read without these
-    /// checks, so debug builds assert this wherever a row is written.
+    /// checks, so debug builds assert this wherever a row is written. What only the type can tell is not among them: see
+    /// ``resolve(as:using:)``.
     func stampHolds(using entry: Database.Schema) -> Bool {
         guard schema == entry.id, let value else { return true }
         guard let json: JSONRepresentation = try? JSONBDecoder().decode(JSONRepresentation.self, from: value) else { return false }

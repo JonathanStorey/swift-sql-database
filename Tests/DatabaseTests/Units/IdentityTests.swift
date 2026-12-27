@@ -37,7 +37,6 @@ import Versioning
     @Test func aStoredIdIsItsField() throws {
         let identity: Database.Identity = Database.Identity(for: Note.self)
         let id: UUID = UUID()
-        #expect(identity.isIdentifiable)
         #expect(identity.root == ["id"])
         #expect(identity.matches(["id": .string(id.uuidString), "title": "A"], id: .string(id.text)))
         #expect(!identity.matches(["id": .string(UUID().uuidString), "title": "A"], id: .string(id.text)))
@@ -76,39 +75,46 @@ import Versioning
 
     @Test func aTypeWithoutIdsHasNone() {
         let identity: Database.Identity = Database.Identity(for: Plain.self)
-        #expect(!identity.isIdentifiable)
+        #expect(identity.root == nil)
         #expect(identity.elements.isEmpty)
         #expect(identity.matches(["text": "A"], id: "anything"))
     }
 
+    /// Ids no one field is: text spelled from fields, and text made by changing one, in ways a value may not show.
     struct Record: Codable, Identifiable {
-        enum CodingKeys: String, CodingKey { case key = "remote_key", shelf }
         var key: String
         var shelf: Int
         var id: String { "record-\(shelf)/" + key }
     }
 
-    /// Its id is no field and no text of its fields.
-    struct Hashed: Codable, Identifiable {
+    struct Slug: Codable, Identifiable {
         var name: String
-        var id: Int { name.utf8.reduce(0) { ($0 &* 31) &+ Int($1) } }
+        var id: String { name.replacingOccurrences(of: " ", with: "-") }
     }
 
-    @Test func textMadeOfFieldsIsSpelledFromThem() {
-        let identity: Database.Identity = Database.Identity(for: Record.self)
-        #expect(identity.root == nil)
-        #expect(identity.template == [.text("record-"), .field(["shelf"]), .text("/"), .field(["remote_key"])])
-        #expect(identity.verifies)
-        #expect(identity.matches(["remote_key": "a", "shelf": 3], id: "record-3/a"))
-        #expect(identity.matches(["remote_key": "a", "shelf": .number("3.0")], id: "record-3/a"))
-        #expect(!identity.matches(["remote_key": "b", "shelf": 3], id: "record-3/a"))
+    struct Handle: Codable, Identifiable {
+        var name: String
+        var id: String { name.trimmingCharacters(in: .whitespaces).lowercased() }
     }
 
-    /// An id its JSON cannot tell is left for its type to check, and no row of it is stamped without the type.
-    @Test func anIdNoFieldTellsIsNotVerified() {
-        let identity: Database.Identity = Database.Identity(for: Hashed.self)
-        #expect(identity.root == nil && identity.template == nil)
-        #expect(!identity.verifies)
-        #expect(identity.matches(["name": "a"], id: .number("1")))
+    struct Distance: Codable, Identifiable {
+        var offset: Int
+        var id: Int { abs(offset) }
+    }
+
+    @Test func aChangedFieldIsNotTheID() {
+        #expect(Database.Identity(for: Record.self).root == nil)
+        #expect(Database.Identity(for: Slug.self).root == nil)
+        #expect(Database.Identity(for: Handle.self).root == nil)
+        #expect(Database.Identity(for: Distance.self).root == nil)
+        // Left for the type to check, not taken for another record's.
+        #expect(Database.Identity(for: Slug.self).matches(["name": "dark red"], id: "dark-red"))
+    }
+
+    @Test func anIDIsKnownToBeTextOrNot() {
+        #expect(Database.Identity(for: Record.self).isText == true)
+        #expect(Database.Identity(for: Note.self).isText == true)
+        #expect(Database.Identity(for: Distance.self).isText == false)
+        #expect(Database.Identity(for: Plain.self).isText == nil)
     }
 }

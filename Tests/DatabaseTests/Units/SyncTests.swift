@@ -678,6 +678,7 @@ extension SyncTests {
         }
         try context.save()
         #expect(context.fetch(ComputedRecord.self).map(\.id) == ["record-a"])
-        #expect(try database.fetch(id: .string("record-b"), in: table)?.failure == .schemaMismatch)
+        // Known when the type reads it, as no field is the id.
+        #expect(context.failures(of: ComputedRecord.self) == ["record-b": .schemaMismatch])
     }
 }

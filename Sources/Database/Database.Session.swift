@@ -284,11 +284,10 @@ extension Database.Context {
             }
         }
         if let kept { return kept }
-        // An id the type keeps under another key, such as one computed from a field, is where its identity says.
-        if let value, let identity: Database.Identity = container.connection.withLock({ (connection: inout Database.Connection) -> Database.Identity? in
+        // An id the type keeps under another key, or computes, is of the kind its other ids are.
+        if let identity: Database.Identity = container.connection.withLock({ (connection: inout Database.Connection) -> Database.Identity? in
             connection.schemas.values.first { (schema: Database.Schema) -> Bool in schema.table == type }?.identity
-        }), identity.root != nil, let json: JSONRepresentation = try? JSONBDecoder().decode(JSONRepresentation.self, from: value),
-           let id: Database.Row.ID = ids.first(where: { (id: Database.Row.ID) -> Bool in identity.matches(json, id: id) }) { return id }
+        }), identity.isText == true { return .string(text) }
         return ids[0]
     }
 }
