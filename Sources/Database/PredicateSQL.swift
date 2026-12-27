@@ -863,8 +863,11 @@ extension PredicateSQL {
     fileprivate mutating func isOne(_ element: Any, of ids: [JSONRepresentation]) throws -> String? {
         guard let read = read(element), let (kind, id, _): (Kind, String, Int) = try kind(of: read), case .id = kind, ids.allSatisfy(Self.isKey) else { return nil }
         _ = try stored(read)
-        arguments.append(JSONRepresentation.array(ids.map { (id: JSONRepresentation) -> JSONRepresentation in .string(Database.Row.ID(id: id)) }).description)
-        let test: String = "(\(id) IN (SELECT row_key(value) FROM json_each(?\(arguments.count))))"
+        let keys: [Database.Row.ID] = ids.map { (id: JSONRepresentation) -> Database.Row.ID in Database.Row.ID(id: id) }
+        // Numbers are the keys of their rows as they are, so SQLite reads them without a call for each.
+        let areIntegers: Bool = keys.allSatisfy { (key: Database.Row.ID) -> Bool in Int64(key)?.description == key }
+        arguments.append(areIntegers ? "[\(keys.joined(separator: ","))]" : JSONRepresentation.array(keys.map(JSONRepresentation.string)).description)
+        let test: String = "(\(id) IN (SELECT \(areIntegers ? "value" : "row_key(value)") FROM json_each(?\(arguments.count))))"
         idTest = test
         return test
     }
