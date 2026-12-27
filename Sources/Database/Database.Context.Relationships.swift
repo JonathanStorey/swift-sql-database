@@ -252,14 +252,15 @@ extension Database.Context {
         let ended: [Database.Relationship.Undated] = try drafts.relationships(touching: end).filter { (relationship: Database.Relationship.Undated) -> Bool in !drafts.history.isInserted(relationship.id, after: order) }
         let others: Set<Database.Relationship.End> = Set(ended.map { (relationship: Database.Relationship.Undated) -> Database.Relationship.End in relationship.source == end ? relationship.target : relationship.source })
         for (property, declared): (String, Database.RelationshipProperties.Value) in relationships where declared.deleteRule == .cascade {
-            let schema: Database.Schema = drafts.draftSchema(for: declared.type)
+            // Inferred with the type that refers to it.
+            guard let schema: Database.Schema = drafts.draftSchema(table: declared.target) else { continue }
             let side: Database.Side = (type: end.type, property: property, isToOne: declared.isToOne)
             let inverse: Database.Side? = Database.inverse(of: side, in: relationships, answeredBy: schema.relationships)
             for target: String in try drafts.targets(of: (id: end.id, side: side), inverse: inverse) {
                 let other: Database.Relationship.End = Database.Relationship.End(type: schema.table, id: target)
                 guard other != end, others.contains(other), !drafts.history.isInserted(other, after: order) else { continue }
                 for id: Database.Row.ID in Database.Row.ID.reading(target) where try drafts.hasValue(id: id, in: schema.table) ?? drafts.hasValue(id: id, in: schema.table, of: "container") ?? false {
-                    insert(ours: Database.Row.tombstone, id: id, as: declared.type, at: order, drafts: &drafts)
+                    insert(ours: Database.Row.tombstone, id: id, using: schema, at: order, drafts: &drafts)
                 }
             }
         }

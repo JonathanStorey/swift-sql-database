@@ -585,9 +585,13 @@ extension Database.Context {
     /// As ``insert(ours:id:as:)``, for a caller that holds the drafts already. A deletion that follows from another happened with it,
     /// at `order`.
     static func insert<T: Codable & SendableMetatype>(ours: Data, id: Database.Row.ID, as type: T.Type, at order: Int? = nil, drafts: inout Database.Connection) {
+        // As in `fetch(_:id:)`.
+        insert(ours: ours, id: id, using: drafts.draftSchema(for: type), at: order, drafts: &drafts)
+    }
+
+    /// As ``insert(ours:id:as:at:drafts:)``, for the type of `schema`.
+    static func insert(ours: Data, id: Database.Row.ID, using schema: Database.Schema, at order: Int? = nil, drafts: inout Database.Connection) {
         do {
-            // As in `fetch(_:id:)`.
-            let schema: Database.Schema = drafts.draftSchema(for: type)
             let now: Date = Date()
             let change: Database.History.Change? = drafts.history.record(isDeletion: ours == Database.Row.tombstone, of: id, in: schema.table, at: order)
             // A draft already kept: only its value changes, in one statement. A table with no drafts holds none.

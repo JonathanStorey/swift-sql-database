@@ -58,8 +58,8 @@ extension Database {
             if let beginError { throw beginError }
             // What registering learns is undone with the rows, as a failed commit rolls back too. Copies share
             // storage until the transaction changes them.
-            let schemas: [ObjectIdentifier: Database.Schema] = connection.schemas
-            let versions: [ObjectIdentifier: Int64] = connection.reconciledVersions
+            let schemas: [String: Database.Schema] = connection.schemas
+            let versions: [String: Int64] = connection.reconciledVersions
             do {
                 let result: R = try body(&connection)
                 let commit: OpaquePointer = try connection.statement("COMMIT")

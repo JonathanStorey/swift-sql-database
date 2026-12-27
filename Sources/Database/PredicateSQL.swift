@@ -623,10 +623,11 @@ extension PredicateSQL {
             _ = Linking.$current.withValue(linking) { () -> Any in placeholder[keyPath: keyPath] }
             let relationships: Database.RelationshipProperties = try Database.relationships(of: type)
             guard linking.read.count == 1, let property: String = linking.read[0].property, let relationship: Database.RelationshipProperties.Value = relationships[property],
+                  let target: any (Codable & SendableMetatype).Type = declared[property]?.type,
                   // The `first` of many reads the property too.
                   relationship.isToOne == value is any OptionalType.Type else { return .other }
             let side: Database.Side = (type: Database.tableName(for: type), property: property, isToOne: relationship.isToOne)
-            return .relationship((type: type, side: side, inverse: Database.inverse(of: side, in: relationships, answeredBy: try Database.relationships(of: relationship.type)), target: relationship.type))
+            return .relationship((type: type, side: side, inverse: Database.inverse(of: side, in: relationships, answeredBy: try Database.relationships(of: target)), target: target))
         }
         let kind: Kind = try (type(of: read.keyPath).rootType as? any (Codable & SendableMetatype).Type).map { (root: any (Codable & SendableMetatype).Type) throws -> Kind in try find(in: root) } ?? .other
         Self.kinds.withLock { (kinds: inout [AnyKeyPath: Kind]) -> Void in kinds[read.keyPath] = kind }

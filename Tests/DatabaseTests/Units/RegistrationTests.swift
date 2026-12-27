@@ -41,8 +41,8 @@ import Versioning
             #expect(throws: DatabaseError.self) { try writer.register(Person.self, SyncTests.Tally.self) }
             writer.connection.withLock { connection in
                 _ = sqlite3_commit_hook(connection.handle, nil, nil)
-                #expect(connection.schemas[ObjectIdentifier(Person.self)] == nil)
-                #expect(connection.schemas[ObjectIdentifier(SyncTests.Tally.self)] != nil)
+                #expect(connection.schemas[Database.tableName(for: Person.self)] == nil)
+                #expect(connection.schemas[Database.tableName(for: SyncTests.Tally.self)] != nil)
             }
             #expect(try sync.stored(in: writer)?.needsMerge == true)
             try writer.register(SyncTests.Tally.self)

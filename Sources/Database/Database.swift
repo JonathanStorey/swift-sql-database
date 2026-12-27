@@ -40,10 +40,10 @@ public final class Database: Sendable {
         var isDrafts: Bool = false
         var statements: [String: OpaquePointer] = [:]
         /// The schema of each type registered on this connection, keyed by the type: see ``register(_:)``.
-        var schemas: [ObjectIdentifier: Database.Schema] = [:]
+        var schemas: [String: Database.Schema] = [:]
         /// On a database's own connection, its file's `data_version` when each registered type last reconciled its
         /// table, so registering again reconciles only after another connection, such as an app extension's, wrote.
-        var reconciledVersions: [ObjectIdentifier: Int64] = [:]
+        var reconciledVersions: [String: Int64] = [:]
         /// The tables written since this was last emptied. On a database's own connection, the tables the transaction
         /// under way wrote, whose change counts move when it commits. On a context's drafts, the tables holding
         /// drafts, emptied when the drafts are cleared, so saving and listing read no table that holds none.
