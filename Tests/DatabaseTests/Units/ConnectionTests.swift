@@ -96,9 +96,9 @@ import Versioning
         let first: Database.Row = try Database.Row(DatabaseTests.person)
         try database.insert(first, into: "Person")
         var second: Database.Row = first
-        second.failure = .localMergeConflict
+        second.failure = .serverMergeConflict
         try database.insert(second, into: "Person")
-        #expect(try database.fetch(id: first.id, in: "Person")?.failure == .localMergeConflict)
+        #expect(try database.fetch(id: first.id, in: "Person")?.failure == .serverMergeConflict)
         // A missing table is not kept, so the table can be created later.
         #expect(try database.fetch(id: first.id, in: "Order") == nil)
         let kept: Int = database.connection.withLock { connection in connection.statements.count }

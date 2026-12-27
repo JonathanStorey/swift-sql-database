@@ -75,9 +75,12 @@ extension LearningTests {
         let (_, phone, mac): (TestServer, TestDevice, TestDevice) = try await Scenarios.Editing.synced()
         try phone.learn()
         let stale: Database.Context = Database.Context(phone.database)
-        stale.delete(Note.self, id: "n1")
+        stale.insert(Note(id: "n2", title: "Stale"))
+        let server: Inbox = Inbox(phone.database)
+        server.insert(json: #"{"id":"another"}"#, id: "n2", tag: Data([1]), type: "Note")
+        try server.save()
         try phone.edit(note: "n1") { $0.title = "mine" }
-        #expect(throws: Database.Failure.localMergeConflict) { try stale.save() }
+        #expect(throws: Database.Failure.schemaMismatch) { try stale.save() }
         stale.rollback()
         try mac.edit(note: "n1") { $0.body = "remote" }
         try await mac.sync()

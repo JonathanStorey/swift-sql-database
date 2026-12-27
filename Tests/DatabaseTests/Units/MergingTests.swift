@@ -154,13 +154,13 @@ import Versioning
         #expect(try merged.decode(Note.self) == edited)
     }
 
-    @Test func deletingARowSomeoneEditedConflicts() throws {
+    @Test func deletingARowSomeoneEditedDeletesIt() throws {
         let a: Data = try encoded(original)
         var edited: Note = original
         edited.title = "Theirs"
         let stored: Database.Row = try row(ours: try encoded(edited))
         let draft: Database.Row = try row(ours: deleted, theirs: a)
-        #expect(throws: Database.Failure.localMergeConflict) { try stored.merging(draft, using: try Database.Schema(for: Note.self), in: nil) }
+        #expect(try #require(try stored.merging(draft, using: try Database.Schema(for: Note.self), in: nil)).isDeleted)
     }
 
     // MARK: Merge

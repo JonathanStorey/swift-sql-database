@@ -86,7 +86,7 @@ private extension Database.Context {
         _ = database
     }
 
-    @Test func aDeletionOfAValueEditedSinceStaysAndSaysWhy() throws {
+    @Test func aDeletionOfAValueEditedSinceStaysOne() throws {
         let (database, context, other): (Database, Database.Context, Database.Context) = try saved()
         context.delete(Note.self, id: "n1")
         context.insert(Note(id: "n2", title: "Beside it"))
@@ -94,32 +94,28 @@ private extension Database.Context {
         try other.save()
         try context.refresh()
         #expect(context.fetch(Note.self, id: "n1") == nil)
-        #expect(context.failures(of: Note.self) == ["n1": .localMergeConflict])
-        #expect(throws: Database.Failure.localMergeConflict) { try context.save() }
-
-        // Deleting again is the app's answer, and saves.
-        context.delete(Note.self, id: "n1")
-        try context.refresh()
         #expect(context.failures(of: Note.self).isEmpty)
         try context.save()
         #expect(other.fetch(Note.self).map(\.id) == ["n2"])
         _ = database
     }
 
+    /// A merge the app cannot read says why, until what it merges with goes.
     @Test func aFailureClearsOnceTheMergeSucceeds() throws {
         let (database, context, other): (Database, Database.Context, Database.Context) = try saved()
-        context.delete(Note.self, id: "n1")
-        other.insert(Note(id: "n1", title: "Edited", body: "Milk", likes: 3))
-        try other.save()
+        context.insert(Note(id: "n1", title: "Edited", body: "Milk", likes: 3))
+        try Inbox.receive(#"{"id":"n1","title":"Groceries","body":"Milk","likes":3}"#, #"{"id":"n1","title":"Groceries","body":5,"likes":3}"#, id: "n1", in: database)
         try context.refresh()
-        #expect(context.failure(of: Note.self, id: "n1") == .localMergeConflict)
+        #expect(context.failure(of: Note.self, id: "n1") == .schemaMismatch)
+        #expect(throws: Database.Failure.schemaMismatch) { try context.save() }
         other.delete(Note.self, id: "n1")
         try other.save()
-        // Deleted on both sides now: nothing is left to save.
+        // The edit restores the value now.
         try context.refresh()
         #expect(context.failures(of: Note.self).isEmpty)
-        #expect(!context.hasChanges)
-        _ = database
+        #expect(context.hasChanges)
+        try context.save()
+        #expect(other.fetch(Note.self, id: "n1")?.title == "Edited")
     }
 
     @Test func aDraftThatChangesNothingIsDropped() throws {

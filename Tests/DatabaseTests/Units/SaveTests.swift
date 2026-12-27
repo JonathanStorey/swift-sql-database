@@ -64,30 +64,25 @@ import Versioning
         first.insert(original)
         try first.save()
 
-        // A deletion made from the original, while another context edits it and saves first: a conflict the app
-        // must settle.
-        let deleting: Database.Context = Database.Context(database)
-        deleting.delete(Note.self, id: "n1")
-        let other: Note = Note(id: "n2", title: "Other")
-        deleting.insert(other)
+        // The title edited here, while the server made the body a number, which the merge would hold and the app cannot read.
         let editing: Database.Context = Database.Context(database)
-        var edited: Note = original
-        edited.title = "Edited"
-        editing.insert(edited)
-        try editing.save()
+        editing.insert(Note(id: "n1", title: "Edited"))
+        let other: Note = Note(id: "n2", title: "Other")
+        editing.insert(other)
+        try Inbox.receive(#"{"id":"n1","title":"Title","body":"","likes":0}"#, #"{"id":"n1","title":"Title","body":5,"likes":0}"#, id: "n1", in: database)
 
-        #expect(throws: Database.Failure.localMergeConflict) { try deleting.save() }
+        #expect(throws: Database.Failure.schemaMismatch) { try editing.save() }
         #expect(try database.fetch(id: try Database.Row.ID(id: other.id), in: "Note") == nil)
         // Every draft is kept, and the one that failed says why.
-        let failed: Database.Row? = try deleting.drafts.fetch(id: "n1", in: "Note")
-        #expect(failed?.failure == .localMergeConflict)
-        #expect(try deleting.drafts.fetch(id: "n2", in: "Note") != nil)
+        let failed: Database.Row? = try editing.drafts.fetch(id: "n1", in: "Note")
+        #expect(failed?.failure == .schemaMismatch)
+        #expect(try editing.drafts.fetch(id: "n2", in: "Note") != nil)
 
-        // Deleting again settles it as the app chooses: made from the edited value it now sees.
-        #expect(deleting.fetch(Note.self, id: "n1") == nil)
-        deleting.delete(Note.self, id: "n1")
-        try deleting.save()
-        #expect(try database.fetch(id: "n1", in: "Note") == nil)
+        // Deleting settles it as the app chooses.
+        editing.delete(Note.self, id: "n1")
+        #expect(editing.fetch(Note.self, id: "n1") == nil)
+        try editing.save()
+        #expect(try database.fetch(id: "n1", in: "Note")?.isDeleted == true)
         #expect(try database.fetch(id: "n2", in: "Note") != nil)
     }
 

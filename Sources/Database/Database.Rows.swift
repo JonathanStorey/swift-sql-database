@@ -337,7 +337,7 @@ extension Database.Connection {
     ///
     /// The files of its `@Asset` properties are copied first. One that is missing leaves the property as it was, stamped with
     /// ``Database/Failure/missingFile`` until the value is saved again.
-    /// - Throws: A ``Database/Failure`` before anything is written, such as a delete of a row edited since, or a
+    /// - Throws: A ``Database/Failure`` before anything is written, or a
     ///   database error, or an error copying a file.
     mutating func merge(_ draft: Database.Row, over stored: Database.Row?, into table: String, using schema: Database.Schema) throws {
         if !schema.assets.isEmpty { try lockForWriting() }
@@ -404,7 +404,7 @@ extension Database.Connection {
             }
         }
         changed.removeAll()
-        history = Database.History()
+        released.removeAll()
     }
 
     /// The names of the tables that hold rows, one per type, in no particular order: every table with a type's

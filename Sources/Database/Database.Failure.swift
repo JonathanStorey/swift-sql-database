@@ -7,8 +7,6 @@ extension Database {
     public enum Failure: String, Error, Sendable {
         // MARK: Commit (draft to disk)
 
-        /// The draft and the disk row both changed the same property, so swift-versioning could not merge them.
-        case localMergeConflict
         /// The file of an `@Asset` property was gone when the value was saved, such as one the app moved or deleted. The property keeps the
         /// file it had, or none, and everything else is saved. It uploads once the app saves the value again, with another file or as it is.
         ///

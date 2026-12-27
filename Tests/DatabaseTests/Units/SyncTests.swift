@@ -293,19 +293,20 @@ import Versioning
         #expect(try pending(in: database).map { $0.row.id } == [key])
     }
 
-    @Test func deletingAgainOverALocalMergeConflictDeletes() throws {
+    @Test func aDeletionHereAgainstAnEditThereStaysOne() throws {
         let database: Database = try synced()
         try delete(in: database)
+        // A new launch has not used the type, and needs not.
+        forget(in: database)
         var server: Tally = original
         server.title = "Server"
         try download(server, tag: 2, in: database)
-        #expect(try stored(in: database)?.failure == .localMergeConflict)
-        // The app deletes again: the deletion wins, and waits to upload over the server's version.
-        try delete(in: database)
+        // It waits to upload over the server's version.
         let row: Database.Row = try #require(try stored(in: database))
         #expect(row.ours == Database.Row.tombstone && row.base == nil && row.failure == nil)
         #expect(try row.theirs == encoded(server) && row.tag == Data([2]))
         #expect(try pending(in: database).map { $0.row.id } == [key])
+        #expect(try fetch(in: database) == nil)
     }
 
     @Test func insertingTheSameValueOverAServerDeletionRestoresIt() throws {
@@ -376,19 +377,6 @@ import Versioning
         try database.learn(Tally.self)
         let settled: Database.Row = try #require(try stored(in: database))
         #expect(settled.ours == nil && settled.base == nil && !settled.needsUpload)
-    }
-
-    @Test func aDeletionHereAgainstAnEditThereIsStamped() throws {
-        let database: Database = try synced()
-        try delete(in: database)
-        var server: Tally = original
-        server.title = "Server"
-        try download(server, tag: 2, in: database)
-        #expect(try fetch(in: database) == nil)
-        let row: Database.Row = try #require(try stored(in: database))
-        #expect(row.failure == .localMergeConflict)
-        // Left as it was, for the app to resolve.
-        #expect(row.ours == Database.Row.tombstone && row.needsMerge)
     }
 
     @Test func aMergeTheTypeCannotReadWaitsForOneThatCan() throws {
@@ -467,12 +455,12 @@ import Versioning
 
     @Test func pendingSkipsAFailedMerge() throws {
         let database: Database = try synced()
-        try delete(in: database)
-        var server: Tally = original
-        server.title = "Server"
-        try download(server, tag: 2, in: database)
+        var local: Tally = original
+        local.title = "Edited"
+        try edit(local, in: database)
+        try download(nil, tag: 2, in: database)
         #expect(try pending(in: database).isEmpty)
-        #expect(try stored(in: database)?.failure == .localMergeConflict)
+        #expect(try stored(in: database)?.failure == .deletedOnServer)
     }
 
     @Test func aConfirmedUploadIsInSync() throws {

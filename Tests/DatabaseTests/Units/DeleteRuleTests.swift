@@ -116,8 +116,12 @@ import Versioning
         #expect(try ids(Book.self) == ["a", "b", "c"])
         #expect(try ids(Tag.self) == ["shared", "chapter", "a"])
         context.delete(Author.self, id: 1)
-        // Until the save, only the author is gone.
-        #expect(context.fetchCount(Book.self) == 3)
+        // The books and the chapters go at once, and the tags only they had as the save starts.
+        #expect(context.fetch(Book.self).map(\.id) == ["c"])
+        #expect(context.fetchCount(Chapter.self) == 0)
+        #expect(context.fetchCount(Tag.self) == 3)
+        #expect(context.fetchCount(Database.Relationship.self) == 2)
+        #expect(try ids(Book.self).count == 3)
         try context.save()
         #expect(try ids(Author.self) == [2])
         #expect(try ids(Book.self) == ["c"])
@@ -344,6 +348,23 @@ import Versioning
         #expect(try ids(Book.self).isEmpty)
     }
 
+    /// A book a server sent under another's name cannot be deleted. It stays, waiting for the app, and the author's deletion saves.
+    @Test func cascadeLeavesWhatAServerNamedWrong() throws {
+        let author: Author = Author(id: 1)
+        context.insert(author)
+        context.insert([Book(id: "a"), Book(id: "b")], into: author.books)
+        try context.save()
+        let (server, books): (Inbox, String) = (Inbox(database), Database.tableName(for: Book.self))
+        server.insert(json: #"{"id":"a"}"#, id: "a", tag: Data([1]), type: books)
+        server.insert(json: #"{"id":"another"}"#, id: "a", tag: Data([2]), type: books)
+        try server.save()
+        context.delete(Author.self, id: 1)
+        try context.save()
+        #expect(try ids(Author.self).isEmpty)
+        #expect(try ids(Book.self) == ["a"])
+        #expect(try relationships() == 0)
+    }
+
     /// Made, related and deleted between saves, an author takes the books as one saved first does.
     @Test func aValueNeverSavedStillHasItsRules() throws {
         context.insert(Book(id: "a"))
@@ -364,7 +385,9 @@ import Versioning
         context.insert([Book(id: "a")], into: author.books)
         try context.save()
         context.delete(Author.self, id: 1)
+        #expect(context.fetchCount(Book.self) == 0)
         context.rollback()
+        #expect(context.fetch(author.books).map(\.id) == ["a"])
         try context.save()
         #expect(context.fetch(author.books).map(\.id) == ["a"])
     }
@@ -379,12 +402,12 @@ import Versioning
         context.insert(Named(id: 1, name: "one"))
         try context.save()
         let late: Database.Context = Database.Context(database)
-        _ = late.fetch(Named.self, id: 1)
-        late.delete(Named.self, id: 1)
+        late.insert(Named(id: 1, name: "two"))
         late.delete(Author.self, id: 1)
-        context.insert(Named(id: 1, name: "two"))
-        try context.save()
-        #expect(throws: Database.Failure.localMergeConflict) { try late.save() }
+        let server: Inbox = Inbox(database)
+        server.insert(json: #"{"id":7,"name":"another"}"#, id: "1", tag: Data([1]), type: Database.tableName(for: Named.self))
+        try server.save()
+        #expect(throws: Database.Failure.schemaMismatch) { try late.save() }
         #expect(try ids(Book.self) == ["a"])
         #expect(try ids(Author.self) == [1])
         #expect(try relationships() == 1)
@@ -654,7 +677,7 @@ import Versioning
         }
     }
 
-    /// Its book, inserted or related between the author's deletion and return, stays, with what it has.
+    /// Its book goes with the author at once, so inserted since it stays, as a new one with only what it is given since.
     @Test(arguments: 0..<5 as Range<Int>) func whatIsMadeAfterADeletionStays(way: Int) throws {
         let (author, gone, book): (Author, Book, Book) = (Author(id: 1), Book(id: "gone"), Book(id: "a"))
         context.insert(author)
@@ -678,19 +701,20 @@ import Versioning
             context.insert(book, into: author.books)
             context.insert(Author(id: 1))
         }
-        let isRelated: Bool = way >= 2
-        #expect(context.fetch(book.author)?.id == (isRelated ? 1 : nil))
+        #expect(context.fetch(book.author)?.id == (way >= 2 ? 1 : nil))
+        // What a book refers to that is gone, and not inserted again, does not save.
+        let isRelated: Bool = way == 2 || way == 4
         try context.save()
         #expect(context.fetch(book.author)?.id == (isRelated ? 1 : nil))
         #expect(try ids(Author.self) == (way == 1 ? [] : [1]))
-        #expect(try ids(Book.self) == ["a"])
+        #expect(try ids(Book.self) == (way == 3 ? [] : ["a"]))
         #expect(try ids(Chapter.self).isEmpty)
-        #expect(context.fetch(book.tags).map(\.id) == ["t"])
-        #expect(try relationships() == (isRelated ? 2 : 1))
+        #expect(try ids(Tag.self).isEmpty)
+        #expect(try relationships() == (isRelated ? 1 : 0))
     }
 
-    /// A book that is given something, or given to something, after its author's deletion stays too.
-    @Test(arguments: [true, false], 0..<3 as Range<Int>) func whatIsRelatedAfterADeletionStays(isBack: Bool, way: Int) throws {
+    /// What is given to a book that went with its author stays without it, and a book given to something is inserted again.
+    @Test(arguments: [true, false], 0..<3 as Range<Int>) func whatIsRelatedAfterADeletionStartsOver(isBack: Bool, way: Int) throws {
         let (book, chapter, tag): (Book, Chapter, Tag) = (Book(id: "a"), Chapter(), Tag(id: "t"))
         let author: Author = Author(id: 1)
         context.insert(author)
@@ -707,10 +731,12 @@ import Versioning
         }
         if isBack { context.insert(Author(id: 1)) }
         try context.save()
-        #expect(try ids(Book.self) == ["a"])
+        #expect(try ids(Book.self) == (way == 2 ? ["a"] : []))
+        #expect(try ids(Chapter.self).count == (way == 2 ? 0 : 1))
+        #expect(try ids(Chapter.self).contains(chapter.id) == (way == 1))
         #expect(context.fetch(book.author) == nil)
-        #expect(context.fetchCount(book.chapters) == (way == 0 ? 2 : 1))
         #expect(context.fetchCount(book.tags) == (way == 2 ? 1 : 0))
+        #expect(try relationships() == (way == 2 ? 1 : 0))
     }
 
     /// So does an orphan, let go of with the value or by the app, but not one inserted before that.
@@ -739,9 +765,8 @@ import Versioning
         #expect(try relationships() == 0)
     }
 
-    /// Deletions and changes in any order lose no value or relationship that they leave with a save after each deletion, whether or not
-    /// what was deleted comes back.
-    @Test(arguments: 1...20 as ClosedRange<UInt64>) func nothingMadeAfterADeletionIsLost(seed: UInt64) throws {
+    /// Deletions and changes in any order leave what they do with a save after each deletion, whether or not what was deleted comes back.
+    @Test(arguments: 1...20 as ClosedRange<UInt64>) func aDeletionIsAsASavedOne(seed: UInt64) throws {
         var random: SeededGenerator = SeededGenerator(state: seed)
         let other: Database.Context = Database.Context(try Database())
         // Known to a context, so that their properties can be named without inserting them again.
@@ -762,10 +787,7 @@ import Versioning
             let owners: [Int] = (0..<4).map { (_: Int) -> Int in Int.random(in: 0..<2, using: &random) }
             var changes: [(kind: Int, author: Int, book: Int, part: Int)] = []
             for _ in 0..<Int.random(in: 2...8, using: &random) {
-                // The deletions follow one another, books first: a later one takes what the app has since made too, unless the save between
-                // has already deleted what held it.
-                var kind: Int = Int.random(in: 0..<10, using: &random)
-                if kind < 3, let last: Int = changes.last?.kind, (last == 0 && kind > 0) || (last > 2 && changes.contains { $0.kind < 3 }) { kind += 3 }
+                let kind: Int = Int.random(in: 0..<10, using: &random)
                 changes.append((kind: kind, author: Int.random(in: 0..<3, using: &random), book: Int.random(in: 0..<4, using: &random), part: Int.random(in: 0..<4, using: &random)))
             }
             for context: Database.Context in [context, other] {
@@ -785,8 +807,10 @@ import Versioning
                     case 5: context.insert(chapters[part])
                     case 6: context.insert(Tag(id: "t\(part)"))
                     case 7: context.insert(books[book], into: authors[author].books)
-                    case 8: context.insert(authors[author], into: books[book].author)
-                    default: context.insert(chapters[part], into: books[book].chapters)
+                    // What is related to a book that is gone waits for the app to insert it again, but only until a save.
+                    case 8, 9: guard context.fetch(Book.self, id: books[book].id) != nil else { break }
+                        if kind == 8 { context.insert(authors[author], into: books[book].author) } else { context.insert(chapters[part], into: books[book].chapters) }
+                    default: break
                     }
                     if context === other, kind < 3 { try context.save() }
                 }
@@ -795,10 +819,9 @@ import Versioning
             func seen(_ context: Database.Context) throws -> Set<String> {
                 Set(context.fetch(Author.self).map { "author \($0.id)" } + context.fetch(Book.self).map(\.id) + context.fetch(Chapter.self).map { "chapter \($0.id.uuid.15)" } + context.fetch(Tag.self).map(\.id))
             }
-            func related(_ context: Database.Context) throws -> [Database.Relationship] { context.fetch(Database.Relationship.self) }
-            let lost: Set<String> = try seen(other).subtracting(seen(context))
-            let unrelated: Set<UUID> = Set(try related(other).map(\.id)).subtracting(try related(context).map(\.id))
-            #expect(lost.isEmpty && unrelated.isEmpty, "step \(step), owners \(owners), \(changes), lost \(lost), \(unrelated.count) unrelated")
+            func related(_ context: Database.Context) throws -> Set<UUID> { Set(context.fetch(Database.Relationship.self).map(\.id)) }
+            #expect(try seen(context) == seen(other), "step \(step), owners \(owners), \(changes)")
+            #expect(try related(context) == related(other), "step \(step), owners \(owners), \(changes)")
         }
     }
 
