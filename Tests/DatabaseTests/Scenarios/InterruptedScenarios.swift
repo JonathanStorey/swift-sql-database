@@ -101,7 +101,7 @@ extension Scenarios {
                 try await mac.sync()
                 try await Linking.settle(server, phone, mac)
                 for device: TestDevice in [phone, mac] {
-                    #expect(try device.app.fetch(LinkedBook.self, id: "b1") == nil)
+                    #expect(device.app.fetch(LinkedBook.self, id: "b1") == nil)
                     #expect(try device.relationships().isEmpty)
                 }
             }

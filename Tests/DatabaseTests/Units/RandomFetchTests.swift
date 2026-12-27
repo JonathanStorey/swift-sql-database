@@ -84,7 +84,7 @@ import Versioning
         // The first asks for an index that holds all the second tests.
         let title: String = "Entry 12"
         let predicates: [Predicate<Entry>?] = [nil, #Predicate { $0.title == title }, #Predicate { $0.title.contains(title) }] + (0..<10).map { (_: Int) -> Predicate<Entry>? in Self.predicate(using: &generator) }
-        for _ in 0..<2 { _ = try context.fetch(Entry.self, where: predicates[1]) }
+        for _ in 0..<2 { _ = context.fetch(Entry.self, where: predicates[1]) }
         // Built before the others are asked for, as a table keeps only a few.
         try database.commit()
         let sorts: [[SortDescriptor<Entry>]] = [
@@ -121,9 +121,9 @@ import Versioning
             let sort: [SortDescriptor<Entry>] = sorts.randomElement(using: &generator)!
             let limit: Int? = [nil, nil, 1, 20, 200].randomElement(using: &generator)!
             let all: [Entry] = try shown.values.filter { (entry: Entry) throws -> Bool in try predicate?.evaluate(entry) ?? true }.sorted(using: sort + [SortDescriptor(\Entry.id)])
-            let fetched: [Entry] = try context.fetch(Entry.self, where: predicate, sortedBy: sort, limit: limit)
+            let fetched: [Entry] = context.fetch(Entry.self, where: predicate, sortedBy: sort, limit: limit)
             let read: Comment = "step \(step), \(String(describing: predicate)), sorted by \(sort.count), limit \(limit ?? -1)"
-            #expect(try context.fetchCount(Entry.self, where: predicate) == all.count, read)
+            #expect(context.fetchCount(Entry.self, where: predicate) == all.count, read)
             if sort.isEmpty, let limit {
                 // Any few of them.
                 #expect(fetched.count == min(limit, all.count) && Set(fetched.map(\.id)).count == fetched.count, read)
@@ -155,7 +155,7 @@ import Versioning
             let json: String = #"{"id":\#(id),"kind":"other","title":"match","rank":"first","added":\#(id),"logged":0}"#
             try database.insert(Database.Row(id: .number("\(id)"), schema: nil, modified: Date(), ours: try JSONBEncoder().encode(parsing: json)), into: Database.tableName(for: Entry.self))
         }
-        for _ in 0..<2 { _ = try context.fetch(Entry.self, sortedBy: [SortDescriptor(\Entry.added)], limit: 3) }
+        for _ in 0..<2 { _ = context.fetch(Entry.self, sortedBy: [SortDescriptor(\Entry.added)], limit: 3) }
         try database.commit()
         return database
     }
@@ -168,7 +168,7 @@ import Versioning
 
     /// The first `limit` matches in the order they were added in.
     static func page(in context: Database.Context, limit: Int) throws -> [Int] {
-        try context.fetch(Entry.self, where: #Predicate { $0.title.contains("match") }, sortedBy: [SortDescriptor(\Entry.added)], limit: limit).map(\.id)
+        context.fetch(Entry.self, where: #Predicate { $0.title.contains("match") }, sortedBy: [SortDescriptor(\Entry.added)], limit: limit).map(\.id)
     }
 
     /// Whether `context` read a page's end from the table.
@@ -223,9 +223,9 @@ import Versioning
         let context: Database.Context = Database.Context(database)
         context.insert((0..<3_000).map { (id: Int) -> Watched in Watched(id: id, isMatch: id == 5 || id == 2_980) })
         try context.save()
-        for _ in 0..<2 { _ = try context.fetch(Watched.self, sortedBy: [SortDescriptor(\Watched.added)], limit: 3) }
+        for _ in 0..<2 { _ = context.fetch(Watched.self, sortedBy: [SortDescriptor(\Watched.added)], limit: 3) }
         try database.commit()
-        func page() throws -> [Int] { try context.fetch(Watched.self, where: #Predicate { $0.title.contains("match") }, sortedBy: [SortDescriptor(\Watched.added)], limit: 10).map(\.id) }
+        func page() throws -> [Int] { context.fetch(Watched.self, where: #Predicate { $0.title.contains("match") }, sortedBy: [SortDescriptor(\Watched.added)], limit: 10).map(\.id) }
         let isSaved: Mutex<Bool> = Mutex(false)
         Watched.onRead.withLock { (onRead: inout (@Sendable () -> Void)?) -> Void in
             onRead = {

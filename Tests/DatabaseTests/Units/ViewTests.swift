@@ -22,16 +22,38 @@ import Testing
         init(id: Value.ID) { self.id = id }
 
         var wrappedValue: Value? {
-            get { try? context.fetch(Value.self, id: id) }
+            get { context.fetch(Value.self, id: id) }
             nonmutating set {
                 if let newValue { context.insert(newValue) } else { context.delete(Value.self, id: id) }
             }
         }
     }
 
+    struct Note: Codable, Identifiable {
+        var id: Int
+        @References var tags: [Tag]
+    }
+
+    struct Tag: Codable, Identifiable {
+        var id: String
+    }
+
+    /// How many tags a note has, beside it, for a saved note and for one still being made.
+    struct Badges: View {
+        @Environment(Database.Context.self) private var context
+        let notes: [Note]
+        let log: Log
+
+        var body: some View {
+            let _: Void = { log.counts = notes.map { (note: Note) -> Int in context.fetchCount(note.tags) } }()
+            List(notes) { (note: Note) in Text("Note").badge(context.fetchCount(note.tags)) }
+        }
+    }
+
     /// What the views showed, and their controls.
     @MainActor final class Log {
         var list: [String] = []
+        var counts: [Int] = []
         var isAnimated: Bool = false
         var editor: String = ""
         var hasChanges: Bool = false
@@ -45,7 +67,7 @@ import Testing
         let log: Log
 
         var body: some View {
-            let items: [Item] = (try? context.fetch(Item.self, sortedBy: [SortDescriptor(\.id)])) ?? []
+            let items: [Item] = context.fetch(Item.self, sortedBy: [SortDescriptor(\.id)])
             let _: Void = { log.list = items.map(\.title) }()
             VStack { ForEach(items) { (item: Item) in Text(item.title) } }
                 .transaction(value: items) { (transaction: inout Transaction) in log.isAnimated = transaction.animation != nil }
@@ -123,7 +145,29 @@ import Testing
         #expect(log.editor == "Typed on")
         #expect(!log.hasChanges)
         #expect(log.isAnimated)
-        #expect(try Database.Context(database).fetch(Item.self, id: 1) == Item(id: 1, title: "Typed on"))
+        #expect(Database.Context(database).fetch(Item.self, id: 1) == Item(id: 1, title: "Typed on"))
+    }
+
+    /// A count needs no `try` in a `body`, and a note not inserted yet has no tags, until it is saved with one.
+    @Test func aBadgeCountsTheTags() async throws {
+        let database: Database = try Database()
+        let context: Database.Context = database.mainContext
+        let notes: [Note] = [Note(id: 1), Note(id: 2)]
+        context.insert(notes[0])
+        try context.save()
+        let log: Log = Log()
+        let window: NSWindow = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 300, height: 300), styleMask: [.titled], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.contentView = NSHostingView(rootView: Badges(notes: notes, log: log).environment(context))
+        defer { window.close() }
+        try await update(window) { log.counts == [0, 0] }
+        #expect(log.counts == [0, 0])
+        context.insert(Tag(id: "Play"), into: notes[0].tags)
+        context.insert(notes[1])
+        context.insert([Tag(id: "Play"), Tag(id: "Work")], into: notes[1].tags)
+        try context.save()
+        try await update(window) { log.counts == [1, 2] }
+        #expect(log.counts == [1, 2])
     }
 }
 #endif

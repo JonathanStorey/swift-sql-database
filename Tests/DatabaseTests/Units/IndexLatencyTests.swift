@@ -66,12 +66,12 @@ import CSQLite
             let start = DispatchTime.now().uptimeNanoseconds
             switch shape {
             case .page:
-                let result = try context.fetch(Note.self, sortedBy: [sort], limit: 50)
+                let result = context.fetch(Note.self, sortedBy: [sort], limit: 50)
                 let ms = elapsed(start)
                 try #require(result.map(\.id) == expected)
                 return ms
             case .count:
-                let result = try context.fetchCount(Note.self, where: predicate)
+                let result = context.fetchCount(Note.self, where: predicate)
                 let ms = elapsed(start)
                 try #require(result == size / 100)
                 return ms

@@ -8,7 +8,7 @@ import Versioning
     struct Author: Codable, Equatable, Identifiable, Sendable {
         var id: Int
         var name: String = ""
-        @References var books: [Book] = []
+        @References var books: [Book]
 
         /// Not a relationship.
         var none: [Book] { [] }
@@ -17,20 +17,20 @@ import Versioning
     struct Book: Codable, Equatable, Identifiable, Sendable {
         var id: UUID = UUID()
         var title: String
-        @Reference(from: \Author.books) var author: Author? = nil
-        @References var tags: [Tag] = []
+        @Reference(from: \Author.books) var author: Author?
+        @References var tags: [Tag]
     }
 
     struct Tag: Codable, Equatable, Identifiable, Sendable {
         var id: String
-        @References(from: \Book.tags) var books: [Book] = []
+        @References(from: \Book.tags) var books: [Book]
     }
 
     /// Many of its own type, seen from both sides.
     struct Person: Codable, Equatable, Identifiable, Sendable {
         var id: Int
-        @References var follows: [Person] = []
-        @References(from: \Person.follows) var followers: [Person] = []
+        @References var follows: [Person]
+        @References(from: \Person.follows) var followers: [Person]
     }
 
     /// Made anew for each test, as a value learns the context it is inserted in.
@@ -39,7 +39,7 @@ import Versioning
     let tags: [Tag] = ["fiction", "classic", "short", "funny"].map { (id: String) -> Tag in Tag(id: id) }
 
     static func relationships(_ database: Database) throws -> [Database.Relationship] {
-        try Database.Context(database).fetch(Database.Relationship.self)
+        Database.Context(database).fetch(Database.Relationship.self)
     }
 
     // MARK: Inserting many
@@ -50,20 +50,25 @@ import Versioning
             let database: Database = try Database()
             let context: Database.Context = Database.Context(database)
             let ids: [UUID] = (0..<4).map { (index: UInt8) -> UUID in UUID(uuid: (index, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0)) }
-            context.insert(Book(id: ids[0], title: "Old", author: Author(id: 2, name: "Bob"), tags: [Tag(id: "short")]))
+            let old: Book = Book(id: ids[0], title: "Old")
+            context.insert(old)
+            context.insert(Author(id: 2, name: "Bob"), into: old.author)
+            context.insert([Tag(id: "short")], into: old.tags)
             try context.save()
-            // One saved before, new ones that share an author and a tag, and one given twice, whose last value stays.
-            insert(context, [
-                Book(id: ids[0], title: "New", author: Author(id: 1, name: "Ann")),
-                Book(id: ids[1], title: "First", author: Author(id: 1, name: "Ann"), tags: [Tag(id: "fiction"), Tag(id: "classic")]),
-                Book(id: ids[2], title: "Second", tags: [Tag(id: "fiction")]),
-                Book(id: ids[3], title: "Once"),
-                Book(id: ids[3], title: "Twice", author: Author(id: 2, name: "Bob")),
-            ])
+            // One saved before, new ones, and one given twice, whose last value stays. Each knows its own relationships from then on.
+            let books: [Book] = [
+                Book(id: ids[0], title: "New"), Book(id: ids[1], title: "First"), Book(id: ids[2], title: "Second"),
+                Book(id: ids[3], title: "Once"), Book(id: ids[3], title: "Twice"),
+            ]
+            insert(context, books)
+            for book: Book in books.prefix(2) { context.insert(Author(id: 1, name: "Ann"), into: book.author) }
+            context.insert([Tag(id: "fiction"), Tag(id: "classic")], into: books[1].tags)
+            context.insert(Tag(id: "fiction"), into: books[2].tags)
+            context.insert(Author(id: 2, name: "Bob"), into: books[4].author)
             func shown() throws -> [String] {
                 try ids.map { (id: UUID) -> String in
-                    let book: Book = try #require(try context.fetch(Book.self, id: id))
-                    return try "\(book.title) \(context.fetch(book.author)?.name ?? "-") \(context.fetch(book.tags).map(\.id))"
+                    let book: Book = try #require(context.fetch(Book.self, id: id))
+                    return "\(book.title) \(context.fetch(book.author)?.name ?? "-") \(context.fetch(book.tags).map(\.id))"
                 }
             }
             let drafted: [String] = try shown()
@@ -81,32 +86,36 @@ import Versioning
         let database: Database = try Database()
         let context: Database.Context = Database.Context(database)
         let books: [Book] = (0..<500).map { (index: Int) -> Book in Book(title: "Book \(index)") }
-        context.insert((0..<2).map { (index: Int) -> Author in Author(id: index, name: "Author \(index)", books: books.filter { $0.title.hasSuffix("\(index)") }) })
+        let authors: [Author] = (0..<2).map { (index: Int) -> Author in Author(id: index, name: "Author \(index)") }
+        context.insert(authors)
+        for author: Author in authors { context.insert(books.filter { $0.title.hasSuffix("\(author.id)") }, into: author.books) }
         context.insert(books)
         #expect(context.hasChanges)
         try context.save()
-        #expect(try context.fetchCount(Book.self) == books.count)
+        #expect(context.fetchCount(Book.self) == books.count)
         for id: Int in 0..<2 {
-            let author: Author = try #require(try context.fetch(Author.self, id: id))
-            #expect(try context.fetch(author.books).map(\.title) == stride(from: id, to: books.count, by: 10).map { "Book \($0)" })
+            let author: Author = try #require(context.fetch(Author.self, id: id))
+            #expect(context.fetch(author.books).map(\.title) == stride(from: id, to: books.count, by: 10).map { "Book \($0)" })
         }
         // Rolled back, they take their relationships with them.
-        context.insert((0..<2).map { (index: Int) -> Person in Person(id: index, follows: [Person(id: 9)]) })
-        #expect(try context.fetchCount(Person.self, where: #Predicate { $0.follows.count == 1 }) == 2)
+        let people: [Person] = (0..<2).map { (index: Int) -> Person in Person(id: index) }
+        context.insert(people)
+        for person: Person in people { context.insert(Person(id: 9), into: person.follows) }
+        #expect(context.fetchCount(Person.self, where: #Predicate { $0.follows.count == 1 }) == 2)
         context.rollback()
-        #expect(try !context.hasChanges && context.fetchCount(Person.self) == 0)
+        #expect(!context.hasChanges && context.fetchCount(Person.self) == 0)
         #expect(try Self.relationships(database).count == 100)
     }
 
     /// A relationship says nothing on its own, so a list of them is a list of nulls, and all are equal.
     @Test func relationshipsAloneAreNull() throws {
-        let one: [Reference<Author>] = [Reference(wrappedValue: nil), Reference(wrappedValue: ann)]
-        let many: [References<Tag>] = [References(wrappedValue: tags)]
+        let one: [Reference<Author>] = [Reference(), Reference(deleteRule: .cascade)]
+        let many: [References<Tag>] = [References(deleteRule: .cascade)]
         #expect(try JSONRepresentation(one) == .array([.null, .null]))
         #expect(try JSONRepresentation(many) == .array([.null]))
         #expect(try JSONDecoder().decode([Reference<Author>].self, from: Data("[null,null]".utf8)) == one)
         #expect(try JSONDecoder().decode([References<Tag>].self, from: Data("[null]".utf8)) == many)
-        #expect(Set(one).count == 1 && Set(many + [References(wrappedValue: [])]).count == 1)
+        #expect(Set(one).count == 1 && Set(many + [References()]).count == 1)
     }
 
     @Test func insertingNoneChangesNothing() throws {
@@ -126,25 +135,25 @@ import Versioning
         // Stored as text, except one spelled as a `UUID` is, which is stored as its bytes.
         let odd: [Tag] = ["7", "1.5", "[1]", "{}", "", "'", "é", id.uuidString, id.uuidString.lowercased()].map { (id: String) -> Tag in Tag(id: id) }
         context.insert(book)
-        for tag: Tag in odd { try context.insert(tag, into: book.tags) }
-        #expect(try context.fetchCount(book.tags) == odd.count)
+        for tag: Tag in odd { context.insert(tag, into: book.tags) }
+        #expect(context.fetchCount(book.tags) == odd.count)
         try context.save()
         #expect(!context.hasChanges)
-        #expect(try context.fetchCount(book.tags) == odd.count)
-        #expect(try context.fetch(book.tags) == odd)
+        #expect(context.fetchCount(book.tags) == odd.count)
+        #expect(context.fetch(book.tags) == odd)
         // With drafts of the values alone, which SQLite still counts: one edited, one deleted.
         context.insert(odd[0])
         context.delete(Tag.self, id: odd[1].id)
-        #expect(try context.fetchCount(book.tags) == odd.count - 1)
+        #expect(context.fetchCount(book.tags) == odd.count - 1)
         context.rollback()
 
         // An `Int`, looked up one by one.
         let people: [Person] = (0..<3).map { (id: Int) -> Person in Person(id: id) }
         for person: Person in people { context.insert(person) }
-        for person: Person in people { try context.insert(person, into: people[0].follows) }
+        for person: Person in people { context.insert(person, into: people[0].follows) }
         try context.save()
-        #expect(try context.fetchCount(people[0].follows) == 3)
-        #expect(try context.fetchCount(people[0].followers) == 1)
+        #expect(context.fetchCount(people[0].follows) == 3)
+        #expect(context.fetchCount(people[0].followers) == 1)
     }
 
     /// A relationship made from either end is one, and one whose value never arrived, or that is no relationship, is none.
@@ -155,7 +164,7 @@ import Versioning
         context.insert(book)
         context.insert(tags[0])
         try context.save()
-        #expect(try context.fetchCount(book.tags) == 0)
+        #expect(context.fetchCount(book.tags) == 0)
         typealias End = Database.Relationship.End
         let holder: End = End(type: Database.tableName(for: Book.self), id: book.id.uuidString)
         let kind: String = Database.tableName(for: Tag.self)
@@ -164,8 +173,8 @@ import Versioning
         // As a device that knew only `Tag.books` would have made it.
         server.insert(Database.Relationship(source: End(type: kind, id: tags[0].id), property: "books", target: holder))
         try server.save()
-        #expect(try context.fetch(book.tags) == [tags[0]])
-        #expect(try context.fetchCount(book.tags) == 1)
+        #expect(context.fetch(book.tags) == [tags[0]])
+        #expect(context.fetchCount(book.tags) == 1)
 
         let missing: Database.Relationship = Database.Relationship(source: holder, property: "tags", target: End(type: kind, id: "missing"))
         let json: String = String(decoding: try JSONEncoder().encode(missing), as: UTF8.self)
@@ -173,8 +182,8 @@ import Versioning
         try server.insert(json: json, id: .string("no UUID"), tag: Data([1]), type: Database.Relationship.table)
         try server.save()
         #expect(try Self.relationships(database).count > 2)
-        #expect(try context.fetch(book.tags) == [tags[0]])
-        #expect(try context.fetchCount(book.tags) == 1)
+        #expect(context.fetch(book.tags) == [tags[0]])
+        #expect(context.fetchCount(book.tags) == 1)
     }
 
     /// A context remembers that the container has no table yet, until another context's save makes it.
@@ -184,18 +193,18 @@ import Versioning
         let book: Book = Book(title: "Emma")
         one.insert(book)
         for _: Int in 0..<2 {
-            #expect(try one.fetch(book.tags).isEmpty)
-            #expect(try one.fetchCount(book.tags) == 0)
-            #expect(try one.fetch(Tag.self, id: tags[0].id) == nil)
+            #expect(one.fetch(book.tags).isEmpty)
+            #expect(one.fetchCount(book.tags) == 0)
+            #expect(one.fetch(Tag.self, id: tags[0].id) == nil)
         }
         try one.save()
-        #expect(try one.fetch(Tag.self, id: tags[0].id) == nil)
-        let same: Book = try #require(try two.fetch(Book.self, id: book.id))
-        try two.insert(tags[0], into: same.tags)
+        #expect(one.fetch(Tag.self, id: tags[0].id) == nil)
+        let same: Book = try #require(two.fetch(Book.self, id: book.id))
+        two.insert(tags[0], into: same.tags)
         try two.save()
-        #expect(try one.fetch(Tag.self, id: tags[0].id) == tags[0])
-        #expect(try one.fetch(book.tags) == [tags[0]])
-        #expect(try one.fetchCount(book.tags) == 1)
+        #expect(one.fetch(Tag.self, id: tags[0].id) == tags[0])
+        #expect(one.fetch(book.tags) == [tags[0]])
+        #expect(one.fetchCount(book.tags) == 1)
     }
 
     // MARK: One side
@@ -203,66 +212,193 @@ import Versioning
     @Test func aNewValueRefersToNone() throws {
         let context: Database.Context = Database.Context(try Database())
         let book: Book = Book(title: "Emma")
-        #expect(throws: DatabaseError.self) { try context.fetch(book.tags) }
+        #expect(context.fetch(book.tags).isEmpty)
+        #expect(context.fetchCount(book.tags) == 0)
         context.insert(book)
-        #expect(try context.fetch(book.tags).isEmpty)
-        #expect(try context.fetchCount(book.tags) == 0)
+        #expect(context.fetch(book.tags).isEmpty)
+        #expect(context.fetchCount(book.tags) == 0)
     }
 
     @Test func valuesComeInTheOrderTheyWereAdded() throws {
         let context: Database.Context = Database.Context(try Database())
         let book: Book = Book(title: "Emma")
         context.insert(book)
-        for tag: Tag in tags.prefix(2) { try context.insert(tag, into: book.tags) }
+        for tag: Tag in tags.prefix(2) { context.insert(tag, into: book.tags) }
         try context.save()
-        for tag: Tag in tags.suffix(2) { try context.insert(tag, into: book.tags) }
-        #expect(try context.fetch(book.tags) == tags)
+        for tag: Tag in tags.suffix(2) { context.insert(tag, into: book.tags) }
+        #expect(context.fetch(book.tags) == tags)
         // One it has already keeps its place, and makes no draft.
         try context.save()
-        try context.insert(tags[0], into: book.tags)
+        context.insert(tags[0], into: book.tags)
         #expect(!context.hasChanges)
-        #expect(try context.fetch(book.tags) == tags)
+        #expect(context.fetch(book.tags) == tags)
         #expect(book.tags.isEmpty)
         // Removed and added again, it comes last.
-        try context.remove(tags[0], from: book.tags)
-        #expect(try context.fetch(book.tags) == Array(tags.dropFirst()))
-        try context.insert(tags[0], into: book.tags)
-        #expect(try context.fetch(book.tags) == tags.dropFirst() + [tags[0]])
-        #expect(try context.fetchCount(book.tags) == 4)
+        context.remove(tags[0], from: book.tags)
+        #expect(context.fetch(book.tags) == Array(tags.dropFirst()))
+        context.insert(tags[0], into: book.tags)
+        #expect(context.fetch(book.tags) == tags.dropFirst() + [tags[0]])
+        #expect(context.fetchCount(book.tags) == 4)
     }
 
     @Test func aValueMadeWithOthersIsLinkedOnce() throws {
         let database: Database = try Database()
         let context: Database.Context = Database.Context(database)
-        let book: Book = Book(title: "Emma", author: ann, tags: tags)
+        let book: Book = Book(title: "Emma")
         context.insert(book)
+        context.insert(ann, into: book.author)
+        context.insert(tags, into: book.tags)
         context.insert(book)
-        #expect(try context.fetch(book.tags) == tags)
+        #expect(context.fetch(book.tags) == tags)
         try context.save()
-        #expect(try context.fetch(book.tags) == tags)
-        #expect(try context.fetchCount(Tag.self) == 4)
+        #expect(context.fetch(book.tags) == tags)
+        #expect(context.fetchCount(Tag.self) == 4)
         #expect(try Self.relationships(database).count == 5)
+    }
+
+    // MARK: Several values
+
+    /// As one at a time: in the order given, each once, the new ones inserted and the others left as they are.
+    @Test(arguments: [true, false]) func insertsSeveralInOrder(isSaved: Bool) throws {
+        let database: Database = try Database()
+        let context: Database.Context = Database.Context(database)
+        let book: Book = Book(title: "Emma")
+        context.insert(book)
+        context.insert(tags[1])
+        context.insert(tags[3], into: book.tags)
+        if isSaved { try context.save() }
+        // One new, one shown, one new given twice, and one the book has.
+        context.insert([tags[2], tags[1], tags[0], tags[2], tags[3]], into: book.tags)
+        let expected: [Tag] = [tags[3], tags[2], tags[1], tags[0]]
+        #expect(context.fetch(book.tags) == expected)
+        try context.save()
+        #expect(context.fetch(book.tags) == expected)
+        #expect(context.fetchCount(Tag.self) == 4)
+        #expect(try Self.relationships(database).count == 4)
+        // All there already, they make no draft, and neither does none.
+        context.insert(tags, into: book.tags)
+        context.insert([], into: book.tags)
+        context.remove([], from: book.tags)
+        #expect(!context.hasChanges)
+        // One added next comes last.
+        context.insert(Tag(id: "last"), into: book.tags)
+        #expect(context.fetch(book.tags) == expected + [Tag(id: "last")])
+    }
+
+    /// A thousand added at once are in order, as they are added in less time than a clock may tell apart.
+    @Test func insertsManyInOrder() throws {
+        let context: Database.Context = Database.Context(try Database())
+        let book: Book = Book(title: "Emma")
+        let many: [Tag] = (0..<1_000).map { (index: Int) -> Tag in Tag(id: "\(index &* 7_919 % 1_000)") }
+        context.insert(book)
+        context.insert(many, into: book.tags)
+        #expect(context.fetch(book.tags) == many)
+        try context.save()
+        #expect(context.fetch(book.tags) == many)
+        context.removeAll(from: book.tags)
+        #expect(context.fetchCount(book.tags) == 0)
+        try context.save()
+        #expect(context.fetchCount(book.tags) == 0)
+        #expect(context.fetchCount(Tag.self) == 1_000)
+    }
+
+    @Test(arguments: [true, false]) func removesSeveralAndAll(isSaved: Bool) throws {
+        let database: Database = try Database()
+        let context: Database.Context = Database.Context(database)
+        let book: Book = Book(title: "Emma")
+        let other: Book = Book(title: "Persuasion")
+        context.insert([book, other])
+        for book: Book in [book, other] { context.insert(tags, into: book.tags) }
+        if isSaved { try context.save() }
+        // One given twice, and one it never had.
+        context.remove([tags[2], tags[0], tags[2], Tag(id: "never")], from: book.tags)
+        #expect(context.fetch(book.tags) == [tags[1], tags[3]])
+        // From the other side too.
+        context.removeAll(from: tags[1].books)
+        #expect(context.fetch(book.tags) == [tags[3]])
+        #expect(context.fetch(other.tags) == [tags[0], tags[2], tags[3]])
+        context.removeAll(from: book.tags)
+        try context.save()
+        #expect(context.fetch(book.tags).isEmpty)
+        #expect(context.fetch(other.tags) == [tags[0], tags[2], tags[3]])
+        #expect(context.fetchCount(Tag.self) == 4)
+        #expect(try Self.relationships(database).count == 3)
+        context.removeAll(from: book.tags)
+        #expect(!context.hasChanges)
+        // Taken back by a rollback.
+        context.removeAll(from: other.tags)
+        context.rollback()
+        #expect(context.fetchCount(other.tags) == 3)
+    }
+
+    /// A book has one author, so those given to another leave the first, and those are not among what is then removed.
+    @Test func severalMoveFromTheirOwner() throws {
+        let database: Database = try Database()
+        let context: Database.Context = Database.Context(database)
+        let books: [Book] = (0..<3).map { (index: Int) -> Book in Book(title: "\(index)") }
+        context.insert([ann, bob])
+        context.insert(books, into: ann.books)
+        try context.save()
+        context.insert([books[2], books[0]], into: bob.books)
+        #expect(context.fetch(ann.books) == [books[1]])
+        #expect(context.fetch(bob.books) == [books[2], books[0]])
+        context.removeAll(from: ann.books)
+        try context.save()
+        #expect(context.fetch(\.author, of: books) == [books[0].id: bob, books[2].id: bob])
+        #expect(context.fetchCount(Book.self) == 3)
+        #expect(try Self.relationships(database).count == 2)
+    }
+
+    /// One deleted here and given again among others is back, with the others.
+    @Test func severalWithOneDeletedHere() throws {
+        let context: Database.Context = Database.Context(try Database())
+        let book: Book = Book(title: "Emma")
+        let other: Book = Book(title: "Persuasion")
+        context.insert([book, other])
+        context.insert(tags[0], into: other.tags)
+        try context.save()
+        context.delete(Tag.self, id: tags[0].id)
+        context.insert([tags[1], tags[0], tags[2]], into: book.tags)
+        for _ in 0..<2 {
+            #expect(context.fetch(book.tags) == [tags[1], tags[0], tags[2]])
+            #expect(context.fetch(other.tags).isEmpty)
+            try context.save()
+        }
+    }
+
+    @Test func removingFromAValueNoContextKnowsChangesNothing() throws {
+        let context: Database.Context = Database.Context(try Database())
+        let book: Book = Book(title: "Emma")
+        context.remove(tags, from: book.tags)
+        context.removeAll(from: book.tags)
+        #expect(!context.hasChanges)
     }
 
     @Test func removesOnlyTheValueGiven() throws {
         let context: Database.Context = Database.Context(try Database())
-        let book: Book = Book(title: "Emma", tags: Array(tags.prefix(2)))
-        let other: Book = Book(title: "Persuasion", tags: Array(tags.prefix(2)))
+        let book: Book = Book(title: "Emma")
+        let other: Book = Book(title: "Persuasion")
         context.insert(book)
+        context.insert(Array(tags.prefix(2)), into: book.tags)
         context.insert(other)
+        context.insert(Array(tags.prefix(2)), into: other.tags)
         try context.save()
         // One it does not refer to, so nothing.
-        try context.remove(tags[3], from: book.tags)
+        context.remove(tags[3], from: book.tags)
         #expect(!context.hasChanges)
-        try context.remove(tags[0], from: book.tags)
+        context.remove(tags[0], from: book.tags)
         try context.save()
-        #expect(try context.fetch(book.tags) == [tags[1]])
-        #expect(try context.fetch(other.tags) == Array(tags.prefix(2)))
-        #expect(try context.fetchCount(Tag.self) == 2)
+        #expect(context.fetch(book.tags) == [tags[1]])
+        #expect(context.fetch(other.tags) == Array(tags.prefix(2)))
+        #expect(context.fetchCount(Tag.self) == 2)
     }
 
     @Test func theJSONAndSchemaNeverHoldThem() throws {
-        let book: Book = Book(title: "Emma", author: ann, tags: tags)
+        let context: Database.Context = Database.Context(try Database())
+        let book: Book = Book(title: "Emma")
+        context.insert(book)
+        context.insert(ann, into: book.author)
+        context.insert(tags, into: book.tags)
         let json: String = String(decoding: try JSONEncoder().encode(book), as: UTF8.self)
         #expect(!json.contains("tags") && !json.contains("author"))
         #expect(try JSONDecoder().decode(Book.self, from: Data(json.utf8)) == Book(id: book.id, title: "Emma"))
@@ -286,47 +422,49 @@ import Versioning
         for author: Author in [ann, bob] { context.insert(author) }
         for book: Book in books {
             context.insert(book)
-            if isFirst { try context.insert(book, into: ann.books) } else { try context.insert(ann, into: book.author) }
+            if isFirst { context.insert(book, into: ann.books) } else { context.insert(ann, into: book.author) }
         }
-        #expect(try context.fetch(ann.books) == books)
+        #expect(context.fetch(ann.books) == books)
         try context.save()
-        #expect(try context.fetch(ann.books) == books)
-        for book: Book in books { #expect(try context.fetch(book.author) == ann) }
+        #expect(context.fetch(ann.books) == books)
+        for book: Book in books { #expect(context.fetch(book.author) == ann) }
         // Each book has one author, so giving it to Bob takes it from Ann.
-        if isFirst { try context.insert(books[1], into: bob.books) } else { try context.insert(bob, into: books[1].author) }
+        if isFirst { context.insert(books[1], into: bob.books) } else { context.insert(bob, into: books[1].author) }
         for _ in 0..<2 {
-            #expect(try context.fetch(ann.books) == [books[0], books[2]])
-            #expect(try context.fetch(bob.books) == [books[1]])
-            #expect(try context.fetch(books[1].author) == bob)
-            #expect(try context.fetchCount(ann.books) == 2)
+            #expect(context.fetch(ann.books) == [books[0], books[2]])
+            #expect(context.fetch(bob.books) == [books[1]])
+            #expect(context.fetch(books[1].author) == bob)
+            #expect(context.fetchCount(ann.books) == 2)
             try context.save()
         }
         #expect(try Self.relationships(database).count == 3)
         // The link starts at the side without `from:`, whichever made it.
         #expect(try Self.relationships(database).allSatisfy { (relationship: Database.Relationship) -> Bool in relationship.source.type == Database.tableName(for: Author.self) && relationship.property == "books" })
-        if isFirst { try context.remove(ann, from: books[0].author) } else { try context.remove(books[0], from: ann.books) }
+        if isFirst { context.remove(ann, from: books[0].author) } else { context.remove(books[0], from: ann.books) }
         try context.save()
-        #expect(try context.fetch(ann.books) == [books[2]])
-        #expect(try context.fetch(books[0].author) == nil)
+        #expect(context.fetch(ann.books) == [books[2]])
+        #expect(context.fetch(books[0].author) == nil)
     }
 
     @Test func manyBooksHaveManyTags() throws {
         let database: Database = try Database()
         let context: Database.Context = Database.Context(database)
-        let one: Book = Book(title: "One", tags: Array(tags.prefix(2)))
-        let two: Book = Book(title: "Two", tags: Array(tags.suffix(3)))
+        let one: Book = Book(title: "One")
+        let two: Book = Book(title: "Two")
         context.insert(one)
+        context.insert(Array(tags.prefix(2)), into: one.tags)
         context.insert(two)
+        context.insert(Array(tags.suffix(3)), into: two.tags)
         for _ in 0..<2 {
-            #expect(try context.fetch(tags[1].books) == [one, two])
-            #expect(try context.fetch(tags[0].books) == [one])
+            #expect(context.fetch(tags[1].books) == [one, two])
+            #expect(context.fetch(tags[0].books) == [one])
             try context.save()
         }
-        let short: Tag = try #require(try context.fetch(Tag.self, id: "short"))
-        try context.insert(one, into: short.books)
-        #expect(try context.fetch(one.tags) == Array(tags.prefix(3)))
-        try context.remove(two, from: short.books)
-        #expect(try context.fetch(two.tags).map(\.id) == ["classic", "funny"])
+        let short: Tag = try #require(context.fetch(Tag.self, id: "short"))
+        context.insert(one, into: short.books)
+        #expect(context.fetch(one.tags) == Array(tags.prefix(3)))
+        context.remove(two, from: short.books)
+        #expect(context.fetch(two.tags).map(\.id) == ["classic", "funny"])
         try context.save()
         #expect(try Self.relationships(database).count == 5)
     }
@@ -335,16 +473,16 @@ import Versioning
         let context: Database.Context = Database.Context(try Database())
         let people: [Person] = (0..<3).map { (id: Int) -> Person in Person(id: id) }
         for person: Person in people { context.insert(person) }
-        try context.insert(people[1], into: people[0].follows)
-        try context.insert(people[0], into: people[1].follows)
-        try context.insert(people[2], into: people[1].followers)
-        try context.insert(people[2], into: people[2].follows)
+        context.insert(people[1], into: people[0].follows)
+        context.insert(people[0], into: people[1].follows)
+        context.insert(people[2], into: people[1].followers)
+        context.insert(people[2], into: people[2].follows)
         try context.save()
-        #expect(try people.map { (person: Person) throws -> [Int] in try context.fetch(person.follows).map(\.id) } == [[1], [0], [1, 2]])
-        #expect(try people.map { (person: Person) throws -> [Int] in try context.fetch(person.followers).map(\.id) } == [[1], [0, 2], [2]])
-        try context.remove(people[0], from: people[1].followers)
-        #expect(try context.fetch(people[0].follows).isEmpty)
-        #expect(try context.fetch(people[1].follows) == [people[0]])
+        #expect(try people.map { (person: Person) throws -> [Int] in context.fetch(person.follows).map(\.id) } == [[1], [0], [1, 2]])
+        #expect(try people.map { (person: Person) throws -> [Int] in context.fetch(person.followers).map(\.id) } == [[1], [0, 2], [2]])
+        context.remove(people[0], from: people[1].followers)
+        #expect(context.fetch(people[0].follows).isEmpty)
+        #expect(context.fetch(people[1].follows) == [people[0]])
     }
 
     /// Books linked while `Author.books` stood alone, two authors claiming one of them, then `Book.author` was added.
@@ -359,35 +497,34 @@ import Versioning
             let target: Database.Relationship.End = Database.Relationship.End(type: Database.tableName(for: Book.self), id: book.id.uuidString)
             context.insert(Database.Relationship(source: source, property: "books", target: target, added: Date(timeIntervalSince1970: seconds)))
         }
-        #expect(try context.fetch(book.author) == bob)
+        #expect(context.fetch(book.author) == bob)
         try context.save()
         #expect(try Self.relationships(database).count == 1)
-        #expect(try context.fetch(book.author) == bob)
-        #expect(try context.fetch(bob.books) == [book])
-        #expect(try context.fetch(ann.books).isEmpty)
-        try context.insert(ann, into: book.author)
+        #expect(context.fetch(book.author) == bob)
+        #expect(context.fetch(bob.books) == [book])
+        #expect(context.fetch(ann.books).isEmpty)
+        context.insert(ann, into: book.author)
         try context.save()
-        #expect(try context.fetch(ann.books) == [book])
-        #expect(try context.fetch(bob.books).isEmpty)
+        #expect(context.fetch(ann.books) == [book])
+        #expect(context.fetch(bob.books).isEmpty)
         #expect(try Self.relationships(database).count == 1)
     }
 
-    /// No default is needed while no property has a `from:`, as nothing must be told apart.
     struct Plain: Codable, Identifiable, Sendable {
         var id: Int
         @References var tags: [Tag]
         @Reference var author: Author?
     }
 
-    struct Undeclared: Codable, Identifiable, Sendable {
+    struct Step: Codable, Identifiable, Sendable {
         var id: Int
-        @References var next: [Undeclared]
-        @References(from: \Undeclared.next) var previous: [Undeclared] = []
+        @References var next: [Step]
+        @References(from: \Step.next) var previous: [Step]
     }
 
     struct Stranger: Codable, Identifiable, Sendable {
         var id: Int
-        @References(from: \Book.tags) var books: [Book] = []
+        @References(from: \Book.tags) var books: [Book]
     }
 
     struct Unrelated: Codable, Identifiable, Sendable {
@@ -397,12 +534,12 @@ import Versioning
 
     struct Computed: Codable, Identifiable, Sendable {
         var id: Int
-        @References(from: \Unrelated.none) var others: [Unrelated] = []
+        @References(from: \Unrelated.none) var others: [Unrelated]
     }
 
-    @Test func aTypeThatCannotTellItsSidesThrows() throws {
+    @Test func aFromThatNamesNoOtherSideThrows() throws {
         #expect(try Database.relationships(of: Plain.self).mapValues(\.isToOne) == ["tags": false, "author": true])
-        #expect(throws: DatabaseError.self) { try Database.relationships(of: Undeclared.self) }
+        #expect(try Database.relationships(of: Step.self).mapValues(\.inverse) == ["next": nil, "previous": "next"])
         #expect(throws: DatabaseError.self) { try Database.relationships(of: Stranger.self) }
         #expect(throws: DatabaseError.self) { try Database.relationships(of: Computed.self) }
     }
@@ -416,18 +553,18 @@ import Versioning
         let book: Book = Book(title: "Emma")
         one.insert(book)
         for author: Author in [ann, bob] { one.insert(author) }
-        try one.insert(ann, into: book.author)
+        one.insert(ann, into: book.author)
         try one.save()
-        try two.insert(bob, into: book.author)
-        try two.insert(tags[0], into: book.tags)
-        #expect(try one.fetch(ann.books) == [book])
-        #expect(try one.fetch(bob.books).isEmpty)
-        #expect(try one.fetch(book.tags).isEmpty)
-        #expect(try two.fetch(ann.books).isEmpty)
-        #expect(try two.fetch(bob.books) == [book])
+        two.insert(bob, into: book.author)
+        two.insert(tags[0], into: book.tags)
+        #expect(one.fetch(ann.books) == [book])
+        #expect(one.fetch(bob.books).isEmpty)
+        #expect(one.fetch(book.tags).isEmpty)
+        #expect(two.fetch(ann.books).isEmpty)
+        #expect(two.fetch(bob.books) == [book])
         two.rollback()
-        #expect(try two.fetch(ann.books) == [book])
-        #expect(try two.fetch(book.tags).isEmpty)
+        #expect(two.fetch(ann.books) == [book])
+        #expect(two.fetch(book.tags).isEmpty)
     }
 
     /// Two contexts that add one tag make two links, and give one book two authors. A save leaves one of each.
@@ -440,46 +577,48 @@ import Versioning
         for tag: Tag in tags { one.insert(tag) }
         for author: Author in [ann, bob] { one.insert(author) }
         try one.save()
-        for tag: Tag in [tags[0], tags[1]] { try one.insert(tag, into: book.tags) }
-        try one.insert(ann, into: book.author)
-        for tag: Tag in [tags[2], tags[0]] { try two.insert(tag, into: book.tags) }
-        try two.insert(bob, into: book.author)
+        for tag: Tag in [tags[0], tags[1]] { one.insert(tag, into: book.tags) }
+        one.insert(ann, into: book.author)
+        for tag: Tag in [tags[2], tags[0]] { two.insert(tag, into: book.tags) }
+        two.insert(bob, into: book.author)
         try two.save()
         // Unsaved beside those just saved: the later author wins, and the tag both added is one relationship, which moves to its later
         // place once they merge.
         for ids: [String] in [["fiction", "classic", "short"], ["classic", "short", "fiction"]] {
-            #expect(try one.fetch(book.tags).map(\.id) == ids)
-            #expect(try one.fetchCount(book.tags) == 3)
-            #expect(try one.fetch(book.author) == bob)
-            #expect(try one.fetch(ann.books).isEmpty)
-            #expect(try one.fetch(bob.books) == [book])
+            #expect(one.fetch(book.tags).map(\.id) == ids)
+            #expect(one.fetchCount(book.tags) == 3)
+            #expect(one.fetch(book.author) == bob)
+            #expect(one.fetch(ann.books).isEmpty)
+            #expect(one.fetch(bob.books) == [book])
             try one.save()
         }
         #expect(try Self.relationships(database).count == 4)
-        try two.remove(tags[0], from: book.tags)
+        two.remove(tags[0], from: book.tags)
         try two.save()
-        #expect(try one.fetch(book.tags).map(\.id) == ["classic", "short"])
+        #expect(one.fetch(book.tags).map(\.id) == ["classic", "short"])
     }
 
     @Test func aDeletedValueLeavesEveryList() throws {
         let database: Database = try Database()
         let context: Database.Context = Database.Context(database)
-        let book: Book = Book(title: "Emma", author: ann, tags: tags)
+        let book: Book = Book(title: "Emma")
         context.insert(book)
+        context.insert(ann, into: book.author)
+        context.insert(tags, into: book.tags)
         try context.save()
         context.delete(Tag.self, id: "classic")
         // Before the save, and after.
         for _ in 0..<2 {
-            #expect(try context.fetch(book.tags).map(\.id) == ["fiction", "short", "funny"])
-            #expect(try context.fetchCount(book.tags) == 3)
+            #expect(context.fetch(book.tags).map(\.id) == ["fiction", "short", "funny"])
+            #expect(context.fetchCount(book.tags) == 3)
             try context.save()
         }
         #expect(try Self.relationships(database).count == 4)
         context.delete(Book.self, id: book.id)
         try context.save()
-        #expect(try context.fetch(ann.books).isEmpty)
+        #expect(context.fetch(ann.books).isEmpty)
         #expect(try Self.relationships(database).isEmpty)
-        #expect(try context.fetchCount(Tag.self) == 3)
+        #expect(context.fetchCount(Tag.self) == 3)
     }
 
     @Test func editedValuesShowTheirEdits() throws {
@@ -487,54 +626,58 @@ import Versioning
         let book: Book = Book(title: "Emma")
         context.insert(Author(id: 1, name: "Ann"))
         context.insert(book)
-        try context.insert(ann, into: book.author)
+        context.insert(ann, into: book.author)
         try context.save()
         context.insert(Book(id: book.id, title: "Emma, revised"))
-        let author: Author = try #require(try context.fetch(Author.self, id: 1))
-        #expect(try context.fetch(author.books).map(\.title) == ["Emma, revised"])
-        #expect(try context.fetch(\.books, of: [author])[1]?.map(\.title) == ["Emma, revised"])
+        let author: Author = try #require(context.fetch(Author.self, id: 1))
+        #expect(context.fetch(author.books).map(\.title) == ["Emma, revised"])
+        #expect(context.fetch(\.books, of: [author])[1]?.map(\.title) == ["Emma, revised"])
         // What it returns knows its own relationships.
-        let first: Book = try #require(try context.fetch(author.books).first)
-        #expect(try context.fetch(first.author)?.id == 1)
+        let first: Book = try #require(context.fetch(author.books).first)
+        #expect(context.fetch(first.author)?.id == 1)
     }
 
     // MARK: Many at once
 
     @Test func fetchesOneRelationshipOfManyValues() throws {
         let context: Database.Context = Database.Context(try Database())
-        let books: [Book] = (0..<20).map { (index: Int) -> Book in
-            Book(title: "\(index)", author: index % 4 == 3 ? nil : [ann, bob][index % 2], tags: Array(tags.prefix(index % 5)))
-        }
+        let books: [Book] = (0..<20).map { (index: Int) -> Book in Book(title: "\(index)") }
         for (index, book): (Int, Book) in books.enumerated() {
             context.insert(book)
+            if index % 4 != 3 { context.insert([ann, bob][index % 2], into: book.author) }
+            context.insert(Array(tags.prefix(index % 5)), into: book.tags)
             // Some saved, some drafts.
             if index == 9 { try context.save() }
         }
-        let authors: [Book.ID: Author] = try context.fetch(\.author, of: books)
-        let tagged: [Book.ID: [Tag]] = try context.fetch(\.tags, of: books)
+        let authors: [Book.ID: Author] = context.fetch(\.author, of: books)
+        let tagged: [Book.ID: [Tag]] = context.fetch(\.tags, of: books)
         #expect(authors.count == 15)
         #expect(tagged.count == 20)
         for book: Book in books {
-            #expect(try authors[book.id] == context.fetch(book.author))
-            #expect(try tagged[book.id] == context.fetch(book.tags))
+            #expect(authors[book.id] == context.fetch(book.author))
+            #expect(tagged[book.id] == context.fetch(book.tags))
         }
-        #expect(try context.fetch(\.author, of: [Book]()).isEmpty)
-        #expect(try context.fetch(\.tags, of: [books[3], books[3]]) == [books[3].id: Array(tags.prefix(3))])
-        #expect(throws: DatabaseError.self) { try context.fetch(\.author, of: [books[0], Book(title: "New")]) }
-        #expect(throws: DatabaseError.self) { try context.fetch(\.none, of: [ann]) }
+        #expect(context.fetch(\.author, of: [Book]()).isEmpty)
+        #expect(context.fetch(\.tags, of: [books[3], books[3]]) == [books[3].id: Array(tags.prefix(3))])
+        // One not inserted yet refers to none, among others or alone.
+        let new: Book = Book(title: "New")
+        #expect(context.fetch(\.author, of: [new, books[0]]) == context.fetch(\.author, of: [books[0]]))
+        #expect(context.fetch(\.tags, of: [new, books[3]]) == [new.id: [], books[3].id: Array(tags.prefix(3))])
+        #expect(context.fetch(\.tags, of: [new]) == [new.id: []])
     }
 
     /// Past every size of the query that reads values by id.
     @Test(arguments: [1, 8, 9, 64, 65, 512, 513, 1_100]) func fetchesAnyNumber(count: Int) throws {
         let context: Database.Context = Database.Context(try Database())
         let people: [Person] = (1...count).map { (id: Int) -> Person in Person(id: id) }
-        let first: Person = Person(id: 0, follows: people)
+        let first: Person = Person(id: 0)
         context.insert(first)
-        #expect(try context.fetch(first.follows) == people)
+        context.insert(people, into: first.follows)
+        #expect(context.fetch(first.follows) == people)
         try context.save()
-        #expect(try context.fetch(first.follows).map(\.id) == people.map(\.id))
-        #expect(try context.fetchCount(first.follows) == count)
-        let followers: [Int: [Person]] = try context.fetch(\.followers, of: people)
+        #expect(context.fetch(first.follows).map(\.id) == people.map(\.id))
+        #expect(context.fetchCount(first.follows) == count)
+        let followers: [Int: [Person]] = context.fetch(\.followers, of: people)
         #expect(followers.count == count && followers.values.allSatisfy { (followers: [Person]) -> Bool in followers == [first] })
     }
 
@@ -556,9 +699,9 @@ import Versioning
 
     struct Hall: Codable, Identifiable, Sendable {
         var id: Int
-        @References var seats: [Seat] = []
-        @References var labels: [Label] = []
-        @References var numbers: [Big] = []
+        @References var seats: [Seat]
+        @References var labels: [Label]
+        @References var numbers: [Big]
     }
 
     @Test func idsOfEveryKindAreFound() throws {
@@ -567,15 +710,18 @@ import Versioning
         // Text that looks like another kind of id, and a `UUID`, which the database keeps as bytes, beside plain text.
         let labels: [Label] = ["", "12", "-3", "{", "{\"row\":1}", "[1]", "O'Hara \"Ω\"", "6C0C0A2E-6D0E-4B3C-9A36-0D9D7E3C9B51", "1e3"].map { (id: String) -> Label in Label(id: id) }
         let numbers: [Big] = [0, 7, UInt64(Int64.max), UInt64(Int64.max) + 1, .max].map { (id: UInt64) -> Big in Big(id: id) }
-        let hall: Hall = Hall(id: 1, seats: seats, labels: labels, numbers: numbers)
+        let hall: Hall = Hall(id: 1)
         context.insert(hall)
+        context.insert(seats, into: hall.seats)
+        context.insert(labels, into: hall.labels)
+        context.insert(numbers, into: hall.numbers)
         for _ in 0..<2 {
-            #expect(try context.fetch(hall.seats) == seats)
-            #expect(try context.fetch(hall.labels) == labels)
-            #expect(try context.fetch(hall.numbers) == numbers)
-            #expect(try context.fetchCount(hall.seats) == 12)
-            #expect(try context.fetchCount(hall.labels) == 9)
-            #expect(try context.fetchCount(hall.numbers) == 5)
+            #expect(context.fetch(hall.seats) == seats)
+            #expect(context.fetch(hall.labels) == labels)
+            #expect(context.fetch(hall.numbers) == numbers)
+            #expect(context.fetchCount(hall.seats) == 12)
+            #expect(context.fetchCount(hall.labels) == 9)
+            #expect(context.fetchCount(hall.numbers) == 5)
             try context.save()
         }
     }
@@ -584,26 +730,28 @@ import Versioning
     @Test func listsOutliveARelaunch() throws {
         let url: URL = FileManager.default.temporaryDirectory.appending(path: "\(UUID().uuidString).sqlite")
         defer { try? FileManager.default.removeItem(at: url) }
-        let book: Book = Book(title: "Emma", author: ann, tags: tags)
+        let book: Book = Book(title: "Emma")
         do {
             let database: Database = try Database(at: url)
             let context: Database.Context = Database.Context(database)
             context.insert(book)
+            context.insert(ann, into: book.author)
+            context.insert(tags, into: book.tags)
             try context.save()
-            try context.remove(tags[1], from: book.tags)
-            try context.insert(tags[1], into: book.tags)
+            context.remove(tags[1], from: book.tags)
+            context.insert(tags[1], into: book.tags)
             try context.save()
             try database.close()
         }
         let database: Database = try Database(at: url)
         let context: Database.Context = Database.Context(database)
-        let reopened: Book = try #require(try context.fetch(Book.self, id: book.id))
-        #expect(try context.fetch(reopened.tags).map(\.id) == ["fiction", "short", "funny", "classic"])
-        let author: Author = try #require(try context.fetch(reopened.author))
-        #expect(try context.fetch(author.books) == [book])
-        try context.insert(Tag(id: "new"), into: reopened.tags)
+        let reopened: Book = try #require(context.fetch(Book.self, id: book.id))
+        #expect(context.fetch(reopened.tags).map(\.id) == ["fiction", "short", "funny", "classic"])
+        let author: Author = try #require(context.fetch(reopened.author) as Author?)
+        #expect(context.fetch(author.books) == [book])
+        context.insert(Tag(id: "new"), into: reopened.tags)
         try context.save()
-        #expect(try context.fetch(\.tags, of: [reopened])[book.id]?.map(\.id) == ["fiction", "short", "funny", "classic", "new"])
+        #expect(context.fetch(\.tags, of: [reopened])[book.id]?.map(\.id) == ["fiction", "short", "funny", "classic", "new"])
         #expect(try Self.relationships(database).count == 6)
     }
 
@@ -613,20 +761,20 @@ import Versioning
         let context: Database.Context = Database.Context(database)
         context.insert(ann)
         let books: [Book] = (0..<2_000).map { (index: Int) -> Book in Book(title: "\(index)") }
-        for book: Book in books { try context.insert(book, into: ann.books) }
-        #expect(try context.fetchCount(ann.books) == 2_000)
+        for book: Book in books { context.insert(book, into: ann.books) }
+        #expect(context.fetchCount(ann.books) == 2_000)
         try context.save()
-        #expect(try context.fetch(ann.books) == books)
+        #expect(context.fetch(ann.books) == books)
         for book: Book in books.prefix(100) { context.delete(Book.self, id: book.id) }
-        #expect(try context.fetchCount(ann.books) == 1_900)
+        #expect(context.fetchCount(ann.books) == 1_900)
         try context.save()
-        #expect(try context.fetch(ann.books) == Array(books.dropFirst(100)))
+        #expect(context.fetch(ann.books) == Array(books.dropFirst(100)))
         #expect(try Self.relationships(database).count == 1_900)
         context.delete(Author.self, id: ann.id)
         try context.save()
         #expect(try Self.relationships(database).isEmpty)
-        #expect(try context.fetch(books[200].author) == nil)
-        #expect(try context.fetchCount(Book.self) == 1_900)
+        #expect(context.fetch(books[200].author) == nil)
+        #expect(context.fetchCount(Book.self) == 1_900)
     }
 
     /// Contexts on many threads add to, move between and read the same lists at once, and lose nothing.
@@ -641,33 +789,33 @@ import Versioning
         DispatchQueue.concurrentPerform(iterations: 8) { (thread: Int) -> Void in
             do {
                 let context: Database.Context = Database.Context(database)
-                let author: Author = try #require(try context.fetch(Author.self, id: 1))
-                let other: Author = try #require(try context.fetch(Author.self, id: 2))
-                let shared: Book = try #require(try context.fetch(Book.self, id: shared.id))
+                let author: Author = try #require(context.fetch(Author.self, id: 1))
+                let other: Author = try #require(context.fetch(Author.self, id: 2))
+                let shared: Book = try #require(context.fetch(Book.self, id: shared.id))
                 for index: Int in 0..<25 {
                     let book: Book = Book(title: "\(thread)-\(index)")
-                    try context.insert(book, into: author.books)
-                    try context.insert(Tag(id: "\(thread)-\(index)"), into: shared.tags)
+                    context.insert(book, into: author.books)
+                    context.insert(Tag(id: "\(thread)-\(index)"), into: shared.tags)
                     // One book every thread fights over, and one of its own it moves.
-                    try context.insert(index.isMultiple(of: 2) ? author : other, into: shared.author)
+                    context.insert(index.isMultiple(of: 2) ? author : other, into: shared.author)
                     try context.save()
-                    if index.isMultiple(of: 5) { try context.insert(book, into: other.books) }
+                    if index.isMultiple(of: 5) { context.insert(book, into: other.books) }
                     try context.save()
-                    let titles: Set<String> = Set(try context.fetch(author.books).map(\.title)).union(try context.fetch(other.books).map(\.title))
+                    let titles: Set<String> = Set(context.fetch(author.books).map(\.title)).union(context.fetch(other.books).map(\.title))
                     #expect(titles.isSuperset(of: (0...index).map { (index: Int) -> String in "\(thread)-\(index)" }))
                 }
             } catch { Issue.record(error) }
         }
-        let own: [Book] = try first.fetch(ann.books).filter { $0.title != "Shared" }
-        let moved: [Book] = try first.fetch(bob.books).filter { $0.title != "Shared" }
+        let own: [Book] = first.fetch(ann.books).filter { $0.title != "Shared" }
+        let moved: [Book] = first.fetch(bob.books).filter { $0.title != "Shared" }
         #expect(own.count == 160)
         #expect(moved.count == 40)
         #expect(Set((own + moved).map(\.title)).count == 200)
-        #expect(try first.fetchCount(shared.tags) == 200)
-        #expect(try Set(first.fetch(shared.tags).map(\.id)).count == 200)
+        #expect(first.fetchCount(shared.tags) == 200)
+        #expect(Set(first.fetch(shared.tags).map(\.id)).count == 200)
         // The book they fought over is on one list, the one it says.
-        let author: Author = try #require(try first.fetch(shared.author))
-        #expect(try first.fetch(\.books, of: [ann, bob]).filter { $0.value.contains(shared) }.keys.map { $0 } == [author.id])
+        let author: Author = try #require(first.fetch(shared.author) as Author?)
+        #expect(first.fetch(\.books, of: [ann, bob]).filter { $0.value.contains(shared) }.keys.map { $0 } == [author.id])
         // Each save leaves one link of the shared book, so 200 books, 200 tags and that one.
         #expect(try Self.relationships(database).count == 401)
     }
@@ -696,19 +844,19 @@ import Versioning
             let isFirst: Bool = Bool.random(using: &random)
             switch Int.random(in: 0..<10, using: &random) {
             case 0, 1:
-                if isFirst { try context.insert(books[book], into: authors[author].books) } else { try context.insert(authors[author], into: books[book].author) }
+                if isFirst { context.insert(books[book], into: authors[author].books) } else { context.insert(authors[author], into: books[book].author) }
                 if !written.contains(where: { $0 == (author, book) }) {
                     written.removeAll { $0.book == book }
                     written.append((author, book))
                 }
             case 2, 3, 4:
-                if isFirst { try context.insert(tags[tag], into: books[book].tags) } else { try context.insert(books[book], into: tags[tag].books) }
+                if isFirst { context.insert(tags[tag], into: books[book].tags) } else { context.insert(books[book], into: tags[tag].books) }
                 if !tagged.contains(where: { $0 == (book, tag) }) { tagged.append((book, tag)) }
             case 5:
-                if isFirst { try context.remove(books[book], from: authors[author].books) } else { try context.remove(authors[author], from: books[book].author) }
+                if isFirst { context.remove(books[book], from: authors[author].books) } else { context.remove(authors[author], from: books[book].author) }
                 written.removeAll { $0 == (author, book) }
             case 6:
-                if isFirst { try context.remove(tags[tag], from: books[book].tags) } else { try context.remove(books[book], from: tags[tag].books) }
+                if isFirst { context.remove(tags[tag], from: books[book].tags) } else { context.remove(books[book], from: tags[tag].books) }
                 tagged.removeAll { $0 == (book, tag) }
             case 7:
                 // Saved at once, as a deletion ends its links when it is saved.
@@ -725,21 +873,21 @@ import Versioning
                 context.rollback()
                 (written, tagged) = saved
             }
-            let byAuthor: [Int: [Book]] = try context.fetch(\.books, of: authors)
-            let onBook: [UUID: [Tag]] = try context.fetch(\.tags, of: books)
+            let byAuthor: [Int: [Book]] = context.fetch(\.books, of: authors)
+            let onBook: [UUID: [Tag]] = context.fetch(\.tags, of: books)
             for author: Int in 0..<2 {
                 let expected: [Book] = written.filter { $0.author == author }.map { books[$0.book] }
                 #expect(byAuthor[authors[author].id] == expected)
-                #expect(try context.fetch(authors[author].books) == expected)
+                #expect(context.fetch(authors[author].books) == expected)
             }
             for book: Int in 0..<4 {
                 #expect(onBook[books[book].id] == tagged.filter { $0.book == book }.map { tags[$0.tag] })
-                #expect(try context.fetch(books[book].author) == written.first { $0.book == book }.map { authors[$0.author] })
+                #expect(context.fetch(books[book].author) == written.first { $0.book == book }.map { authors[$0.author] })
             }
             for tag: Int in 0..<4 {
                 let expected: [Book] = tagged.filter { $0.tag == tag }.map { books[$0.book] }
-                #expect(try context.fetch(tags[tag].books) == expected)
-                #expect(try context.fetchCount(tags[tag].books) == expected.count)
+                #expect(context.fetch(tags[tag].books) == expected)
+                #expect(context.fetchCount(tags[tag].books) == expected.count)
             }
         }
         try context.save()

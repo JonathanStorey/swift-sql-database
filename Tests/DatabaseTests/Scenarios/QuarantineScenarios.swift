@@ -85,7 +85,7 @@ extension Scenarios {
                 #expect(try phone.notes().map(\.id) == ["n2"])
                 #expect(try phone.notes(limit: 1).map(\.id) == ["n2"])
                 // A count is SQL's and includes the unreadable row.
-                #expect(try phone.app.fetchCount(Note.self) == 2)
+                #expect(phone.app.fetchCount(Note.self) == 2)
             }
         }
     }

@@ -19,13 +19,13 @@ import Versioning
         _ context: Database.Context, against twin: Database.Context, ids: ClosedRange<Int>, where predicate: Predicate<Item>? = nil,
         sortedBy sort: [SortDescriptor<Item>] = [], limit: Int? = nil, sourceLocation: SourceLocation = #_sourceLocation
     ) throws {
-        let listed: [Int] = try context.fetch(Item.self, where: predicate, sortedBy: sort, limit: limit).map(\.id)
-        var shown: [Item] = try ids.compactMap { (id: Int) throws -> Item? in try twin.fetch(Item.self, id: id) }
+        let listed: [Int] = context.fetch(Item.self, where: predicate, sortedBy: sort, limit: limit).map(\.id)
+        var shown: [Item] = try ids.compactMap { (id: Int) throws -> Item? in twin.fetch(Item.self, id: id) }
         if let predicate { shown = shown.filter { (item: Item) -> Bool in (try? predicate.evaluate(item)) ?? false } }
         let all: [Int] = (sort.isEmpty ? shown : shown.sorted(using: sort + [SortDescriptor(\Item.id)])).map(\.id)
         let expected: [Int] = limit.map { (limit: Int) -> [Int] in Array(all.prefix(limit)) } ?? all
         // A count is of every value the predicate selects, whatever the sort and limit.
-        #expect(try context.fetchCount(Item.self, where: predicate) == shown.count, sourceLocation: sourceLocation)
+        #expect(context.fetchCount(Item.self, where: predicate) == shown.count, sourceLocation: sourceLocation)
         if !sort.isEmpty {
             #expect(listed == expected, sourceLocation: sourceLocation)
         } else if limit == nil {
@@ -67,10 +67,10 @@ import Versioning
         }
 
         // The draft hides the row it edits, and the deletion the row it deletes.
-        #expect(try context.fetch(Item.self, where: #Predicate<Item> { $0.title == "cafe\u{301}" }).isEmpty)
-        #expect(try context.fetch(Item.self, where: #Predicate<Item> { $0.rank == 0 }).isEmpty)
-        #expect(try context.fetch(Item.self, where: #Predicate<Item> { $0.rank == 9 }).map(\.title) == ["Zed"])
-        #expect(try context.fetch(Item.self, limit: 0).isEmpty)
+        #expect(context.fetch(Item.self, where: #Predicate<Item> { $0.title == "cafe\u{301}" }).isEmpty)
+        #expect(context.fetch(Item.self, where: #Predicate<Item> { $0.rank == 0 }).isEmpty)
+        #expect(context.fetch(Item.self, where: #Predicate<Item> { $0.rank == 9 }).map(\.title) == ["Zed"])
+        #expect(context.fetch(Item.self, limit: 0).isEmpty)
 
         for _ in 0..<2 {
             try check(context, against: twin, ids: 1...7)
@@ -142,9 +142,9 @@ import Versioning
         /// without a sort of its own.
         func twice(_ predicate: Predicate<Item>?, _ sort: [SortDescriptor<Item>], replacing: Bool = false, sourceLocation: SourceLocation = #_sourceLocation) throws {
             let before: Int = built().count - (replacing ? 1 : 0)
-            let first: [Int] = try context.fetch(Item.self, where: predicate, sortedBy: sort, limit: sort.isEmpty ? nil : 2).map(\.id)
+            let first: [Int] = context.fetch(Item.self, where: predicate, sortedBy: sort, limit: sort.isEmpty ? nil : 2).map(\.id)
             #expect(built().count == before + (replacing ? 1 : 0), sourceLocation: sourceLocation)
-            let second: [Int] = try context.fetch(Item.self, where: predicate, sortedBy: sort, limit: sort.isEmpty ? nil : 2).map(\.id)
+            let second: [Int] = context.fetch(Item.self, where: predicate, sortedBy: sort, limit: sort.isEmpty ? nil : 2).map(\.id)
             #expect(built().count == before + (replacing ? 1 : 0), sourceLocation: sourceLocation)
             try database.commit()
             #expect(built().count == before + 1, sourceLocation: sourceLocation)
@@ -158,7 +158,7 @@ import Versioning
         // A page of the open items by title: their test, then the sort and the id that breaks its ties.
         try twice(#Predicate<Item> { $0.isDone == false }, [SortDescriptor(\Item.title)])
         // A shape whose columns begin the page's index, which serves it: no index of its own.
-        for _ in 0..<2 { _ = try context.fetch(Item.self, where: #Predicate<Item> { $0.isDone == false }) }
+        for _ in 0..<2 { _ = context.fetch(Item.self, where: #Predicate<Item> { $0.isDone == false }) }
         try database.commit()
         #expect(built().count == 1)
         #expect(try plan(#Predicate<Item> { $0.isDone == false }, []).contains { (step: String) -> Bool in step.contains("USING INDEX Item(") })
@@ -183,7 +183,7 @@ import Versioning
 
         // Past the cap, while every index serves a shape asked for in this launch, a shape reads without one.
         let byScore: [SortDescriptor<Item>] = [SortDescriptor(\Item.score)]
-        for _ in 0..<2 { _ = try context.fetch(Item.self, sortedBy: byScore, limit: 2) }
+        for _ in 0..<2 { _ = context.fetch(Item.self, sortedBy: byScore, limit: 2) }
         try database.commit()
         #expect(built().count == Database.indexesPerTable)
         #expect(!built().contains { (name: String) -> Bool in name.contains("score") })
@@ -192,13 +192,13 @@ import Versioning
         // an index no fetch asked for in this launch gives way, never the page's.
         database.indexes.withLock { (requests: inout Database.IndexRequests) -> Void in requests = (asked: [:], wanted: [:]) }
         let page: [String] = built().filter { (name: String) -> Bool in name.contains("title") && name.contains("isDone") }
-        _ = try context.fetch(Item.self, where: #Predicate<Item> { $0.isDone == false }, sortedBy: [SortDescriptor(\Item.title)], limit: 2)
+        _ = context.fetch(Item.self, where: #Predicate<Item> { $0.isDone == false }, sortedBy: [SortDescriptor(\Item.title)], limit: 2)
         try twice(nil, byScore, replacing: true)
         #expect(built().count == Database.indexesPerTable)
         #expect(built().contains { (name: String) -> Bool in name.contains("score") })
         #expect(page.count == 1 && built().contains(page[0]))
         // A fetch with nothing to search reads every row, and asks for nothing.
-        for _ in 0..<2 { _ = try context.fetch(Item.self, where: #Predicate<Item> { $0.tags.contains("a") }) }
+        for _ in 0..<2 { _ = context.fetch(Item.self, where: #Predicate<Item> { $0.tags.contains("a") }) }
         try database.commit()
         #expect(built().count == Database.indexesPerTable)
     }
@@ -235,17 +235,17 @@ import Versioning
         let context: Database.Context = Database.Context(database)
         let predicate: Predicate<Item> = #Predicate<Item> { $0.rank > 0 }
         #expect(try ListFetchTests.explain("SELECT count(*)", predicate, in: database, column: 1).contains("Column"))
-        for _ in 0..<2 { #expect(try context.fetchCount(Item.self, where: predicate) == PredicateTests.items.count { (item: Item) -> Bool in item.rank > 0 }) }
+        for _ in 0..<2 { #expect(context.fetchCount(Item.self, where: predicate) == PredicateTests.items.count { (item: Item) -> Bool in item.rank > 0 }) }
         try database.commit()
         // Nothing reads a column of a row, which a deletion would need.
         #expect(try !ListFetchTests.explain("SELECT count(*)", predicate, in: database, column: 1).contains("Column"))
         // A row deleted leaves the index, though the row stays until the server has the deletion, and one made again returns.
         context.delete(Item.self, id: 1)
         try context.save()
-        #expect(try context.fetchCount(Item.self, where: predicate) == PredicateTests.items.dropFirst().count { (item: Item) -> Bool in item.rank > 0 })
+        #expect(context.fetchCount(Item.self, where: predicate) == PredicateTests.items.dropFirst().count { (item: Item) -> Bool in item.rank > 0 })
         context.insert(PredicateTests.items[0])
         try context.save()
-        #expect(try context.fetchCount(Item.self, where: predicate) == PredicateTests.items.count { (item: Item) -> Bool in item.rank > 0 })
+        #expect(context.fetchCount(Item.self, where: predicate) == PredicateTests.items.count { (item: Item) -> Bool in item.rank > 0 })
     }
 
     /// A fetch reads the container through an index only when that searches, sorts or answers its test: through any other, SQLite would
@@ -275,7 +275,7 @@ import Versioning
         }
         /// Whether a count reads a value from the JSON of a row rather than from an index, as SQLite compiles it.
         func readsJSON(_ predicate: Predicate<Item>) throws -> Bool {
-            _ = try indexes { _ = try context.fetchCount(Item.self, where: predicate) }
+            _ = try indexes { _ = context.fetchCount(Item.self, where: predicate) }
             return context.drafts.connection.withLock { (drafts: inout Database.Connection) -> Bool in
                 drafts.statements.filter { (sql: String, kept: OpaquePointer) -> Bool in sql.contains("AS shown") && sqlite3_stmt_status(kept, SQLITE_STMTSTATUS_RUN, 0) > 0 }.contains { (sql: String, _: OpaquePointer) -> Bool in
                     var statement: OpaquePointer? = nil
@@ -296,17 +296,17 @@ import Versioning
         ]
         func check() throws {
             for predicate: Predicate<Item>? in whole {
-                #expect(try indexes { _ = try context.fetch(Item.self, where: predicate) }.isEmpty)
-                #expect(try indexes { _ = try context.fetch(Item.self, where: predicate, sortedBy: byScore, limit: 2) }.isEmpty)
-                if predicate != nil { #expect(try indexes { _ = try context.fetchCount(Item.self, where: predicate) }.isEmpty) }
+                #expect(try indexes { _ = context.fetch(Item.self, where: predicate) }.isEmpty)
+                #expect(try indexes { _ = context.fetch(Item.self, where: predicate, sortedBy: byScore, limit: 2) }.isEmpty)
+                if predicate != nil { #expect(try indexes { _ = context.fetchCount(Item.self, where: predicate) }.isEmpty) }
             }
         }
         try check()
         // An index on the rank, and one on the title.
         let title: String = "Plan"
         for _ in 0..<2 {
-            _ = try context.fetch(Item.self, where: #Predicate { $0.rank > 2 })
-            _ = try context.fetch(Item.self, where: #Predicate { $0.title == title })
+            _ = context.fetch(Item.self, where: #Predicate { $0.rank > 2 })
+            _ = context.fetch(Item.self, where: #Predicate { $0.title == title })
         }
         try database.commit()
         // Whichever of the shapes above asked for one of their own, too.
@@ -315,14 +315,14 @@ import Versioning
             if isDrafted { context.insert(PredicateTests.items[1]) }
             try check()
             // Any will do, and the shapes above may have others built.
-            #expect(try !indexes(on: [""]) { _ = try context.fetchCount(Item.self) }.isEmpty)
-            #expect(try indexes { _ = try context.fetch(Item.self, where: #Predicate { $0.rank > 2 }) } == ["rank"])
-            #expect(try indexes { _ = try context.fetch(Item.self, where: #Predicate { $0.title == title }) } == ["title"])
-            #expect(try indexes { _ = try context.fetch(Item.self, where: #Predicate { $0.title == title || $0.rank > 2 }) } == ["rank", "title"])
-            #expect(try indexes { _ = try context.fetch(Item.self, sortedBy: [SortDescriptor(\Item.rank)], limit: 2) } == ["rank"])
+            #expect(try !indexes(on: [""]) { _ = context.fetchCount(Item.self) }.isEmpty)
+            #expect(try indexes { _ = context.fetch(Item.self, where: #Predicate { $0.rank > 2 }) } == ["rank"])
+            #expect(try indexes { _ = context.fetch(Item.self, where: #Predicate { $0.title == title }) } == ["title"])
+            #expect(try indexes { _ = context.fetch(Item.self, where: #Predicate { $0.title == title || $0.rank > 2 }) } == ["rank", "title"])
+            #expect(try indexes { _ = context.fetch(Item.self, sortedBy: [SortDescriptor(\Item.rank)], limit: 2) } == ["rank"])
             // Each is tested in the index, and only those found are opened.
-            #expect(try indexes { _ = try context.fetch(Item.self, where: #Predicate { $0.title.contains("la") }) } == ["title"])
-            #expect(try indexes { _ = try context.fetchCount(Item.self, where: #Predicate { $0.title.contains("la") }) } == ["title"])
+            #expect(try indexes { _ = context.fetch(Item.self, where: #Predicate { $0.title.contains("la") }) } == ["title"])
+            #expect(try indexes { _ = context.fetchCount(Item.self, where: #Predicate { $0.title.contains("la") }) } == ["title"])
             // Only the draft's own value is read from its row.
             #expect(try readsJSON(#Predicate { $0.title.contains("la") }) == isDrafted)
         }
@@ -480,7 +480,7 @@ import Versioning
         func page(isRare: Bool, limit: Int = 3) throws -> [Int] {
             let selected: Predicate<Item> = predicate(isRare: isRare)
             let shown: [Item] = try twin.fetch(Item.self).filter { (item: Item) throws -> Bool in try selected.evaluate(item) }.sorted(using: byScore)
-            let page: [Int] = try context.fetch(Item.self, where: selected, sortedBy: byScore, limit: limit).map(\.id)
+            let page: [Int] = context.fetch(Item.self, where: selected, sortedBy: byScore, limit: limit).map(\.id)
             #expect(page == shown.prefix(limit).map(\.id))
             return page
         }
@@ -567,8 +567,8 @@ import Versioning
         let context: Database.Context = Database.Context(database)
         let byScore: [SortDescriptor<Item>] = [SortDescriptor(\Item.score)]
         for _ in 0..<2 {
-            _ = try context.fetch(Item.self, where: #Predicate { $0.rank > 5 })
-            _ = try context.fetch(Item.self, sortedBy: byScore, limit: 3)
+            _ = context.fetch(Item.self, where: #Predicate { $0.rank > 5 })
+            _ = context.fetch(Item.self, sortedBy: byScore, limit: 3)
         }
         try database.commit()
         #expect(ListFetchTests.built(on: database).count == 2)
@@ -580,15 +580,15 @@ import Versioning
         for isDrafted: Bool in [false, true] {
             if isDrafted { for item: Item in items[100..<200] { context.insert(item) } }
             for (rank, isMany): (Int, Bool) in [(2_900, false), (2_500, false), (2_300, true), (5, true)] {
-                #expect(try context.fetch(Item.self, where: #Predicate { $0.rank > rank }).count == 2_999 - rank)
+                #expect(context.fetch(Item.self, where: #Predicate { $0.rank > rank }).count == 2_999 - rank)
                 #expect(try isWhole(#Predicate { $0.rank > rank }) == isMany)
                 #expect(try isWhole(#Predicate { $0.rank > rank }, isCount: true) == false)
             }
             #expect(try isWhole(#Predicate { $0.score > 300 }) == false)
-            #expect(try context.fetch(Item.self, where: #Predicate { $0.score > 300 }).count == 2_700)
+            #expect(context.fetch(Item.self, where: #Predicate { $0.score > 300 }).count == 2_700)
             // Two at the start of the walk, and the others past where it stops.
             for limit: Int in [1, 2, 3, 12, 50] {
-                #expect(try context.fetch(Item.self, where: #Predicate { $0.tags.contains("z") }, sortedBy: byScore, limit: limit).map(\.score) == Array(([1, 2] + (2_991...3_000)).prefix(limit)).map(Double.init))
+                #expect(context.fetch(Item.self, where: #Predicate { $0.tags.contains("z") }, sortedBy: byScore, limit: limit).map(\.score) == Array(([1, 2] + (2_991...3_000)).prefix(limit)).map(Double.init))
             }
         }
     }
@@ -670,7 +670,7 @@ import Versioning
             for item: Item in PredicateTests.items { seeding.insert(item) }
             try seeding.save()
             let context: Database.Context = Database.Context(database)
-            for _ in 0..<2 { listed = try context.fetch(Item.self, sortedBy: byTitle).map(\.id) }
+            for _ in 0..<2 { listed = context.fetch(Item.self, sortedBy: byTitle).map(\.id) }
             try database.commit()
             // On Apple platforms the title's default sort is localized, so this is a LOCALIZED_STANDARD index there.
             #expect(indexes(of: database) == 1)
@@ -683,7 +683,7 @@ import Versioning
         let reopened: Database = try Database(at: URL(filePath: path))
         #expect(version(of: reopened) == Database.collationVersion)
         #expect(indexes(of: reopened) == 1)
-        #expect(try Database.Context(reopened).fetch(Item.self, sortedBy: byTitle).map(\.id) == listed)
+        #expect(Database.Context(reopened).fetch(Item.self, sortedBy: byTitle).map(\.id) == listed)
         // The rebuilt index is well formed for the collation as it orders now.
         reopened.connection.withLock { (connection: inout Database.Connection) -> Void in
             var statement: OpaquePointer? = nil
@@ -712,7 +712,7 @@ import Versioning
             context.delete(Item.self, id: 5)
         }
         // Read once, so the context has brought its drafts up to date for this commit.
-        #expect(try context.fetch(Item.self, where: #Predicate<Item> { $0.rank > 10 }).isEmpty)
+        #expect(context.fetch(Item.self, where: #Predicate<Item> { $0.rank > 10 }).isEmpty)
 
         // The container moves under both drafts: item 1's rank, which the draft did not change, and item 5's title,
         // which the deletion here conflicts with.
@@ -725,7 +725,7 @@ import Versioning
         other.insert(renamed)
         try other.save()
         // The draft keeps its own rank until save.
-        let listed: [Item] = try context.fetch(Item.self, where: #Predicate<Item> { $0.rank > 10 })
+        let listed: [Item] = context.fetch(Item.self, where: #Predicate<Item> { $0.rank > 10 })
         #expect(listed.isEmpty)
         try ListFetchTests.check(context, against: twin, ids: 1...5)
         try ListFetchTests.check(context, against: twin, ids: 1...5, sortedBy: [SortDescriptor(\Item.rank)])
@@ -756,13 +756,13 @@ import Versioning
 
         let context: Database.Context = Database.Context(database)
         let merged: SyncTests.Tally = SyncTests.Tally(id: 1, title: "Ours", views: SyncTests.Tally.Views(rawValue: 6))
-        #expect(try context.fetch(SyncTests.Tally.self) == [merged])
-        #expect(try context.fetch(SyncTests.Tally.self, where: #Predicate<SyncTests.Tally> { $0.views.rawValue == 6 }) == [merged])
-        #expect(try context.fetch(SyncTests.Tally.self, where: #Predicate<SyncTests.Tally> { $0.views.rawValue == 5 }).isEmpty)
+        #expect(context.fetch(SyncTests.Tally.self) == [merged])
+        #expect(context.fetch(SyncTests.Tally.self, where: #Predicate<SyncTests.Tally> { $0.views.rawValue == 6 }) == [merged])
+        #expect(context.fetch(SyncTests.Tally.self, where: #Predicate<SyncTests.Tally> { $0.views.rawValue == 5 }).isEmpty)
         // Settled in memory only: the container still waits, as a fetch by id leaves it.
         #expect(try sync.stored(in: database)?.needsMerge == true)
-        #expect(try context.fetch(SyncTests.Tally.self, id: 1) == merged)
-        #expect(try context.fetchCount(SyncTests.Tally.self) == 1)
+        #expect(context.fetch(SyncTests.Tally.self, id: 1) == merged)
+        #expect(context.fetchCount(SyncTests.Tally.self) == 1)
         #expect(try context.drafts.fetch(id: sync.key, in: sync.table) == nil)
         #expect(try sync.stored(in: database)?.needsMerge == true)
 
@@ -772,31 +772,29 @@ import Versioning
         context.insert(edited)
         let draft = try #require(try context.drafts.fetch(id: sync.key, in: sync.table))
         #expect(try JSONBDecoder().decode(SyncTests.Tally.self, from: #require(draft.base)) == merged)
-        #expect(try context.fetch(SyncTests.Tally.self) == [edited])
-        #expect(try context.fetchCount(SyncTests.Tally.self, where: #Predicate { $0.views.rawValue == 6 }) == 0)
+        #expect(context.fetch(SyncTests.Tally.self) == [edited])
+        #expect(context.fetchCount(SyncTests.Tally.self, where: #Predicate { $0.views.rawValue == 6 }) == 0)
         context.rollback()
-        #expect(try context.fetch(SyncTests.Tally.self) == [merged])
+        #expect(context.fetch(SyncTests.Tally.self) == [merged])
 
         // The writer settles the pending merge exactly once when the type becomes known.
         try database.register(SyncTests.Tally.self)
         #expect(try sync.stored(in: database)?.needsMerge == false)
-        #expect(try context.fetch(SyncTests.Tally.self) == [merged])
+        #expect(context.fetch(SyncTests.Tally.self) == [merged])
     }
 
     @Test func whatSQLiteCannotRunIsRefused() throws {
-        let context: Database.Context = Database.Context(try PredicateTests.database())
-        #expect(throws: DatabaseError.self) { try context.fetch(Item.self, where: #Predicate<Item> { $0.titleLength > 2 }) }
-        #expect(throws: DatabaseError.self) { try context.fetch(Item.self, sortedBy: [SortDescriptor(\Item.kind)]) }
-        #expect(throws: DatabaseError.self) { try context.fetch(Item.self, sortedBy: [SortDescriptor(\Item.titleLength)]) }
+        PredicateTests.refuses(#Predicate<Item> { $0.titleLength > 2 })
+        #expect(SortDescriptor(\Item.kind).sql(on: Database.Connection.document) == nil)
+        #expect(SortDescriptor(\Item.titleLength).sql(on: Database.Connection.document) == nil)
     }
 
     // MARK: Edge cases
 
-    @Test func aNegativeLimitIsRefusedBeforeAnythingIsRead() throws {
+    @Test func aLimitOfNoneReadsNone() throws {
         let context: Database.Context = Database.Context(try PredicateTests.database())
-        #expect(throws: DatabaseError.self) { try context.fetch(Item.self, limit: -1) }
-        #expect(try context.fetch(Item.self, limit: 0).isEmpty)
-        #expect(try context.fetch(Item.self, limit: 1).count == 1)
+        #expect(context.fetch(Item.self, limit: 0).isEmpty)
+        #expect(context.fetch(Item.self, limit: 1).count == 1)
     }
 
     @Test func aConstantListBindsOnceForEveryArm() throws {
@@ -822,20 +820,20 @@ import Versioning
         let byTitle: [SortDescriptor<SyncTests.Tally>] = [SortDescriptor(\SyncTests.Tally.title)]
         // "Four" is the new draft, "Title" the merge settled in memory, "Two" the container's; the draft of 3 hides
         // the container's 3, whose 3 views would match.
-        #expect(try context.fetch(SyncTests.Tally.self, where: byViews, sortedBy: byTitle).map(\.id) == [4, 1, 2])
-        #expect(try context.fetch(SyncTests.Tally.self, where: byViews, sortedBy: byTitle, limit: 2).map(\.id) == [4, 1])
-        #expect(try context.fetchCount(SyncTests.Tally.self, where: byViews) == 3)
+        #expect(context.fetch(SyncTests.Tally.self, where: byViews, sortedBy: byTitle).map(\.id) == [4, 1, 2])
+        #expect(context.fetch(SyncTests.Tally.self, where: byViews, sortedBy: byTitle, limit: 2).map(\.id) == [4, 1])
+        #expect(context.fetchCount(SyncTests.Tally.self, where: byViews) == 3)
         let titles: [String] = ["Two", "Three"]
-        #expect(try context.fetch(SyncTests.Tally.self, where: #Predicate<SyncTests.Tally> { titles.contains($0.title) }, sortedBy: byTitle).map(\.id) == [3, 2])
+        #expect(context.fetch(SyncTests.Tally.self, where: #Predicate<SyncTests.Tally> { titles.contains($0.title) }, sortedBy: byTitle).map(\.id) == [3, 2])
 
         // A draft over the merge settled in memory, whose row in the container holds 5 views until it merges: each value counts once.
         context.insert(SyncTests.Tally(id: 1, title: "Title", views: SyncTests.Tally.Views(rawValue: 5)))
         for views: Int in 3...9 {
             let predicate: Predicate<SyncTests.Tally> = #Predicate<SyncTests.Tally> { $0.views.rawValue == views }
-            #expect(try context.fetchCount(SyncTests.Tally.self, where: predicate) == [3: 1, 5: 1, 7: 1, 9: 1][views, default: 0])
-            #expect(try context.fetch(SyncTests.Tally.self, where: predicate).count == [3: 1, 5: 1, 7: 1, 9: 1][views, default: 0])
+            #expect(context.fetchCount(SyncTests.Tally.self, where: predicate) == [3: 1, 5: 1, 7: 1, 9: 1][views, default: 0])
+            #expect(context.fetch(SyncTests.Tally.self, where: predicate).count == [3: 1, 5: 1, 7: 1, 9: 1][views, default: 0])
         }
-        #expect(try context.fetchCount(SyncTests.Tally.self) == 4)
+        #expect(context.fetchCount(SyncTests.Tally.self) == 4)
     }
 
     @Test func aValueThatDoesNotDecodeIsSkippedButCounted() throws {
@@ -847,9 +845,9 @@ import Versioning
         try database.insert(unreadable, into: "Item")
         let context: Database.Context = Database.Context(database)
         // Listing decodes, so it skips the value; counting does not, so it counts every stored value.
-        #expect(try context.fetch(Item.self).count == PredicateTests.items.count)
-        #expect(try context.fetchCount(Item.self) == PredicateTests.items.count + 1)
-        #expect(try context.fetch(Item.self, id: 6) == nil)
+        #expect(context.fetch(Item.self).count == PredicateTests.items.count)
+        #expect(context.fetchCount(Item.self) == PredicateTests.items.count + 1)
+        #expect(context.fetch(Item.self, id: 6) == nil)
     }
 
     @Test func aRepeatedShapeIsIndexedByTheNextCommitNeverByItsFetch() throws {
@@ -865,7 +863,7 @@ import Versioning
                 return sqlite3_step(statement) == SQLITE_ROW ? Int(sqlite3_column_int64(statement, 0)) : -1
             }
         }
-        let first: [Int] = try context.fetch(Item.self, sortedBy: byTitle).map(\.id)
+        let first: [Int] = context.fetch(Item.self, sortedBy: byTitle).map(\.id)
         // The shape's second fetch, while another thread holds the writer as a save does: it reads without waiting,
         // and builds nothing.
         let holding: DispatchSemaphore = DispatchSemaphore(value: 0)
@@ -880,33 +878,33 @@ import Versioning
             finished.signal()
         }
         #expect(holding.wait(timeout: .now() + 5) == .success)
-        let second: [Int] = try context.fetch(Item.self, sortedBy: byTitle).map(\.id)
+        let second: [Int] = context.fetch(Item.self, sortedBy: byTitle).map(\.id)
         release.signal()
         #expect(finished.wait(timeout: .now() + 5) == .success)
         #expect(second == first)
         // More fetches with the writer free still build nothing: a fetch never pays for an index.
-        #expect(try context.fetch(Item.self, sortedBy: byTitle).map(\.id) == first)
+        #expect(context.fetch(Item.self, sortedBy: byTitle).map(\.id) == first)
         #expect(built() == 0)
         // The next commit builds it, and the fetch after reads through it.
         try database.commit()
         #expect(built() == 1)
-        #expect(try context.fetch(Item.self, sortedBy: byTitle).map(\.id) == first)
+        #expect(context.fetch(Item.self, sortedBy: byTitle).map(\.id) == first)
     }
 
     @Test func aTypeWithOnlyDraftsListsWithoutItsTable() throws {
         // Nothing of Item was ever saved, so the container has no table for it: the drafts list alone.
         let context: Database.Context = Database.Context(try Database())
-        #expect(try context.fetch(Item.self).isEmpty)
-        #expect(try context.fetchCount(Item.self) == 0)
+        #expect(context.fetch(Item.self).isEmpty)
+        #expect(context.fetchCount(Item.self) == 0)
         for item: Item in PredicateTests.items { context.insert(item) }
         context.delete(Item.self, id: 2)
         let byRank: [SortDescriptor<Item>] = [SortDescriptor(\Item.rank)]
-        #expect(try context.fetch(Item.self, sortedBy: byRank).map(\.id) == [3, 4, 1, 5])
-        #expect(try context.fetch(Item.self, where: #Predicate<Item> { $0.rank > 0 }, sortedBy: byRank, limit: 2).map(\.id) == [4, 1])
-        #expect(try context.fetchCount(Item.self, where: #Predicate<Item> { $0.rank > 0 }) == 3)
+        #expect(context.fetch(Item.self, sortedBy: byRank).map(\.id) == [3, 4, 1, 5])
+        #expect(context.fetch(Item.self, where: #Predicate<Item> { $0.rank > 0 }, sortedBy: byRank, limit: 2).map(\.id) == [4, 1])
+        #expect(context.fetchCount(Item.self, where: #Predicate<Item> { $0.rank > 0 }) == 3)
         // Rolled back, nothing is left to list.
         context.rollback()
-        #expect(try context.fetch(Item.self).isEmpty)
+        #expect(context.fetch(Item.self).isEmpty)
     }
 
     /// A value whose sort key every row shares, so the order is the ids'.
@@ -924,7 +922,7 @@ import Versioning
         for word: String in words { context.insert(Tied(id: word, group: 0)) }
         let byGroup: [SortDescriptor<Tied<String>>] = [SortDescriptor(\Tied<String>.group)]
         let bytes: [String] = words.sorted { (lhs: String, rhs: String) -> Bool in Array(lhs.utf8).lexicographicallyPrecedes(Array(rhs.utf8)) }
-        #expect(try context.fetch(Tied<String>.self, sortedBy: byGroup).map(\.id) == bytes)
+        #expect(context.fetch(Tied<String>.self, sortedBy: byGroup).map(\.id) == bytes)
         // A UUID is ordered by its 16 bytes, saved or drafted alike.
         let uuids: [UUID] = (0..<8).map { (_: Int) -> UUID in UUID() }
         for uuid: UUID in uuids.prefix(4) { context.insert(Tied(id: uuid, group: 0)) }
@@ -935,8 +933,8 @@ import Versioning
                 withUnsafeBytes(of: rhs.uuid) { (right: UnsafeRawBufferPointer) -> Bool in left.lexicographicallyPrecedes(right) }
             }
         }
-        #expect(try context.fetch(Tied<UUID>.self, sortedBy: [SortDescriptor(\Tied<UUID>.group)]).map(\.id) == inOrder)
-        #expect(try context.fetch(Tied<String>.self, sortedBy: byGroup).map(\.id) == bytes)
+        #expect(context.fetch(Tied<UUID>.self, sortedBy: [SortDescriptor(\Tied<UUID>.group)]).map(\.id) == inOrder)
+        #expect(context.fetch(Tied<String>.self, sortedBy: byGroup).map(\.id) == bytes)
     }
 
     /// A value whose id is two fields, kept as JSONB.
@@ -966,12 +964,12 @@ import Versioning
         context.insert(renamed)
         context.delete(Pair.self, id: pairs[2].id)
         let byName: [SortDescriptor<Pair>] = [SortDescriptor(\Pair.name)]
-        #expect(try context.fetch(Pair.self, sortedBy: byName).map(\.name) == ["One A", "Zed"])
-        #expect(try context.fetchCount(Pair.self) == 2)
-        #expect(try context.fetch(Pair.self, where: #Predicate<Pair> { $0.id.shelf == 1 }, sortedBy: byName).map(\.name) == ["One A", "Zed"])
-        #expect(try context.fetch(Pair.self, id: pairs[1].id) == renamed)
+        #expect(context.fetch(Pair.self, sortedBy: byName).map(\.name) == ["One A", "Zed"])
+        #expect(context.fetchCount(Pair.self) == 2)
+        #expect(context.fetch(Pair.self, where: #Predicate<Pair> { $0.id.shelf == 1 }, sortedBy: byName).map(\.name) == ["One A", "Zed"])
+        #expect(context.fetch(Pair.self, id: pairs[1].id) == renamed)
         try context.save()
-        #expect(try Database.Context(database).fetch(Pair.self, sortedBy: byName) == [pairs[0], renamed])
+        #expect(Database.Context(database).fetch(Pair.self, sortedBy: byName) == [pairs[0], renamed])
     }
 }
 

@@ -244,7 +244,7 @@ extension Scenarios {
             let served: [Note] = try server.noteIDs.compactMap { (id: String) throws -> Note? in try server.note(id) }.sorted(using: sort)
             for (index, device) in devices.enumerated() {
                 if try device.notes() != served { problems.append("device \(index) lists \(try device.notes().map(\.id)), the server \(served.map(\.id))") }
-                if try device.app.fetchCount(Note.self) != served.count { problems.append("device \(index) counts other than \(served.count)") }
+                if device.app.fetchCount(Note.self) != served.count { problems.append("device \(index) counts other than \(served.count)") }
                 if try !device.drafts().isEmpty { problems.append("device \(index) kept drafts") }
                 if try !device.waiting().isEmpty { problems.append("device \(index) still has changes to send") }
                 for row: Database.Row in try device.rows() where row.failure != nil || row.base != nil {

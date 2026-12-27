@@ -38,19 +38,22 @@ extension Scenarios {
                     let mac: TestDevice = try TestDevice(server, at: url.deletingLastPathComponent().appending(path: "Mac.sqlite"))
                     let shelves: [LinkedShelf] = (0..<10).map { (index: Int) -> LinkedShelf in LinkedShelf(id: "s\(index)") }
                     let genres: [LinkedGenre] = (0..<20).map { (index: Int) -> LinkedGenre in LinkedGenre(id: "g\(index)") }
-                    phone.app.insert((0..<AtVolume.count).map { (index: Int) -> LinkedFilm in
-                        LinkedFilm(id: "f\(index)", shelf: shelves[index % 10], genres: [genres[index % 20], genres[(index + 1) % 20]])
-                    })
+                    let films: [LinkedFilm] = (0..<AtVolume.count).map { (index: Int) -> LinkedFilm in LinkedFilm(id: "f\(index)") }
+                    phone.app.insert(films)
+                    for (index, film): (Int, LinkedFilm) in films.enumerated() {
+                        phone.app.insert(shelves[index % 10], into: film.shelf)
+                        phone.app.insert([genres[index % 20], genres[(index + 1) % 20]], into: film.genres)
+                    }
                     try phone.save()
                     try await phone.sync()
                     try await mac.sync()
                     let (shelf, genre): (LinkedShelf, LinkedGenre) = (shelves[3], genres[7])
                     for device: TestDevice in [phone, mac] {
-                        #expect(try device.app.fetchCount(LinkedFilm.self) == AtVolume.count)
-                        #expect(try device.app.fetchCount(shelf.films) == 100)
-                        #expect(try device.app.fetchCount(genre.films) == 100)
+                        #expect(device.app.fetchCount(LinkedFilm.self) == AtVolume.count)
+                        #expect(device.app.fetchCount(shelf.films) == 100)
+                        #expect(device.app.fetchCount(genre.films) == 100)
                         // Fifty films with the genre are not on the shelf.
-                        #expect(try device.app.fetchCount(LinkedFilm.self, where: #Predicate { $0.shelf == shelf || $0.genres.contains(genre) }) == 200)
+                        #expect(device.app.fetchCount(LinkedFilm.self, where: #Predicate { $0.shelf == shelf || $0.genres.contains(genre) }) == 200)
                         #expect(try device.relationships().count == 3 * AtVolume.count)
                     }
                 }

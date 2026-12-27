@@ -24,13 +24,13 @@ import Versioning
             let merged = Note(id: "n1", title: "draft", body: "remote", likes: 3)
             for _ in 0..<(read == .repeated ? 2 : 1) {
                 if read == .point || read == .repeated {
-                    #expect(try editor.fetch(Note.self, id: "n1") == held)
+                    #expect(editor.fetch(Note.self, id: "n1") == held)
                 }
                 if read == .list || read == .repeated {
-                    #expect(try editor.fetch(Note.self, limit: 1) == [held])
+                    #expect(editor.fetch(Note.self, limit: 1) == [held])
                 }
                 if read == .count || read == .repeated {
-                    #expect(try editor.fetchCount(Note.self, where: #Predicate { $0.body == "remote" }) == 0)
+                    #expect(editor.fetchCount(Note.self, where: #Predicate { $0.body == "remote" }) == 0)
                 }
             }
             #expect(try editor.drafts.fetch(id: .string("n1"), in: "Note") == before)
@@ -39,11 +39,11 @@ import Versioning
             var expected = merged
             expected.title = "final"
             if read == .repeated {
-                #expect(try editor.fetch(Note.self) == [held])
+                #expect(editor.fetch(Note.self) == [held])
             }
             try editor.save()
-            #expect(try peer.fetch(Note.self, id: "n1") == expected)
-            #expect(try editor.fetch(Note.self) == [expected])
+            #expect(peer.fetch(Note.self, id: "n1") == expected)
+            #expect(editor.fetch(Note.self) == [expected])
             #expect(try peer.fetchPending().map { try $0.row.decode(Note.self) } == [expected])
         }
         if onDisk { try ReadingTests.onDisk(exercise) }
@@ -68,11 +68,11 @@ import Versioning
         try peer.save()
         let deletion = try db.fetch(id: .string("n1"), in: "Note")
         #expect((deletion != nil) == synced)
-        #expect(try editor.fetchCount(Note.self) == 1)
-        #expect(try editor.fetch(Note.self) == [note])
-        #expect(try editor.fetch(Note.self, id: note.id) == note)
+        #expect(editor.fetchCount(Note.self) == 1)
+        #expect(editor.fetch(Note.self) == [note])
+        #expect(editor.fetch(Note.self, id: note.id) == note)
         try editor.save()
-        #expect(try peer.fetch(Note.self, id: note.id) == (edited ? note : nil))
+        #expect(peer.fetch(Note.self, id: note.id) == (edited ? note : nil))
         if !edited { #expect(try db.fetch(id: .string("n1"), in: "Note") == deletion) }
     }
 
@@ -86,10 +86,10 @@ import Versioning
         for body in ["one", "", "two"] {
             peer.insert(Note(id: "n1", title: "original", body: body))
             try peer.save()
-            #expect(try editor.fetch(Note.self) == [Note(id: "n1", title: "draft")])
+            #expect(editor.fetch(Note.self) == [Note(id: "n1", title: "draft")])
         }
         editor.rollback()
-        #expect(try editor.fetch(Note.self) == [Note(id: "n1", title: "original", body: "two")])
+        #expect(editor.fetch(Note.self) == [Note(id: "n1", title: "original", body: "two")])
     }
 
     @Test func editingAFetchedDraftCountsEachIncrementOnce() throws {
@@ -98,17 +98,17 @@ import Versioning
         let peer = Database.Context(db)
         peer.insert(Note(id: "n1", title: "one", likes: 1))
         try peer.save()
-        var note = try #require(try editor.fetch(Note.self, id: "n1"))
+        var note = try #require(editor.fetch(Note.self, id: "n1"))
         note.likes.rawValue += 1
         editor.insert(note)
         peer.insert(note)
         try peer.save()
-        var again = try #require(try editor.fetch(Note.self, id: "n1"))
+        var again = try #require(editor.fetch(Note.self, id: "n1"))
         #expect(again.likes.rawValue == 2)
         again.likes.rawValue += 1
         editor.insert(again)
         try editor.save()
-        #expect(try peer.fetch(Note.self, id: "n1")?.likes.rawValue == 4)
+        #expect(peer.fetch(Note.self, id: "n1")?.likes.rawValue == 4)
     }
 }
 
@@ -127,7 +127,7 @@ extension DraftIsolationTests {
         peer.delete(Note.self, id: note.id)
         try peer.save()
         try editor.save()
-        #expect(try peer.fetch(Note.self, id: note.id) == nil)
+        #expect(peer.fetch(Note.self, id: note.id) == nil)
     }
 
     /// A count between the draft and its save changes nothing.
@@ -141,9 +141,9 @@ extension DraftIsolationTests {
         editor.insert(note)
         peer.delete(Note.self, id: note.id)
         try peer.save()
-        _ = try editor.fetchCount(Note.self)
+        _ = editor.fetchCount(Note.self)
         try editor.save()
-        #expect(try peer.fetch(Note.self, id: note.id) == nil)
+        #expect(peer.fetch(Note.self, id: note.id) == nil)
     }
 
     /// A fetch checks nothing out; the first insert takes the latest commit as the draft's base.
@@ -153,7 +153,7 @@ extension DraftIsolationTests {
         let peer: Database.Context = Database.Context(database)
         peer.insert(Note(id: "n1", title: "old", body: "old"))
         try peer.save()
-        var held: Note = try #require(try editor.fetch(Note.self, id: "n1"))
+        var held: Note = try #require(editor.fetch(Note.self, id: "n1"))
         peer.insert(Note(id: "n1", title: "old", body: "remote"))
         try peer.save()
         #expect(try editor.drafts.fetch(id: .string("n1"), in: "Note") == nil)
@@ -163,7 +163,7 @@ extension DraftIsolationTests {
         let base: Note = try JSONBDecoder().decode(Note.self, from: #require(draft.base))
         #expect(base.body == "remote")
         try editor.save()
-        #expect(try peer.fetch(Note.self, id: "n1") == held)
+        #expect(peer.fetch(Note.self, id: "n1") == held)
     }
 
     /// Counting between two inserts of a held edit does not change which fields survive the save.
@@ -178,11 +178,11 @@ extension DraftIsolationTests {
         editor.insert(held)
         peer.insert(Note(id: "n1", title: "old", body: "remote"))
         try peer.save()
-        _ = try editor.fetchCount(Note.self)
+        _ = editor.fetchCount(Note.self)
         held.title = "final"
         editor.insert(held)
         try editor.save()
-        #expect(try peer.fetch(Note.self, id: "n1")?.body == "remote")
+        #expect(peer.fetch(Note.self, id: "n1")?.body == "remote")
     }
 
     /// The same held edit without the count.
@@ -200,6 +200,6 @@ extension DraftIsolationTests {
         held.title = "final"
         editor.insert(held)
         try editor.save()
-        #expect(try peer.fetch(Note.self, id: "n1")?.body == "remote")
+        #expect(peer.fetch(Note.self, id: "n1")?.body == "remote")
     }
 }

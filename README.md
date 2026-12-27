@@ -63,8 +63,9 @@ try context.save()
 
 `Database()` with no URL opens a database in memory, which lasts as long as the database and its contexts.
 
-`insert(_:)` and `delete(_:id:)` never throw, as SwiftData's do not: they only write the context's drafts, which live
-in memory. `save()` merges every draft into the database in one transaction. It is all or nothing: if any draft fails,
+Of all a context does, only `save()` throws, so a view can read in its `body` with no `try`. Inserting and deleting only write the
+context's drafts, which live in memory. What an app cannot answer, such as a closed database or a predicate the database cannot run,
+stops it with the reason, as an array's index out of range does. `save()` merges every draft into the database in one transaction. It is all or nothing: if any draft fails,
 nothing is written, and every draft still waits.
 
 ## Reading values
@@ -72,20 +73,21 @@ nothing is written, and every draft still waits.
 A context reads its own drafts first, then the database's last commit.
 
 ```swift
-let one: Note? = try context.fetch(Note.self, id: id)
+let one: Note? = context.fetch(Note.self, id: id)
 
-let open: [Note] = try context.fetch(
+let open: [Note] = context.fetch(
     Note.self,
     where: #Predicate { !$0.isDone },
     sortedBy: [SortDescriptor(\.title)],
     limit: 50
 )
 
-let count: Int = try context.fetchCount(Note.self, where: #Predicate { !$0.isDone })
+let count: Int = context.fetchCount(Note.self, where: #Predicate { !$0.isDone })
 ```
 
 Predicates and sorts are Foundation's `Predicate` and `SortDescriptor`, and run inside the database. Each one gives the
-same answer Swift's own `evaluate` and `sorted(using:)` would, or the fetch throws before reading anything. Text
+same answer Swift's own `evaluate` and `sorted(using:)` would. One it cannot run that way, such as a test of a computed property, stops the app with the reason, so the first run
+shows it. Text
 compares as `String` compares it, and a `Decimal` compares exactly.
 
 A fetch never waits on a save running on another thread. A context reads the database's file through a read-only
@@ -111,51 +113,60 @@ struct Book: Codable, Identifiable {
     var id: UUID = UUID()
     var title: String
     @Reference var author: Author?
-    @References var tags: [Tag] = []
+    @References var tags: [Tag]
 }
 
 struct Tag: Codable, Identifiable {
     var id: String
 }
 
-let jane: Author = Author(name: "Jane")
-let book: Book = Book(title: "Emma", author: jane)
-context.insert(book)                                          // Relates the two, and inserts Jane if she is new.
+let book: Book = Book(title: "Emma")
+context.insert(book)
+context.insert(jane, into: book.author)                   // Relates the two, and inserts Jane if she is new.
 
-let author: Author? = try context.fetch(book.author)
-try context.insert(ann, into: book.author)                    // Ann takes Jane's place.
-try context.remove(ann, from: book.author)                    // The book has no author. Ann is not deleted.
+let author: Author? = context.fetch(book.author)
+context.insert(ann, into: book.author)                    // Ann takes Jane's place.
+context.remove(ann, from: book.author)                    // The book has no author. Ann is not deleted.
 
-try context.insert(fiction, into: book.tags)                  // Adds the tag, after the others.
-let tags: [Tag] = try context.fetch(book.tags)                // In the order they were added.
-let count: Int = try context.fetchCount(book.tags)            // Decodes none of them.
-try context.remove(fiction, from: book.tags)
+context.insert(fiction, into: book.tags)                  // Adds the tag, after the others.
+context.insert([classic, short], into: book.tags)         // Adds each, in this order.
+let tags: [Tag] = context.fetch(book.tags)                // In the order they were added.
+let count: Int = context.fetchCount(book.tags)            // Decodes none of them.
+context.remove(fiction, from: book.tags)                  // Or several: remove([fiction, classic], from: book.tags)
+context.removeAll(from: book.tags)                        // The tags stay in the database.
 try context.save()
 ```
 
-The property itself always reads nil, or an empty array: `book.author` names the relationship, and `fetch` reads it. A
+The property itself is read-only and always reads nil, or an empty array: `book.author` names the relationship, and `fetch` reads it.
+It takes no default, and a value cannot be made with others, so inserting into the property is the one way to relate them. A
 relationship is saved and synced as an object of its own, so changing it never changes the book or the author, and never
 conflicts with an edit to either. When two devices give a book different authors, both end with the one given last. When they add different
 tags, the book has them all. Deleting an author, here or on another device, leaves their books with none, unless a
 [delete rule](#delete-rules) says more.
 
+Inserting a tag into a property saves the tag too, as `context.insert(tag)` does, so the last version you insert is the one kept. The book
+has it once, in its first place, and the book itself is not saved. As with any insert, an older copy of the tag undoes a later edit.
+
+`remove` ends a relationship and keeps both values, unless a [delete rule](#delete-rules) finds an orphan. `delete` deletes a value,
+and its relationships with it.
+
 A list that shows the author of every book fetches them together, which is faster than one at a time:
 
 ```swift
-let authors: [Book.ID: Author] = try context.fetch(\.author, of: books)
-let tags: [Book.ID: [Tag]] = try context.fetch(\.tags, of: books)
+let authors: [Book.ID: Author] = context.fetch(\.author, of: books)
+let tags: [Book.ID: [Tag]] = context.fetch(\.tags, of: books)
 ```
 
 A predicate reads through a relationship, at any depth:
 
 ```swift
-try context.fetch(Book.self, where: #Predicate { $0.author == ann })
-try context.fetch(Book.self, where: #Predicate { $0.author?.name == "Ann" })
-try context.fetch(Book.self, where: #Predicate { $0.author == nil })
-try context.fetch(Book.self, where: #Predicate { ($0.author?.age ?? 0) > 40 })
-try context.fetch(Book.self, where: #Predicate { $0.tags.contains(fiction) })
-try context.fetch(Book.self, where: #Predicate { $0.tags.contains { $0.name == "Fiction" } })
-try context.fetch(Book.self, where: #Predicate { $0.tags.isEmpty })
+context.fetch(Book.self, where: #Predicate { $0.author == ann })
+context.fetch(Book.self, where: #Predicate { $0.author?.name == "Ann" })
+context.fetch(Book.self, where: #Predicate { $0.author == nil })
+context.fetch(Book.self, where: #Predicate { ($0.author?.age ?? 0) > 40 })
+context.fetch(Book.self, where: #Predicate { $0.tags.contains(fiction) })
+context.fetch(Book.self, where: #Predicate { $0.tags.contains { $0.name == "Fiction" } })
+context.fetch(Book.self, where: #Predicate { $0.tags.isEmpty })
 ```
 
 Through a relationship, `==` compares two values by their ids alone, so an older copy of an author still finds their books. Swift
@@ -171,11 +182,11 @@ struct Person: Codable, Identifiable {
 
 struct Passport: Codable, Identifiable {
     var id: UUID = UUID()
-    @Reference(from: \Person.passport) var owner: Person? = nil
+    @Reference(from: \Person.passport) var owner: Person?
 }
 
-try context.insert(passport, into: person.passport)           // Or: insert(person, into: passport.owner)
-let owner: Person? = try context.fetch(passport.owner)        // The person, before any save.
+context.insert(passport, into: person.passport)           // Or: insert(person, into: passport.owner)
+let owner: Person? = context.fetch(passport.owner)        // The person, before any save.
 ```
 
 Each side holds one value, so giving a passport to another person takes it from the first. Either side can be a
@@ -184,10 +195,10 @@ Each side holds one value, so giving a passport to another person takes it from 
 ```swift
 struct Author: Codable, Identifiable {
     var id: UUID = UUID()
-    @References(from: \Book.author) var books: [Book] = []
+    @References(from: \Book.author) var books: [Book]
 }
 
-try context.insert(emma, into: jane.books)                    // Emma's author is Jane, and no longer anyone else.
+context.insert(emma, into: jane.books)                    // Emma's author is Jane, and no longer anyone else.
 ```
 
 Only one side has a `from:`, and a side whose `from:` does not match traps on the type's first use. Without one, two references are two relationships. Adding
@@ -200,13 +211,13 @@ What deleting a value does to those it refers to is up to the property, on the s
 ```swift
 struct Author: Codable, Identifiable {
     var id: UUID = UUID()
-    @References(deleteRule: .cascade) var books: [Book] = []
+    @References(deleteRule: .cascade) var books: [Book]
 }
 
 struct Book: Codable, Identifiable {
     var id: UUID = UUID()
-    @Reference(from: \Author.books) var author: Author? = nil
-    @References(deleteRule: .deleteOrphans) var tags: [Tag] = []
+    @Reference(from: \Author.books) var author: Author?
+    @References(deleteRule: .deleteOrphans) var tags: [Tag]
 }
 
 context.delete(Author.self, id: ann.id)
@@ -229,7 +240,7 @@ that another device gave the author meanwhile stays, with no author, while one t
 the rule deleted the book itself.
 
 Deleting a value and inserting one with its id again before saving does what it does with a save between: the new value has no
-relationships but those it is made with, and the rules run for the old one. `rollback()` takes a deletion back.
+relationships but those made since, and the rules run for the old one. `rollback()` takes a deletion back.
 
 No rule deletes what the app inserts or relates after the deletion: a book inserted once its author is deleted stays.
 
@@ -239,8 +250,10 @@ that a rule deleted with the author stay deleted.
 
 ### Limits
 
-A relationship works on a value a context has inserted or fetched, and throws on any other. After giving a copy a new
-id, insert the copy and fetch it again before using its relationships. Both wrappers belong on the stored type itself, not
+A value no context has inserted or fetched yet refers to nothing, so a new note being edited shows no tags. Insert the value before
+inserting into its relationships, which stops the app otherwise. So does using the relationships of a value once a copy of it was
+inserted under a new id, because the two share them: fetch both again first. In a test, write
+`#require(context.fetch(book.author) as Author?)`, as the macro would otherwise read `book.author` itself. Both wrappers belong on the stored type itself, not
 on a type nested in it. A predicate cannot unwrap one with `!`, compare two relationships, or read an element of a
 `@References` by its place.
 
@@ -263,7 +276,7 @@ try context.save()
 
 let data: Data? = page.scan                                   // Read from the file when it is used.
 let url: URL? = page.$scan                                    // The file, as Image and AVPlayer take it.
-let empty: [Page] = try context.fetch(Page.self, where: #Predicate { $0.$scan == nil })
+let empty: [Page] = context.fetch(Page.self, where: #Predicate { $0.$scan == nil })
 ```
 
 Saving copies the file into `Notes.db.assets`, a folder beside `Notes.db`, and names it for the checksum of its bytes. Your own file is left
@@ -289,7 +302,7 @@ A file that is gone by the time of the save does not stop it. The property keeps
 and the value has a `Database.Failure.missingFile`. It uploads once the app saves it again, with another file or as it is:
 
 ```swift
-for (id, failure): (Page.ID, Database.Failure) in try context.failures(of: Page.self) where failure == .missingFile {
+for (id, failure): (Page.ID, Database.Failure) in context.failures(of: Page.self) where failure == .missingFile {
     // Ask for the photo again.
 }
 ```
@@ -336,7 +349,7 @@ struct NoteList: View {
     @Environment(Database.Context.self) private var context
 
     var body: some View {
-        let notes: [Note] = (try? context.fetch(Note.self, sortedBy: [SortDescriptor(\.title)])) ?? []
+        let notes: [Note] = context.fetch(Note.self, sortedBy: [SortDescriptor(\.title)])
         List(notes) { (note: Note) in Text(note.title) }
     }
 }
@@ -355,7 +368,7 @@ help. A few cannot, such as a deletion here of a value another device edited, an
 `Database.Failure` that says why:
 
 ```swift
-if let failure: Database.Failure = try context.failure(of: Note.self, id: note.id) {
+if let failure: Database.Failure = context.failure(of: Note.self, id: note.id) {
     // Show it beside the note. Inserting or deleting the note again saves the app's choice.
 }
 ```
@@ -363,7 +376,7 @@ if let failure: Database.Failure = try context.failure(of: Note.self, id: note.i
 `failures(of:)` finds every stuck value of a type, keyed by id, such as after a save throws a `Database.Failure`:
 
 ```swift
-let stuck: [Note.ID: Database.Failure] = try context.failures(of: Note.self)
+let stuck: [Note.ID: Database.Failure] = context.failures(of: Note.self)
 ```
 
 ## Registering types

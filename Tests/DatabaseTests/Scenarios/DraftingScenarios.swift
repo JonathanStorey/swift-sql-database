@@ -116,7 +116,7 @@ extension Scenarios {
                 #expect(try phone.drafts().first?.failure == .localMergeConflict)
                 // The app takes the other device's version back, read through a context without the failed draft,
                 // and the save goes through.
-                guard let kept: Note = try Database.Context(phone.database).fetch(Note.self, id: "n1") else {
+                guard let kept: Note = Database.Context(phone.database).fetch(Note.self, id: "n1") else {
                     Issue.record("The phone lost the note.")
                     return
                 }
@@ -151,7 +151,7 @@ extension Scenarios {
                 try await phone.pull()
                 let merged: Note = Note(id: "n1", title: "Phone's title", body: "Mac's body")
                 try phone.app.refresh()
-                #expect(try phone.app.fetch(Note.self, id: "n1") == merged)
+                #expect(phone.app.fetch(Note.self, id: "n1") == merged)
                 // Still only a draft.
                 #expect(try phone.waiting().isEmpty)
                 try phone.save()

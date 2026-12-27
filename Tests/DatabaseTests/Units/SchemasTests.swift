@@ -82,7 +82,7 @@ struct Counter: Codable, Equatable, Identifiable {
 
         // A context reads it settled in memory, and saving an edit registers the type.
         let context: Database.Context = Database.Context(database)
-        #expect(try context.fetch(Counter.self, id: 1) == Counter(id: 1, views: Counter.Views(rawValue: 3)))
+        #expect(context.fetch(Counter.self, id: 1) == Counter(id: 1, views: Counter.Views(rawValue: 3)))
         #expect(registered(in: database).isEmpty)
         context.insert(Counter(id: 1, views: Counter.Views(rawValue: 4)))
         try context.save()

@@ -37,7 +37,7 @@ extension Scenarios {
         }
 
         private func edit(_ context: Database.Context, id: String = "p1", _ change: (inout Page) throws -> Void) throws {
-            var page: Page = try #require(try context.fetch(Page.self, id: id))
+            var page: Page = try #require(context.fetch(Page.self, id: id))
             try change(&page)
             context.insert(page)
         }
@@ -67,16 +67,16 @@ extension Scenarios {
                 var page: Page = Page()
                 page.$scan = source
                 context.insert(page)
-                #expect(try context.fetch(Page.self, id: "p1")?.$scan == source)
+                #expect(context.fetch(Page.self, id: "p1")?.$scan == source)
                 #expect(try files(in: database).isEmpty)
                 try Data([2]).write(to: source)
                 try context.save()
                 #expect(try Data(contentsOf: source) == Data([2]), "The app's file is left alone.")
                 try FileManager.default.removeItem(at: source)
-                let saved: Page = try #require(try context.fetch(Page.self, id: "p1"))
+                let saved: Page = try #require(context.fetch(Page.self, id: "p1"))
                 #expect(saved.scan == Data([2]), "It is what the file held when it was saved.")
                 #expect(try saved.$scan?.path() == place(Data([2]), in: database).path())
-                #expect(try context.fetch(Page.self).map(\.scan) == [Data([2])])
+                #expect(context.fetch(Page.self).map(\.scan) == [Data([2])])
                 context.insert(saved)
                 try context.save()
                 #expect(try files(in: database).count == 1)
@@ -97,11 +97,11 @@ extension Scenarios {
                     let moved: URL = url.deletingLastPathComponent().appending(path: "A new place é.sqlite")
                     for suffix: String in ["", ".assets"] { try FileManager.default.moveItem(atPath: url.path() + suffix, toPath: moved.path(percentEncoded: false) + suffix) }
                     let database: Database = try Database(at: moved)
-                    #expect(try database.mainContext.fetch(Page.self, id: "p1")?.scan == Data([1]))
+                    #expect(database.mainContext.fetch(Page.self, id: "p1")?.scan == Data([1]))
                     try edit(database.mainContext) { $0.title = "Moved" }
                     try database.mainContext.save()
                     #expect(try files(in: database).count == 1, "An edit of something else copies nothing.")
-                    #expect(try database.mainContext.fetch(Page.self, id: "p1")?.scan == Data([1]))
+                    #expect(database.mainContext.fetch(Page.self, id: "p1")?.scan == Data([1]))
                 }
             }
         }
@@ -112,14 +112,14 @@ extension Scenarios {
                 let context: Database.Context = database.mainContext
                 context.insert(Page(scan: Data([1])))
                 try context.save()
-                var copy: Page = try #require(try context.fetch(Page.self, id: "p1"))
+                var copy: Page = try #require(context.fetch(Page.self, id: "p1"))
                 copy.id = "p2"
                 context.insert(copy)
                 context.delete(Page.self, id: "p1")
                 try context.save()
                 launchADayLater(database)
                 #expect(try !isKept(Data([1]), in: database))
-                #expect(try context.fetch(Page.self, id: "p2")?.scan == Data([1]), "The copy does not need the original.")
+                #expect(context.fetch(Page.self, id: "p2")?.scan == Data([1]), "The copy does not need the original.")
             }
         }
 
@@ -134,11 +134,11 @@ extension Scenarios {
                     let obstacle: URL = url.appendingPathExtension("assets")
                     try Data().write(to: obstacle)
                     #expect(throws: (any Error).self) { try context.save() }
-                    #expect(try Database.Context(database).fetch(Page.self, id: "p1") == nil)
-                    #expect(try context.fetch(Page.self, id: "p1")?.scan == Data([7]))
+                    #expect(Database.Context(database).fetch(Page.self, id: "p1") == nil)
+                    #expect(context.fetch(Page.self, id: "p1")?.scan == Data([7]))
                     try FileManager.default.removeItem(at: obstacle)
                     try context.save()
-                    #expect(try Database.Context(database).fetch(Page.self, id: "p1")?.scan == Data([7]))
+                    #expect(Database.Context(database).fetch(Page.self, id: "p1")?.scan == Data([7]))
                 }
             }
         }
@@ -158,18 +158,18 @@ extension Scenarios {
                 }
                 context.insert(Page(id: "p2", title: "New"))
                 try context.save()
-                let saved: Page = try #require(try context.fetch(Page.self, id: "p1"))
+                let saved: Page = try #require(context.fetch(Page.self, id: "p1"))
                 #expect(saved.title == "B")
                 #expect(saved.scan == Data([1]))
-                #expect(try context.fetch(Page.self, id: "p2")?.title == "New", "Other values are not held up.")
-                #expect(try context.failures(of: Page.self) == ["p1": .missingFile])
+                #expect(context.fetch(Page.self, id: "p2")?.title == "New", "Other values are not held up.")
+                #expect(context.failures(of: Page.self) == ["p1": .missingFile])
                 #expect(try context.fetchPending().map(\.row.id) == [.string("p2")], "It waits for the app.")
 
                 // The user picks another file.
                 try edit(context) { $0.scan = Data([2]) }
                 try context.save()
-                #expect(try context.failures(of: Page.self).isEmpty)
-                #expect(try context.fetch(Page.self, id: "p1")?.scan == Data([2]))
+                #expect(context.failures(of: Page.self).isEmpty)
+                #expect(context.fetch(Page.self, id: "p1")?.scan == Data([2]))
                 #expect(try context.fetchPending().count == 2)
             }
         }
@@ -182,23 +182,23 @@ extension Scenarios {
                 page.$scan = URL.temporaryDirectory.appending(path: UUID().uuidString)
                 context.insert(page)
                 try context.save()
-                #expect(try context.failure(of: Page.self, id: "p1") == .missingFile)
-                let saved: Page = try #require(try context.fetch(Page.self, id: "p1"))
+                #expect(context.failure(of: Page.self, id: "p1") == .missingFile)
+                let saved: Page = try #require(context.fetch(Page.self, id: "p1"))
                 #expect(saved.$scan == nil, "It had none before.")
                 #expect(saved.drawing == Drawing(1))
                 context.insert(saved)
                 try context.save()
-                #expect(try context.failure(of: Page.self, id: "p1") == nil)
+                #expect(context.failure(of: Page.self, id: "p1") == nil)
                 #expect(try context.fetchPending().count == 1)
                 // The same, of a value the server has.
                 try receive(database, id: "p3", title: "C", scan: Data([3]), tag: 1)
                 try edit(context, id: "p3") { $0.$scan = URL(string: "https://example.com/scan.png") }
                 try context.save()
-                #expect(try context.failures(of: Page.self) == ["p3": .missingFile], "Only a file can be saved.")
+                #expect(context.failures(of: Page.self) == ["p3": .missingFile], "Only a file can be saved.")
                 try edit(context, id: "p3") { (_: inout Page) -> Void in }
                 try context.save()
-                #expect(try context.failures(of: Page.self).isEmpty)
-                #expect(try context.fetch(Page.self, id: "p3")?.scan == Data([3]))
+                #expect(context.failures(of: Page.self).isEmpty)
+                #expect(context.fetch(Page.self, id: "p3")?.scan == Data([3]))
                 #expect(try context.fetchPending().allSatisfy { $0.row.id != .string("p3") }, "Nothing changed for the server.")
             }
         }
@@ -217,12 +217,12 @@ extension Scenarios {
                     context.insert(page)
                 }
                 try context.save()
-                #expect(try context.failures(of: Page.self) == ["folder": .missingFile, "link": .missingFile])
+                #expect(context.failures(of: Page.self) == ["folder": .missingFile, "link": .missingFile])
                 try Data([5]).write(to: folder.appending(path: "photo"))
                 try edit(context, id: "link") { $0.$scan = link }
                 try context.save()
                 try FileManager.default.removeItem(at: folder)
-                #expect(try context.fetch(Page.self, id: "link")?.scan == Data([5]), "A link's own file is copied.")
+                #expect(context.fetch(Page.self, id: "link")?.scan == Data([5]), "A link's own file is copied.")
             }
         }
 
@@ -239,7 +239,7 @@ extension Scenarios {
                 try edit(second) { $0.drawing = Drawing(1, 3) }
                 try second.save()
                 try first.save()
-                let page: Page = try #require(try first.fetch(Page.self, id: "p1"))
+                let page: Page = try #require(first.fetch(Page.self, id: "p1"))
                 #expect(page.drawing == Drawing(1, 2, 3))
                 #expect(try page.$drawing?.path() == place(Data([1, 2, 3]), in: database).path())
             }
@@ -259,7 +259,7 @@ extension Scenarios {
                 }
                 try second.save()
                 try first.save()
-                let page: Page = try #require(try first.fetch(Page.self, id: "p1"))
+                let page: Page = try #require(first.fetch(Page.self, id: "p1"))
                 #expect(page.scan == Data([2]))
                 #expect(page.title == "B")
             }
@@ -279,12 +279,12 @@ extension Scenarios {
                     let database: Database = try Database(at: url)
                     try receive(database, title: "B", drawing: Drawing(1, 3), tag: 2)
                     let context: Database.Context = database.mainContext
-                    #expect(try context.fetch(Page.self, id: "p1")?.drawing == Drawing(1, 2, 3))
-                    #expect(try context.fetch(Page.self).map(\.drawing) == [Drawing(1, 2, 3)])
+                    #expect(context.fetch(Page.self, id: "p1")?.drawing == Drawing(1, 2, 3))
+                    #expect(context.fetch(Page.self).map(\.drawing) == [Drawing(1, 2, 3)])
                     launchADayLater(database)
                     try database.register(Page.self)
                     launchADayLater(database)
-                    let page: Page = try #require(try context.fetch(Page.self, id: "p1"))
+                    let page: Page = try #require(context.fetch(Page.self, id: "p1"))
                     #expect(page.drawing == Drawing(1, 2, 3))
                     #expect(page.title == "B")
                     let upload: Database.Row.Upload = try #require(try context.fetchPending().first?.row.upload)
@@ -300,7 +300,7 @@ extension Scenarios {
                 database.mainContext.insert(Page(drawing: Drawing(1)))
                 try database.mainContext.save()
                 try receive(database, title: "A", drawing: Drawing(2), tag: 1)
-                #expect(try database.mainContext.fetch(Page.self, id: "p1")?.drawing == Drawing(1, 2))
+                #expect(database.mainContext.fetch(Page.self, id: "p1")?.drawing == Drawing(1, 2))
             }
         }
 
@@ -311,7 +311,7 @@ extension Scenarios {
                 try edit(database.mainContext) { $0.drawing = Drawing(1) }
                 try database.mainContext.save()
                 try receive(database, title: "A", drawing: Drawing(2), tag: 2)
-                #expect(try database.mainContext.fetch(Page.self, id: "p1")?.drawing == Drawing(1, 2))
+                #expect(database.mainContext.fetch(Page.self, id: "p1")?.drawing == Drawing(1, 2))
             }
         }
 
@@ -324,19 +324,19 @@ extension Scenarios {
                 try context.save()
                 let old: Database.Context = Database.Context(database)
                 try edit(old) { $0.title = "B" }
-                let copy: Page = try #require(try old.fetch(Page.self, id: "p1"))
+                let copy: Page = try #require(old.fetch(Page.self, id: "p1"))
                 try edit(context) { $0.scan = Data([2]) }
                 try context.save()
                 launchADayLater(database)
                 try old.save()
-                #expect(try context.failures(of: Page.self).isEmpty)
-                #expect(try context.fetch(Page.self, id: "p1")?.scan == Data([2]))
-                #expect(try context.fetch(Page.self, id: "p1")?.title == "B")
+                #expect(context.failures(of: Page.self).isEmpty)
+                #expect(context.fetch(Page.self, id: "p1")?.scan == Data([2]))
+                #expect(context.fetch(Page.self, id: "p1")?.title == "B")
                 // One inserted anew asks for the old file, so the app is told.
                 context.insert(copy)
                 try context.save()
-                #expect(try context.failures(of: Page.self) == ["p1": .missingFile])
-                #expect(try context.fetch(Page.self, id: "p1")?.scan == Data([2]))
+                #expect(context.failures(of: Page.self) == ["p1": .missingFile])
+                #expect(context.fetch(Page.self, id: "p1")?.scan == Data([2]))
             }
         }
 
@@ -347,11 +347,11 @@ extension Scenarios {
                 let context: Database.Context = database.mainContext
                 context.insert([Page(scan: Data([1])), Page(id: "p2")])
                 for _ in 0..<2 {
-                    #expect(try context.fetch(Page.self, where: #Predicate { $0.$scan == nil }).map(\.id) == ["p2"])
-                    #expect(try context.fetch(Page.self, where: #Predicate { $0.$scan != nil }).map(\.id) == ["p1"])
-                    #expect(try context.fetch(Page.self, where: #Predicate { $0.$scan != nil }).map(\.scan) == [Data([1])])
+                    #expect(context.fetch(Page.self, where: #Predicate { $0.$scan == nil }).map(\.id) == ["p2"])
+                    #expect(context.fetch(Page.self, where: #Predicate { $0.$scan != nil }).map(\.id) == ["p1"])
+                    #expect(context.fetch(Page.self, where: #Predicate { $0.$scan != nil }).map(\.scan) == [Data([1])])
                     let bytes: Data = Data([1])
-                    #expect(throws: DatabaseError.self) { try context.fetch(Page.self, where: #Predicate { $0.scan == bytes }) }
+                    #expect(throws: DatabaseError.self) { try PredicateSQL(#Predicate<Page> { $0.scan == bytes }, on: Database.Connection.document) }
                     try context.save()
                 }
             }
@@ -369,11 +369,11 @@ extension Scenarios {
                 try FileManager.default.removeItem(at: place(Data([2]), in: database))
                 try edit(context) { $0.title = "C" }
                 try context.save()
-                let page: Page = try #require(try context.fetch(Page.self, id: "p1"))
+                let page: Page = try #require(context.fetch(Page.self, id: "p1"))
                 #expect(page.title == "C")
                 #expect(page.scan == nil)
                 #expect(try page.$scan?.path() == place(Data([2]), in: database).path())
-                #expect(try context.failures(of: Page.self).isEmpty)
+                #expect(context.failures(of: Page.self).isEmpty)
             }
         }
 
@@ -395,12 +395,12 @@ extension Scenarios {
             }
             try other.save()
             context.update()
-            let draft: Page = try #require(try context.fetch(Page.self, id: "p1"))
+            let draft: Page = try #require(context.fetch(Page.self, id: "p1"))
             #expect(draft.title == "B")
             #expect(draft.$scan == source)
             #expect(draft.drawing == Drawing(1, 2, 3))
             try context.save()
-            let saved: Page = try #require(try context.fetch(Page.self, id: "p1"))
+            let saved: Page = try #require(context.fetch(Page.self, id: "p1"))
             #expect(saved.scan == Data([2]))
             #expect(saved.drawing == Drawing(1, 2, 3))
         }
@@ -431,7 +431,7 @@ extension Scenarios {
                     #expect(try isKept(Data([1]), in: database))
                     launchADayLater(database)
                     #expect(try !isKept(Data([1]), in: database))
-                    #expect(try context.fetch(Page.self, id: "p1")?.scan == Data([2]))
+                    #expect(context.fetch(Page.self, id: "p1")?.scan == Data([2]))
                     context.delete(Page.self, id: "p1")
                     try context.save()
                     launchADayLater(database)
@@ -491,7 +491,7 @@ extension Scenarios {
                     }
                     launchADayLater(`extension`)
                     #expect(try !isKept(Data([1]), in: app))
-                    #expect(try app.mainContext.fetch(Page.self, id: "p1")?.scan == Data([2]))
+                    #expect(app.mainContext.fetch(Page.self, id: "p1")?.scan == Data([2]))
                 }
             }
         }
@@ -506,7 +506,7 @@ extension Scenarios {
                 try await session.transaction { $0.removeTags() }
                 launchADayLater(database)
                 #expect(try !isKept(Data([1]), in: database))
-                #expect(try database.mainContext.fetch(Page.self, id: "p1")?.scan == Data([2]))
+                #expect(database.mainContext.fetch(Page.self, id: "p1")?.scan == Data([2]))
             }
         }
 
@@ -554,7 +554,7 @@ extension Scenarios {
                     let context: Database.Context = contexts.randomElement(using: &generator)!
                     switch Int.random(in: 0..<10, using: &generator) {
                     case 0...3:
-                        var page: Page = try context.fetch(Page.self, id: id) ?? Page(id: id)
+                        var page: Page = context.fetch(Page.self, id: id) ?? Page(id: id)
                         if Bool.random(using: &generator) { page.scan = Data([step % 7]) }
                         if Bool.random(using: &generator) { page.drawing = Drawing(rawValue: (page.drawing?.rawValue ?? Data()) + [step]) }
                         if Int.random(in: 0..<5, using: &generator) == 0 { page.$scan = URL.temporaryDirectory.appending(path: UUID().uuidString) }

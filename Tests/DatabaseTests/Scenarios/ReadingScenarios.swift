@@ -47,11 +47,11 @@ extension Scenarios {
                     let database: Database = phone.database
                     try database.transaction { (connection: inout Database.Connection) -> Void in
                         try Reading.downloadAThousandNotes(from: server, into: &connection)
-                        #expect(try database.mainContext.fetch(Note.self, id: "n1")?.title == "Title")
-                        #expect(try database.mainContext.fetch(Note.self, id: "d0") == nil)
+                        #expect(database.mainContext.fetch(Note.self, id: "n1")?.title == "Title")
+                        #expect(database.mainContext.fetch(Note.self, id: "d0") == nil)
                     }
-                    #expect(try database.mainContext.fetch(Note.self, id: "n1")?.title == "Synced")
-                    #expect(try database.mainContext.fetch(Note.self, id: "d999")?.title == "Downloaded")
+                    #expect(database.mainContext.fetch(Note.self, id: "n1")?.title == "Synced")
+                    #expect(database.mainContext.fetch(Note.self, id: "d999")?.title == "Downloaded")
                 }
             }
         }
@@ -83,7 +83,7 @@ extension Scenarios {
                 try await group.waitForAll()
             }
             // Both landed, and neither undid the other.
-            #expect(try phone.app.fetchCount(Note.self) == 1_021)
+            #expect(phone.app.fetchCount(Note.self) == 1_021)
             #expect(try phone.note("n1")?.likes.rawValue == 20)
             #expect(try phone.note("d999")?.title == "Downloaded 999")
             #expect(try phone.note("a19")?.title == "App 19")

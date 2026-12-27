@@ -28,13 +28,13 @@ extension Database {
         let held: [any RelationshipProperty] = Mirror(reflecting: value).children.compactMap { (child: Mirror.Child) -> (any RelationshipProperty)? in child.value as? any RelationshipProperty }
         var properties: [String: Declaration] = [:]
         if !declared.contains(where: { $0.inverse != nil || $0.deleteRule != .nullify }) {
-            // None has an argument, so each is what its wrapper says, one with no default included, which is not heard.
+            // None has an argument, so each is what its wrapper says, wherever a nested one was heard.
             declared = held.map { (relationship: any RelationshipProperty) -> Declaration in relationship.declaration }
         }
         // Any heard after these are of structs nested in the value, whose relationships no context knows.
         for (index, relationship): (Int, any RelationshipProperty) in held.enumerated() {
             guard let property: String = relationship.property, index < declared.count, declared[index].target == relationship.declaration.target, declared[index].isToOne == relationship.declaration.isToOne else {
-                throw DatabaseError(code: SQLITE_MISUSE, message: "\(type) must give each @References property a default where it is declared, = [], and declare its relationships before any property whose default value has one.")
+                throw DatabaseError(code: SQLITE_MISUSE, message: "\(type) must declare its relationships before any property whose default value has one.")
             }
             properties[property] = declared[index]
         }
@@ -277,59 +277,40 @@ extension Database.Row.ID {
 final class Origin: Sendable {
     /// A value as its relationships know it: its table, its id as text, and what its type says of its relationships.
     typealias Value = (type: String, id: String, relationships: Database.RelationshipProperties)
-    /// Makes the relationships to the values a new one was given when it was made.
-    typealias Pending = @Sendable (Database.Context, Database.Place, Database.RelationshipProperties) throws -> Void
 
-    private typealias State = (value: Value?, property: String?, pending: Pending?, isAmbiguous: Bool)
+    private typealias State = (value: Value?, property: String?, isAmbiguous: Bool)
 
     private let state: Mutex<State>
 
     init() {
-        state = Mutex((value: nil, property: nil, pending: nil, isAmbiguous: false))
-    }
-
-    /// The origin of a relationship to `targets`, held until a context first inserts the value and makes it.
-    init<Target: Codable & Identifiable & SendableMetatype>(linking targets: [Target]) where Target.ID: Codable {
-        // Only a wrapper whose target is `Sendable` is `Sendable`, so no other leaves the task it was made in.
-        nonisolated(unsafe) let targets: [Target] = targets
-        let pending: Pending = { (context: Database.Context, source: Database.Place, relationships: Database.RelationshipProperties) throws -> Void in
-            for target: Target in targets { try context.relate(source, of: relationships, to: target) }
-        }
-        state = Mutex((value: nil, property: nil, pending: targets.isEmpty ? nil : pending, isAmbiguous: false))
+        state = Mutex((value: nil, property: nil, isAmbiguous: false))
     }
 
     /// The origin of every relationship of a value read from the database.
     init(_ value: Value) {
-        state = Mutex((value: value, property: nil, pending: nil, isAmbiguous: false))
+        state = Mutex((value: value, property: nil, isAmbiguous: false))
     }
 
-    /// Takes `value` as the one this belongs to, as its property `property` when this is the origin of one alone, and returns
-    /// what makes its first relationships, the first time. A copy inserted under another id makes it ambiguous, as the original shares it.
-    func adopt(_ value: Value, property: String?) -> Pending? {
-        state.withLock { (state: inout State) -> Pending? in
+    /// Takes `value` as the one this belongs to, as its property `property` when this is the origin of one alone.
+    /// A copy inserted under another id makes it ambiguous, as the original shares it.
+    func adopt(_ value: Value, property: String?) {
+        state.withLock { (state: inout State) -> Void in
             if let known: Value = state.value {
                 if known.type != value.type || known.id != value.id { state.isAmbiguous = true }
-                return nil
+                return
             }
             state.value = value
             state.property = property
-            // Let go, so a value kept for long does not keep the one it was made with.
-            defer { state.pending = nil }
-            return state.pending
         }
     }
 
     /// Where the property `property` of the value is, or the one property this is the origin of, and what the value's type says
-    /// of its relationships.
-    /// - Throws: A ``DatabaseError`` when no context has inserted or fetched the value, or a copy of it has another id.
-    func place(at property: String?) throws -> (place: Database.Place, relationships: Database.RelationshipProperties) {
+    /// of its relationships, or nil when no context has inserted or fetched the value. Traps when a copy of it was inserted under
+    /// another id, as the two share this and nothing tells which is meant.
+    func place(at property: String?) -> (place: Database.Place, relationships: Database.RelationshipProperties)? {
         let state: State = state.withLock { (state: inout State) -> State in state }
-        guard let value: Value = state.value, let name: String = property ?? state.property else {
-            throw DatabaseError(code: SQLITE_MISUSE, message: "The relationship belongs to a value this app has not inserted or fetched. Insert the value first.")
-        }
-        guard !state.isAmbiguous else {
-            throw DatabaseError(code: SQLITE_MISUSE, message: "The relationship belongs to a \(value.type) that was copied under another id. Fetch the value again.")
-        }
+        guard let value: Value = state.value, let name: String = property ?? state.property else { return nil }
+        precondition(!state.isAmbiguous, "The relationship belongs to a \(value.type) that was copied under another id. Fetch the value again.")
         return (place: (id: value.id, side: (type: value.type, property: name, isToOne: value.relationships[name]?.isToOne ?? false)), relationships: value.relationships)
     }
 }
@@ -357,8 +338,6 @@ final class Linking: @unchecked Sendable {
     var declared: [Database.Declaration]?
     /// The relationships an autoclosure read.
     var read: [(origin: Origin, property: String?)] = []
-    /// What makes the relationships to the values a new value was given when it was made.
-    var pending: [(Database.Context) throws -> Void] = []
 
     /// For inserting `value`, for reading it when `isDecoding`, or for learning what a type declares when `isLearning` too.
     init(value: Origin.Value? = nil, isDecoding: Bool = false, isLearning: Bool = false) {
@@ -367,18 +346,15 @@ final class Linking: @unchecked Sendable {
         declared = isLearning ? [] : nil
     }
 
-    /// The relationship `property` reads, such as `book.author`, and what the type of its value says of its relationships.
-    /// - Throws: What `property` throws, or a ``DatabaseError`` when it does not read exactly one relationship, or reads one of
-    ///   a value no context knows.
-    static func place<Value>(of property: () throws -> Value) throws -> (place: Database.Place, relationships: Database.RelationshipProperties) {
+    /// The relationship `property` reads, such as `book.author`, and what the type of its value says of its relationships, or nil
+    /// when no context has inserted or fetched that value. Traps when it does not read exactly one relationship.
+    static func place<Value>(of property: () -> Value) -> (place: Database.Place, relationships: Database.RelationshipProperties)? {
         let linking: Linking = Linking()
-        _ = try $current.withValue(linking) { () throws -> Value in try property() }
-        guard linking.read.count == 1 else {
-            throw DatabaseError(code: SQLITE_MISUSE, message: linking.read.isEmpty
-                ? "The \(Value.self) given is not a @Reference or @References property of a value, such as book.author."
-                : "The \(Value.self) given reads \(linking.read.count) relationships. Name one, such as book.author.")
-        }
-        return try linking.read[0].origin.place(at: linking.read[0].property)
+        _ = $current.withValue(linking) { () -> Value in property() }
+        precondition(linking.read.count == 1, linking.read.isEmpty
+            ? "The \(Value.self) given is not a @Reference or @References property of a value, such as book.author."
+            : "The \(Value.self) given reads \(linking.read.count) relationships. Name one, such as book.author.")
+        return linking.read[0].origin.place(at: linking.read[0].property)
     }
 }
 

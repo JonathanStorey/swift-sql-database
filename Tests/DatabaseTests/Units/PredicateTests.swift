@@ -94,7 +94,7 @@ struct Item: Codable, Equatable, Identifiable, Sendable {
     static func check<T: Codable & Identifiable & SendableMetatype>(
         _ predicate: Predicate<T>, among values: [T], in database: Database, sourceLocation: SourceLocation = #_sourceLocation
     ) throws where T.ID: Hashable & Encodable {
-        let selected: Set<T.ID> = Set(try Database.Context(database).fetch(T.self, where: predicate).map(\.id))
+        let selected: Set<T.ID> = Set(Database.Context(database).fetch(T.self, where: predicate).map(\.id))
         let expected: Set<T.ID> = Set(values.filter { (value: T) -> Bool in (try? predicate.evaluate(value)) ?? false }.map(\.id))
         let condition: String = try PredicateSQL(predicate, on: "document").condition
         #expect(selected == expected, "\(condition)", sourceLocation: sourceLocation)
@@ -313,10 +313,10 @@ struct Item: Codable, Equatable, Identifiable, Sendable {
         deleting.delete(Item.self, id: 1)
         try deleting.save()
         let context: Database.Context = Database.Context(database)
-        #expect(try context.fetch(Item.self, where: #Predicate<Item> { _ in true }).count == PredicateTests.items.count - 1)
-        #expect(try context.fetch(Item.self).count == PredicateTests.items.count - 1)
+        #expect(context.fetch(Item.self, where: #Predicate<Item> { _ in true }).count == PredicateTests.items.count - 1)
+        #expect(context.fetch(Item.self).count == PredicateTests.items.count - 1)
         // A type with no table yet.
-        #expect(try context.fetch(Note.self).isEmpty)
+        #expect(context.fetch(Note.self).isEmpty)
     }
 
     // MARK: Sorting
@@ -331,7 +331,7 @@ struct Item: Codable, Equatable, Identifiable, Sendable {
     static func check<T: Codable & Identifiable & SendableMetatype>(
         _ descriptor: SortDescriptor<T>, among values: [T], in database: Database, sourceLocation: SourceLocation = #_sourceLocation
     ) throws where T.ID == Int {
-        let sorted: [Int] = try Database.Context(database).fetch(T.self, sortedBy: [descriptor]).map(\.id)
+        let sorted: [Int] = Database.Context(database).fetch(T.self, sortedBy: [descriptor]).map(\.id)
         let expected: [Int] = values.sorted(using: [descriptor, SortDescriptor(\T.id)]).map(\.id)
         #expect(sorted == expected, "\(descriptor.sql(on: "document") ?? "refused")", sourceLocation: sourceLocation)
     }

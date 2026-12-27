@@ -39,7 +39,7 @@ import CSQLite
             }
         }
         let original = try names()
-        #expect(try context.fetchCount(Item.self, where: predicate) == expected)
+        #expect(context.fetchCount(Item.self, where: predicate) == expected)
         db.connection.withLock { c in
             switch fault {
             case .inspect:
@@ -58,7 +58,7 @@ import CSQLite
                 _ = sqlite3_commit_hook(c.handle, { _ in 1 }, nil)
             }
         }
-        #expect(try context.fetchCount(Item.self, where: predicate) == expected)
+        #expect(context.fetchCount(Item.self, where: predicate) == expected)
         // A commit builds what the second fetch asked for, here under the fault.
         db.connection.withLock { (c: inout Database.Connection) -> Void in db.buildWantedIndexes(&c) }
         db.connection.withLock { c in
@@ -109,13 +109,13 @@ extension IndexRecoveryTests {
         let predicate = #Predicate<Item> { $0.rank == 3 }
         let expected = PredicateTests.items.filter { $0.rank == 3 }.map(\.id).sorted()
         try #require(expected == [1])
-        #expect(try context.fetchCount(Item.self, where: predicate) == expected.count)
+        #expect(context.fetchCount(Item.self, where: predicate) == expected.count)
         // The second request wants the index, and the commit after it attempts DDL. Hold another process's writer
         // meanwhile, so a busy wait would consume the entire save timeout.
         try peer.transaction { writer in
             try #require(sqlite3_exec(writer.handle, "DELETE FROM Item", nil, nil, nil) == SQLITE_OK)
             let start = ContinuousClock.now
-            let ids = try context.fetch(Item.self, where: predicate).map(\.id).sorted()
+            let ids = context.fetch(Item.self, where: predicate).map(\.id).sorted()
             try db.commit()
             let elapsed = start.duration(to: .now)
             #expect(elapsed < .seconds(2))
@@ -123,7 +123,7 @@ extension IndexRecoveryTests {
             #expect(try scalar(indexCount) == 0)
             #expect(try scalar("PRAGMA busy_timeout") == timeout)
         }
-        #expect(try context.fetchCount(Item.self, where: predicate) == 0)
+        #expect(context.fetchCount(Item.self, where: predicate) == 0)
         // Still wanted: the next commit, with the other writer gone, builds it.
         try db.commit()
         #expect(try scalar(indexCount) == 1)

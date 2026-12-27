@@ -13,7 +13,7 @@ import CSQLite
 @Suite struct CachePressureTests {
     /// How many notes of `PredicateTests.items` have `value` under `key` in `counts`, as the main context counts them.
     func count(_ database: Database, key: String, value: Int) throws -> Int {
-        try database.mainContext.fetchCount(Item.self, where: #Predicate<Item> { $0.counts[key] == value })
+        database.mainContext.fetchCount(Item.self, where: #Predicate<Item> { $0.counts[key] == value })
     }
 
     /// Counts by changing keys stay right while their statements are cleared now and then.
@@ -40,7 +40,7 @@ import CSQLite
         var kept: Int = 0
         for index: Int in 0..<100 {
             let value: Int = index % 7
-            let count: Int = try context.fetchCount(Item.self, where: #Predicate<Item> { $0.rank == value })
+            let count: Int = context.fetchCount(Item.self, where: #Predicate<Item> { $0.rank == value })
             #expect(count == PredicateTests.items.filter { (item: Item) -> Bool in item.rank == value }.count)
             let statements: Int = context.drafts.connection.withLock { (drafts: inout Database.Connection) -> Int in drafts.statements.count }
             if index == 3 { kept = statements }
@@ -56,8 +56,8 @@ import CSQLite
         for index: Int in 0..<900 {
             let key: String = "field\(index)"
             let predicate: Predicate<Item> = #Predicate<Item> { $0.counts[key] == 1 }
-            #expect(try context.fetch(Item.self, where: predicate, limit: 1).isEmpty)
-            #expect(try context.fetchCount(Item.self, where: predicate) == 0)
+            #expect(context.fetch(Item.self, where: predicate, limit: 1).isEmpty)
+            #expect(context.fetchCount(Item.self, where: predicate) == 0)
             if index % 10 == 0 { #expect(try count(database, key: "x", value: 1) == 1) }
         }
         context.drafts.connection.withLock { (drafts: inout Database.Connection) -> Void in

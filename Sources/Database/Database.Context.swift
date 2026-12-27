@@ -13,7 +13,7 @@ extension Database {
     ///
     ///     let context: Database.Context = database.mainContext
     ///     context.insert(note)
-    ///     let read: Note? = try context.fetch(Note.self, id: note.id)
+    ///     let read: Note? = context.fetch(Note.self, id: note.id)
     ///     try context.save()
     ///
     /// A context keeps its changes as drafts, rows of the same shape as the database's, one table per type, in a
@@ -46,7 +46,7 @@ extension Database {
     ///     @Environment(Database.Context.self) private var context
     ///
     ///     var body: some View {
-    ///         let notes: [Note] = (try? context.fetch(Note.self)) ?? []
+    ///         let notes: [Note] = context.fetch(Note.self)
     ///         List(notes) { (note: Note) in Text(note.title) }
     ///     }
     ///
@@ -143,6 +143,18 @@ extension Database.Context {
     /// Throws ``DatabaseError/closed`` once the container is closed, checked before every operation that reads it.
     func requireOpen() throws {
         guard container.isOpen else { throw DatabaseError.closed }
+    }
+
+    /// What `body` reads, for the app or a view, which observes the context by it. An app cannot answer a failure to read, such as a
+    /// closed database, a file SQLite cannot read, or a predicate it cannot run, so each traps, with its reason.
+    func read<R>(_ body: () throws -> R) -> R {
+        saved
+        precondition(container.isOpen, "The database is closed.")
+        do {
+            return try body()
+        } catch {
+            preconditionFailure("A context could not read: \(error)")
+        }
     }
 
     /// Throws unless `table` is safe to write between double quotes in SQL and is not one SQLite or this database
@@ -287,9 +299,8 @@ extension Database.Context {
     public func insert<T: Codable & Identifiable & SendableMetatype>(_ value: T) where T.ID: Encodable {
         precondition(container.isOpen, "The database is closed.")
         let schema: Database.Schema = drafts.connection.withLock { (drafts: inout Database.Connection) -> Database.Schema in drafts.draftSchema(for: T.self) }
-        let (id, ours, pending): Encoded = encode(value, using: schema)
+        let (id, ours): Encoded = encode(value, using: schema)
         insert(ours: ours, id: id, as: T.self)
-        relate(pending)
     }
 
     /// Keeps each of `values` as a draft, in order, as ``insert(_:)`` keeps one, but faster: they are written together.
@@ -305,38 +316,28 @@ extension Database.Context {
             try drafts.connection.withLock { (drafts: inout Database.Connection) throws -> Void in
                 // One transaction for all they read and write. Nothing throws once it writes, as `snapshot(_:)` asks.
                 try drafts.snapshot { (drafts: inout Database.Connection) throws -> Void in
-                    for (id, ours, _): Encoded in encoded { Self.insert(ours: ours, id: id, as: T.self, drafts: &drafts) }
+                    for (id, ours): Encoded in encoded { Self.insert(ours: ours, id: id, as: T.self, drafts: &drafts) }
                 }
             }
         } catch {
             preconditionFailure("A context could not keep drafts: \(error)")
         }
-        for (_, _, pending): Encoded in encoded { relate(pending) }
     }
 
-    /// A value as its draft keeps it: its id, its JSONB, and the relationships it was made with, to keep once it is a draft.
-    private typealias Encoded = (id: Database.Row.ID, ours: Data, pending: [(Database.Context) throws -> Void])
+    /// A value as its draft keeps it: its id and its JSONB.
+    typealias Encoded = (id: Database.Row.ID, ours: Data)
 
     /// `value`, of the type of `schema`, as its draft keeps it.
-    private func encode<T: Codable & Identifiable & SendableMetatype>(_ value: T, using schema: Database.Schema) -> Encoded where T.ID: Encodable {
+    func encode<T: Codable & Identifiable & SendableMetatype>(_ value: T, using schema: Database.Schema) -> Encoded where T.ID: Encodable {
         let id: Database.Row.ID = Database.Row.ID(key: value.id, of: T.self)
         do {
-            guard !schema.relationships.isEmpty else { return (id: id, ours: try JSONBEncoder(assets: schema.assets).encode(value), pending: []) }
+            guard !schema.relationships.isEmpty else { return (id: id, ours: try JSONBEncoder(assets: schema.assets).encode(value)) }
             // Encoding tells each relationship which value it belongs to.
             let linking: Linking = Linking(value: (type: schema.table, id: id.text, relationships: schema.relationships))
             let ours: Data = try Linking.$current.withValue(linking) { () throws -> Data in try JSONBEncoder(assets: schema.assets).encode(value) }
-            return (id: id, ours: ours, pending: linking.pending)
+            return (id: id, ours: ours)
         } catch {
             preconditionFailure("A \(T.self) cannot be stored: \(error)")
-        }
-    }
-
-    /// Keeps the relationships a value was made with, once it is a draft.
-    private func relate(_ pending: [(Database.Context) throws -> Void]) {
-        do {
-            for relate: (Database.Context) throws -> Void in pending { try relate(self) }
-        } catch {
-            preconditionFailure("A context could not keep a relationship: \(error)")
         }
     }
 
@@ -358,7 +359,7 @@ extension Database.Context {
     /// The value of `type` with `id` as the app sees it through this context: its draft when it has one, otherwise
     /// the container's, or nil when absent, deleted, undecodable, or decoded with a different ID.
     ///
-    ///     let note: Note? = try context.fetch(Note.self, id: id)
+    ///     let note: Note? = context.fetch(Note.self, id: id)
     ///
     /// The container's row is read as ``insert(_:)`` reads it, from its last commit without waiting or writing, and
     /// settled as `type` in memory.
@@ -366,15 +367,15 @@ extension Database.Context {
     /// Fetching never checks out a record. Once inserted or deleted, that ID shows only its draft
     /// until save or rollback. Other IDs continue to follow the container's latest commit.
     ///
-    /// A type with no schema, or an id that cannot encode, is a programmer error and traps.
-    /// - Throws: A database error reading the container or draft.
-    public func fetch<T: Codable & Identifiable & SendableMetatype>(_ type: T.Type, id: T.ID) throws -> T? where T.ID: Encodable {
-        saved
-        try requireOpen()
-        let key: Database.Row.ID = Database.Row.ID(key: id, of: type)
-        let decoded: T? = try drafts.connection.withLock { (drafts: inout Database.Connection) throws -> T? in try value(of: type, key: key, drafts: &drafts) }
-        // A mismatched server envelope must never return another ID.
-        return decoded?.id == id ? decoded : nil
+    /// A type with no schema, or an id that cannot encode, is a programmer error and traps. So does a closed database, or a file
+    /// that cannot be read, as they do for ``insert(_:)``.
+    public func fetch<T: Codable & Identifiable & SendableMetatype>(_ type: T.Type, id: T.ID) -> T? where T.ID: Encodable {
+        read { () throws -> T? in
+            let key: Database.Row.ID = Database.Row.ID(key: id, of: type)
+            let decoded: T? = try drafts.connection.withLock { (drafts: inout Database.Connection) throws -> T? in try value(of: type, key: key, drafts: &drafts) }
+            // A mismatched server envelope must never return another ID.
+            return decoded?.id == id ? decoded : nil
+        }
     }
 
     /// The value of `type` with `key`, its relationships told which value they belong to: the one read behind
@@ -397,30 +398,30 @@ extension Database.Context {
     /// failure a save stamped on its draft, otherwise the container's, such as ``Database/Failure/deletedOnServer``
     /// after the server deleted a value edited here, or a refusal of its upload.
     ///
-    ///     if let failure: Database.Failure = try context.failure(of: Note.self, id: note.id) { /* show it beside the note */ }
+    ///     if let failure: Database.Failure = context.failure(of: Note.self, id: note.id) { /* show it beside the note */ }
     ///
     /// The app resolves one by inserting or deleting the value again, which saves its choice. The container's row is
     /// read as ``fetch(_:id:)`` reads it, from its last commit, with a merge the server left waiting settled in
     /// memory, so a merge that would fail shows its failure before anything saves it.
     ///
-    /// A type with no schema, or an id that cannot encode, is a programmer error and traps.
-    /// - Throws: A database error reading the container or draft.
-    public func failure<T: Codable & Identifiable & SendableMetatype>(of type: T.Type, id: T.ID) throws -> Database.Failure? where T.ID: Encodable {
-        saved
-        try requireOpen()
-        let key: Database.Row.ID = Database.Row.ID(key: id, of: type)
-        return try drafts.connection.withLock { (drafts: inout Database.Connection) throws -> Database.Failure? in
-            let schema: Database.Schema = drafts.draftSchema(for: type)
-            if drafts.changed.contains(schema.table), let failure: Database.Failure = try drafts.fetch(id: key, in: schema.table)?.failure {
-                return failure
+    /// A type with no schema, or an id that cannot encode, is a programmer error and traps. So does a closed database, or a file
+    /// that cannot be read, as they do for ``insert(_:)``.
+    public func failure<T: Codable & Identifiable & SendableMetatype>(of type: T.Type, id: T.ID) -> Database.Failure? where T.ID: Encodable {
+        read { () throws -> Database.Failure? in
+            let key: Database.Row.ID = Database.Row.ID(key: id, of: type)
+            return try drafts.connection.withLock { (drafts: inout Database.Connection) throws -> Database.Failure? in
+                let schema: Database.Schema = drafts.draftSchema(for: type)
+                if drafts.changed.contains(schema.table), let failure: Database.Failure = try drafts.fetch(id: key, in: schema.table)?.failure {
+                    return failure
+                }
+                return try drafts.fetch(id: key, in: schema.table, of: "container")?.resolved(using: schema).failure
             }
-            return try drafts.fetch(id: key, in: schema.table, of: "container")?.resolved(using: schema).failure
         }
     }
 
     /// Why each stuck value of `type` is stuck, keyed by its id, as ``failure(of:id:)`` tells of one: empty when none is.
     ///
-    ///     for (id, failure): (Note.ID, Database.Failure) in try context.failures(of: Note.self) { /* list it */ }
+    ///     for (id, failure): (Note.ID, Database.Failure) in context.failures(of: Note.self) { /* list it */ }
     ///
     /// After ``save()`` throws a ``Database/Failure``, this names the draft that failed. It also holds what is stuck in
     /// the container, such as a refused upload. A value with an id that is not a `T.ID`, as only a server can send, is
@@ -429,39 +430,38 @@ extension Database.Context {
     /// It reads the container's last commit, without waiting on a save, and looks through every value of `type`, but
     /// decodes only those not yet settled, so call it to show what is stuck rather than beside every value.
     ///
-    /// A type with no schema is a programmer error and traps.
-    /// - Throws: A database error reading the container or drafts.
-    public func failures<T: Codable & Identifiable & SendableMetatype>(of type: T.Type) throws -> [T.ID: Database.Failure] where T.ID: Codable {
-        saved
-        try requireOpen()
-        let found: [Database.Row.ID: Database.Failure] = try drafts.connection.withLock { (drafts: inout Database.Connection) throws -> [Database.Row.ID: Database.Failure] in
-            // One snapshot, so every failure is from the same commit.
-            try drafts.snapshot { (drafts: inout Database.Connection) throws -> [Database.Row.ID: Database.Failure] in
-                let schema: Database.Schema = drafts.draftSchema(for: type)
-                var found: [Database.Row.ID: Database.Failure] = [:]
-                try drafts.forEachRow(in: schema.table, of: "container", where: Database.Connection.unsettled(schema)) { (row: Database.Row) -> Void in
-                    if let failure: Database.Failure = row.resolved(using: schema).failure { found[row.id] = failure }
+    /// It traps as ``failure(of:id:)`` does.
+    public func failures<T: Codable & Identifiable & SendableMetatype>(of type: T.Type) -> [T.ID: Database.Failure] where T.ID: Codable {
+        read { () throws -> [T.ID: Database.Failure] in
+            let found: [Database.Row.ID: Database.Failure] = try drafts.connection.withLock { (drafts: inout Database.Connection) throws -> [Database.Row.ID: Database.Failure] in
+                // One snapshot, so every failure is from the same commit.
+                try drafts.snapshot { (drafts: inout Database.Connection) throws -> [Database.Row.ID: Database.Failure] in
+                    let schema: Database.Schema = drafts.draftSchema(for: type)
+                    var found: [Database.Row.ID: Database.Failure] = [:]
+                    try drafts.forEachRow(in: schema.table, of: "container", where: Database.Connection.unsettled(schema)) { (row: Database.Row) -> Void in
+                        if let failure: Database.Failure = row.resolved(using: schema).failure { found[row.id] = failure }
+                    }
+                    // Read last, as a draft's failure is the one the app sees.
+                    try drafts.forEachRow(in: schema.table, where: "failure IS NOT NULL") { (draft: Database.Row) -> Void in
+                        if let failure: Database.Failure = draft.failure { found[draft.id] = failure }
+                    }
+                    return found
                 }
-                // Read last, as a draft's failure is the one the app sees.
-                try drafts.forEachRow(in: schema.table, where: "failure IS NOT NULL") { (draft: Database.Row) -> Void in
-                    if let failure: Database.Failure = draft.failure { found[draft.id] = failure }
-                }
-                return found
             }
+            var failures: [T.ID: Database.Failure] = [:]
+            for (key, failure): (Database.Row.ID, Database.Failure) in found {
+                guard let id: T.ID = try? JSONBDecoder().decode(T.ID.self, from: JSONBEncoder().encode(key)) else { continue }
+                failures[id] = failure
+            }
+            return failures
         }
-        var failures: [T.ID: Database.Failure] = [:]
-        for (key, failure): (Database.Row.ID, Database.Failure) in found {
-            guard let id: T.ID = try? JSONBDecoder().decode(T.ID.self, from: JSONBEncoder().encode(key)) else { continue }
-            failures[id] = failure
-        }
-        return failures
     }
 
     /// The values of `type` the app sees through this context, those `predicate` selects or all, sorted by `sort`,
     /// at most `limit`: each draft's value where it has one, otherwise the container's, as ``fetch(_:id:)`` reads one.
     /// A deletion, or a value that does not decode, is never returned.
     ///
-    ///     let firstPage: [Note] = try context.fetch(Note.self, where: #Predicate { $0.rank > 2 }, sortedBy: [SortDescriptor(\.title)], limit: 50)
+    ///     let firstPage: [Note] = context.fetch(Note.self, where: #Predicate { $0.rank > 2 }, sortedBy: [SortDescriptor(\.title)], limit: 50)
     ///
     /// The database filters and sorts drafts together with the last commit. Unreadable rows
     /// are skipped and do not consume the limit. Values that sort the same come in the order
@@ -482,81 +482,82 @@ extension Database.Context {
     /// and one no fetch has asked for in a launch gives way to a new shape. When `predicate` is an `||` whose every side can use
     /// an index, each side gets its own. A sorted page of one gets the sort's first, and the sides' only if it goes through many
     /// values before it is full. It then reads whichever is quicker for what the sides find.
-    /// - Throws: A ``DatabaseError`` when the database cannot run `predicate` or a descriptor of `sort` exactly as Swift
-    ///   does, such as one that reads a computed property or sorts by an enum, or when `limit` is negative, before
-    ///   anything is read; a database error reading; or an error decoding a version being merged.
+    ///
+    /// It traps as ``fetch(_:id:)`` does. It also traps, with the reason, when the database cannot run `predicate` or a descriptor
+    /// of `sort` exactly as Swift does, such as one that reads a computed property or sorts by an enum, or when `limit` is
+    /// negative. Those are programmer errors, so the first run of the fetch shows them, not a list that is quietly wrong.
     public func fetch<T: Codable & Identifiable & SendableMetatype>(
         _ type: T.Type, where predicate: Predicate<T>? = nil, sortedBy sort: [SortDescriptor<T>] = [], limit: Int? = nil
-    ) throws -> [T] where T.ID: Encodable {
-        saved
-        try requireOpen()
-        // SQLite reads a negative limit as none, where `prefix(_:)` traps: neither is what a caller meant.
-        if let limit, limit < 0 {
-            throw DatabaseError(code: SQLITE_MISUSE, message: "A fetch of \(T.self) asked for a negative limit, \(limit).")
-        }
-        let isPage: Bool = !sort.isEmpty && limit != nil
-        // Translated before the drafts' lock, so a predicate SQLite cannot run throws without waiting.
-        let condition: PredicateSQL? = try predicate.map { (predicate: Predicate<T>) throws -> PredicateSQL in
-            try PredicateSQL(predicate, on: Database.Connection.document, isPage: isPage)
-        }
-        let order: [String] = try sort.map { (descriptor: SortDescriptor<T>) throws -> String in
-            guard let term: String = descriptor.sql(on: Database.Connection.document) else {
-                throw DatabaseError(code: SQLITE_MISUSE, message: "A SortDescriptor<\(T.self)> sorts by a value the database cannot order as Swift does, such as a computed property or an enum.")
+    ) -> [T] where T.ID: Encodable {
+        read { () throws -> [T] in
+            // SQLite reads a negative limit as none, where `prefix(_:)` traps: neither is what a caller meant.
+            if let limit, limit < 0 {
+                throw DatabaseError(code: SQLITE_MISUSE, message: "A fetch of \(T.self) asked for a negative limit, \(limit).")
             }
-            return term
-        }
-        // The index this shape reads through: the values it tests for equality, then its sort and the id that breaks
-        // its ties, so SQLite reads the page in order and stops at its limit, or without a sort the first value it
-        // orders. Asked for on the second fetch of the shape and built by the next commit, before the drafts' lock, as the container's
-        // lock is never taken under it.
-        var columns: [String] = condition?.equalities ?? []
-        if !order.isEmpty {
-            columns += Database.indexColumns(sortedBy: order)
-        } else if let ordering: String = condition?.orderings.first {
-            columns.append(ordering)
-        }
-        let table: String = Database.tableName(for: type)
-        for columns: [String] in [columns] + (isPage ? [] : condition?.alternatives ?? []) { container.index(columns, on: table) }
-        for (related, columns): (any (Codable & SendableMetatype).Type, [String]) in condition?.related ?? [] { container.index(columns, on: Database.tableName(for: related)) }
-        let (values, isFar): ([T], Bool) = try drafts.connection.withLock { (drafts: inout Database.Connection) throws -> ([T], Bool) in
-            // One snapshot of the container for server merges and the query, so both read the same commit.
-            try drafts.snapshot { (drafts: inout Database.Connection) throws -> ([T], Bool) in
-                let schema: Database.Schema = try update(type, drafts: &drafts)
-                for (related, _): (any (Codable & SendableMetatype).Type, [String]) in condition?.related ?? [] { _ = try update(related, drafts: &drafts) }
-                let linking: Linking? = schema.relationships.isEmpty ? nil : Linking(value: (type: schema.table, id: "", relationships: schema.relationships), isDecoding: true)
-                // Nothing else holds the values, as in `value(of:key:drafts:)`.
-                nonisolated(unsafe) var values: [T] = []
-                let isFar: Bool = try Linking.$current.withValue(linking) { () throws -> Bool in
-                    try drafts.forEachValue(of: type, in: schema.table, where: condition, orderedBy: order, limit: limit) { (_: Database.Row.ID, value: T) -> Void in values.append(value) }
+            let isPage: Bool = !sort.isEmpty && limit != nil
+            // Translated before the drafts' lock, so a predicate SQLite cannot run throws without waiting.
+            let condition: PredicateSQL? = try predicate.map { (predicate: Predicate<T>) throws -> PredicateSQL in
+                try PredicateSQL(predicate, on: Database.Connection.document, isPage: isPage)
+            }
+            let order: [String] = try sort.map { (descriptor: SortDescriptor<T>) throws -> String in
+                guard let term: String = descriptor.sql(on: Database.Connection.document) else {
+                    throw DatabaseError(code: SQLITE_MISUSE, message: "A SortDescriptor<\(T.self)> sorts by a value the database cannot order as Swift does, such as a computed property or an enum.")
                 }
-                return (values, isFar)
+                return term
             }
+            // The index this shape reads through: the values it tests for equality, then its sort and the id that breaks
+            // its ties, so SQLite reads the page in order and stops at its limit, or without a sort the first value it
+            // orders. Asked for on the second fetch of the shape and built by the next commit, before the drafts' lock, as the container's
+            // lock is never taken under it.
+            var columns: [String] = condition?.equalities ?? []
+            if !order.isEmpty {
+                columns += Database.indexColumns(sortedBy: order)
+            } else if let ordering: String = condition?.orderings.first {
+                columns.append(ordering)
+            }
+            let table: String = Database.tableName(for: type)
+            for columns: [String] in [columns] + (isPage ? [] : condition?.alternatives ?? []) { container.index(columns, on: table) }
+            for (related, columns): (any (Codable & SendableMetatype).Type, [String]) in condition?.related ?? [] { container.index(columns, on: Database.tableName(for: related)) }
+            let (values, isFar): ([T], Bool) = try drafts.connection.withLock { (drafts: inout Database.Connection) throws -> ([T], Bool) in
+                // One snapshot of the container for server merges and the query, so both read the same commit.
+                try drafts.snapshot { (drafts: inout Database.Connection) throws -> ([T], Bool) in
+                    let schema: Database.Schema = try update(type, drafts: &drafts)
+                    for (related, _): (any (Codable & SendableMetatype).Type, [String]) in condition?.related ?? [] { _ = try update(related, drafts: &drafts) }
+                    let linking: Linking? = schema.relationships.isEmpty ? nil : Linking(value: (type: schema.table, id: "", relationships: schema.relationships), isDecoding: true)
+                    // Nothing else holds the values, as in `value(of:key:drafts:)`.
+                    nonisolated(unsafe) var values: [T] = []
+                    let isFar: Bool = try Linking.$current.withValue(linking) { () throws -> Bool in
+                        try drafts.forEachValue(of: type, in: schema.table, where: condition, orderedBy: order, limit: limit) { (_: Database.Row.ID, value: T) -> Void in values.append(value) }
+                    }
+                    return (values, isFar)
+                }
+            }
+            if isFar { for columns: [String] in condition?.alternatives ?? [] { container.index(columns, on: table) } }
+            return values
         }
-        if isFar { for columns: [String] in condition?.alternatives ?? [] { container.index(columns, on: table) } }
-        return values
     }
 
     /// Counts matching values without decoding them. Unreadable ones count,
     /// so this can exceed the number of values returned by an unlimited fetch.
     ///
-    ///     let open: Int = try context.fetchCount(Note.self, where: #Predicate { !$0.isDone })
+    ///     let open: Int = context.fetchCount(Note.self, where: #Predicate { !$0.isDone })
     ///
     /// The second count of a shape in a launch asks for the index it reads through, as a list fetch does: the values it
     /// tests for equality, then the first value it orders. A list fetch's index that begins with those serves it.
-    /// - Throws: A ``DatabaseError`` when the database cannot run `predicate` exactly as Swift does, before anything is
-    ///   read; a database error reading; or an error decoding a version being merged.
-    public func fetchCount<T: Codable & Identifiable & SendableMetatype>(_ type: T.Type, where predicate: Predicate<T>? = nil) throws -> Int where T.ID: Encodable {
-        saved
-        try requireOpen()
-        // As in `fetch(_:where:sortedBy:limit:)`.
-        let condition: PredicateSQL? = try predicate.map { (predicate: Predicate<T>) throws -> PredicateSQL in try PredicateSQL(predicate, on: Database.Connection.document) }
-        let table: String = Database.tableName(for: type)
-        for columns: [String] in [(condition?.equalities ?? []) + (condition?.orderings.prefix(1) ?? [])] + (condition?.alternatives ?? []) { container.index(columns, on: table) }
-        for (related, columns): (any (Codable & SendableMetatype).Type, [String]) in condition?.related ?? [] { container.index(columns, on: Database.tableName(for: related)) }
-        return try drafts.connection.withLock { (drafts: inout Database.Connection) throws -> Int in
-            try drafts.snapshot { (drafts: inout Database.Connection) throws -> Int in
-                for (related, _): (any (Codable & SendableMetatype).Type, [String]) in condition?.related ?? [] { _ = try update(related, drafts: &drafts) }
-                return try drafts.count(in: update(type, drafts: &drafts).table, where: condition)
+    ///
+    /// It traps as ``fetch(_:where:sortedBy:limit:)`` does.
+    public func fetchCount<T: Codable & Identifiable & SendableMetatype>(_ type: T.Type, where predicate: Predicate<T>? = nil) -> Int where T.ID: Encodable {
+        read { () throws -> Int in
+            // As in `fetch(_:where:sortedBy:limit:)`.
+            let condition: PredicateSQL? = try predicate.map { (predicate: Predicate<T>) throws -> PredicateSQL in try PredicateSQL(predicate, on: Database.Connection.document) }
+            let table: String = Database.tableName(for: type)
+            for columns: [String] in [(condition?.equalities ?? []) + (condition?.orderings.prefix(1) ?? [])] + (condition?.alternatives ?? []) { container.index(columns, on: table) }
+            for (related, columns): (any (Codable & SendableMetatype).Type, [String]) in condition?.related ?? [] { container.index(columns, on: Database.tableName(for: related)) }
+            return try drafts.connection.withLock { (drafts: inout Database.Connection) throws -> Int in
+                try drafts.snapshot { (drafts: inout Database.Connection) throws -> Int in
+                    for (related, _): (any (Codable & SendableMetatype).Type, [String]) in condition?.related ?? [] { _ = try update(related, drafts: &drafts) }
+                    return try drafts.count(in: update(type, drafts: &drafts).table, where: condition)
+                }
             }
         }
     }

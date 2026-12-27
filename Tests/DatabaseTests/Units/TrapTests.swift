@@ -1,0 +1,158 @@
+import Database
+import Foundation
+import Testing
+
+/// Misuse that stops the app, with a reason that never names the storage. Only a save throws, so everything else that cannot be done
+/// is a mistake to fix in the code.
+@Suite struct TrapTests {
+    struct Author: Codable, Equatable, Identifiable {
+        var id: Int
+        var name: String = ""
+    }
+
+    struct Book: Codable, Equatable, Identifiable {
+        struct Label: Codable, Equatable {
+            var text: String = ""
+            @Reference var designer: Author?
+        }
+
+        var id: Int = 1
+        var title: String = ""
+        var label: Label = Label()
+        @Reference var author: Author?
+        @Reference var editor: Author?
+        @References var readers: [Author]
+
+        var length: Int { title.count }
+    }
+
+    /// A database closed under a context that has a book.
+    static func closed() throws -> (context: Database.Context, book: Book) {
+        let database: Database = try Database()
+        let context: Database.Context = Database.Context(database)
+        let book: Book = Book()
+        context.insert(book)
+        try context.save()
+        try database.close()
+        return (context, book)
+    }
+
+    /// Checks that `result`'s process said why, in words an app's developer knows.
+    static func check(_ result: ExitTest.Result?, says reason: String, _ location: SourceLocation = #_sourceLocation) {
+        let output: String = String(decoding: result?.standardErrorContent ?? [], as: UTF8.self)
+        #expect(output.contains(reason), "\(output)", sourceLocation: location)
+        let line: Substring = output.split(separator: "\n").first { (line: Substring) -> Bool in line.contains(reason) } ?? ""
+        // The line begins with the file, whose name the app never sees in a message of its own.
+        #expect(!(line.components(separatedBy: "Fatal error: ").last ?? "").localizedCaseInsensitiveContains("sql"), "\(line)", sourceLocation: location)
+    }
+
+    // MARK: Fetching
+
+    @Test func aPredicateOfAComputedProperty() async throws {
+        let result: ExitTest.Result? = await #expect(processExitsWith: .failure, observing: [\.standardErrorContent]) {
+            let context: Database.Context = Database.Context(try Database())
+            _ = context.fetch(Book.self, where: #Predicate { $0.length > 2 })
+        }
+        Self.check(result, says: "which is not stored")
+    }
+
+    @Test func aCountByAComputedProperty() async throws {
+        let result: ExitTest.Result? = await #expect(processExitsWith: .failure, observing: [\.standardErrorContent]) {
+            let context: Database.Context = Database.Context(try Database())
+            _ = context.fetchCount(Book.self, where: #Predicate { $0.length > 2 })
+        }
+        Self.check(result, says: "which is not stored")
+    }
+
+    @Test func aSortByAComputedProperty() async throws {
+        let result: ExitTest.Result? = await #expect(processExitsWith: .failure, observing: [\.standardErrorContent]) {
+            let context: Database.Context = Database.Context(try Database())
+            _ = context.fetch(Book.self, sortedBy: [SortDescriptor(\.length)])
+        }
+        Self.check(result, says: "sorts by a value the database cannot order")
+    }
+
+    @Test func aNegativeLimit() async throws {
+        let result: ExitTest.Result? = await #expect(processExitsWith: .failure, observing: [\.standardErrorContent]) {
+            let context: Database.Context = Database.Context(try Database())
+            _ = context.fetch(Book.self, limit: -1)
+        }
+        Self.check(result, says: "negative limit, -1")
+    }
+
+    // MARK: Relationships
+
+    @Test func insertingIntoAValueNotInserted() async throws {
+        let result: ExitTest.Result? = await #expect(processExitsWith: .failure, observing: [\.standardErrorContent]) {
+            let context: Database.Context = Database.Context(try Database())
+            context.insert(Author(id: 1), into: Book().author)
+        }
+        Self.check(result, says: "Insert the value first.")
+    }
+
+    @Test func aCopyInsertedUnderAnotherID() async throws {
+        let result: ExitTest.Result? = await #expect(processExitsWith: .failure, observing: [\.standardErrorContent]) {
+            let context: Database.Context = Database.Context(try Database())
+            let book: Book = Book()
+            context.insert(book)
+            var copy: Book = book
+            copy.id = 2
+            context.insert(copy)
+            _ = context.fetch(copy.author)
+        }
+        Self.check(result, says: "copied under another id. Fetch the value again.")
+    }
+
+    @Test func aValueThatIsNoProperty() async throws {
+        let result: ExitTest.Result? = await #expect(processExitsWith: .failure, observing: [\.standardErrorContent]) {
+            let context: Database.Context = Database.Context(try Database())
+            let author: Author? = Author(id: 1)
+            _ = context.fetch(author)
+        }
+        Self.check(result, says: "is not a @Reference or @References property")
+    }
+
+    @Test func twoPropertiesAtOnce() async throws {
+        let result: ExitTest.Result? = await #expect(processExitsWith: .failure, observing: [\.standardErrorContent]) {
+            let context: Database.Context = Database.Context(try Database())
+            let book: Book = Book()
+            context.insert(book)
+            _ = context.fetch(book.author ?? book.editor)
+        }
+        Self.check(result, says: "reads 2 relationships. Name one")
+    }
+
+    // MARK: A closed database
+
+    @Test func fetchingOnceClosed() async throws {
+        let result: ExitTest.Result? = await #expect(processExitsWith: .failure, observing: [\.standardErrorContent]) {
+            let (context, _): (Database.Context, Book) = try TrapTests.closed()
+            _ = context.fetch(Book.self, id: 1)
+        }
+        Self.check(result, says: "The database is closed.")
+    }
+
+    @Test func countingOnceClosed() async throws {
+        let result: ExitTest.Result? = await #expect(processExitsWith: .failure, observing: [\.standardErrorContent]) {
+            let (context, book): (Database.Context, Book) = try TrapTests.closed()
+            _ = context.fetchCount(book.readers)
+        }
+        Self.check(result, says: "The database is closed.")
+    }
+
+    @Test func insertingOnceClosed() async throws {
+        let result: ExitTest.Result? = await #expect(processExitsWith: .failure, observing: [\.standardErrorContent]) {
+            let (context, book): (Database.Context, Book) = try TrapTests.closed()
+            context.insert(Author(id: 1), into: book.author)
+        }
+        Self.check(result, says: "The database is closed.")
+    }
+
+    @Test func removingOnceClosed() async throws {
+        let result: ExitTest.Result? = await #expect(processExitsWith: .failure, observing: [\.standardErrorContent]) {
+            let (context, book): (Database.Context, Book) = try TrapTests.closed()
+            context.removeAll(from: book.readers)
+        }
+        Self.check(result, says: "The database is closed.")
+    }
+}

@@ -21,14 +21,14 @@ import Versioning
     static func readsValues(_ database: Database) throws {
         let context: Database.Context = Database.Context(database)
         let note: Note = Note(id: "n1", title: "Title")
-        #expect(try context.fetch(Note.self, id: "n1") == nil)
+        #expect(context.fetch(Note.self, id: "n1") == nil)
         database.mainContext.insert(note)
         try database.mainContext.save()
-        #expect(try context.fetch(Note.self, id: "n1") == note)
-        #expect(try context.fetch(Note.self, id: "n2") == nil)
+        #expect(context.fetch(Note.self, id: "n1") == note)
+        #expect(context.fetch(Note.self, id: "n2") == nil)
         database.mainContext.delete(Note.self, id: "n1")
         try database.mainContext.save()
-        #expect(try context.fetch(Note.self, id: "n1") == nil)
+        #expect(context.fetch(Note.self, id: "n1") == nil)
     }
 
     @Test func readsInMemory() throws {
@@ -52,7 +52,7 @@ import Versioning
                 // A sync's download of another device's edit, not committed yet.
                 try connection.insert(try Database.Row(synced: Note(id: "n1", title: "Edited"), tag: Data([1])), into: "Note")
                 // Holding the writer's lock: a read that needed it could not finish.
-                #expect(try context.fetch(Note.self, id: "n1") == note)
+                #expect(context.fetch(Note.self, id: "n1") == note)
                 // So does the first touch, whose base is the last commit.
                 var drafted: Note = note
                 drafted.body = "Drafted"
@@ -60,9 +60,9 @@ import Versioning
             }
             #expect(try context.drafts.fetch(id: .string("n1"), in: "Note")?.base == (try JSONBEncoder().encode(note)))
             // The draft stays isolated until save merges the committed title.
-            #expect(try context.fetch(Note.self, id: "n1") == Note(id: "n1", title: "Title", body: "Drafted"))
+            #expect(context.fetch(Note.self, id: "n1") == Note(id: "n1", title: "Title", body: "Drafted"))
             try context.save()
-            #expect(try context.fetch(Note.self, id: "n1") == Note(id: "n1", title: "Edited", body: "Drafted"))
+            #expect(context.fetch(Note.self, id: "n1") == Note(id: "n1", title: "Edited", body: "Drafted"))
         }
     }
 
@@ -86,12 +86,12 @@ import Versioning
             }
             #expect(inside.wait(timeout: .now() + 5) == .success)
             var read: Note? = nil
-            let elapsed: Duration = try ContinuousClock().measure { read = try context.fetch(Note.self, id: "n1") }
+            let elapsed: Duration = ContinuousClock().measure { read = context.fetch(Note.self, id: "n1") }
             #expect(read == note)
             #expect(elapsed < .seconds(1))
             release.signal()
             #expect(finished.wait(timeout: .now() + 5) == .success)
-            #expect(try context.fetch(Note.self, id: "n1")?.title == "Edited")
+            #expect(context.fetch(Note.self, id: "n1")?.title == "Edited")
         }
     }
 
@@ -102,7 +102,7 @@ import Versioning
             try inbox.insert(json: #"{"id":"n1","title":"Title","body":"","likes":0}"#, id: .string("n1"), tag: TestServer.tag(1), type: TestServer.table)
             try inbox.save()
             let context: Database.Context = Database.Context(database)
-            #expect(try context.fetch(Note.self, id: "n1") == Note(id: "n1", title: "Title"))
+            #expect(context.fetch(Note.self, id: "n1") == Note(id: "n1", title: "Title"))
             #expect(try database.fetch(id: .string("n1"), in: TestServer.table)?.schema == nil)
             #expect(database.connection.withLock { (connection: inout Database.Connection) -> Bool in connection.schemas.isEmpty })
         }
@@ -118,10 +118,6 @@ import Versioning
         try database.close()
         try database.close()
         for context in [main, editor] {
-            #expect(throws: DatabaseError.self) { try context.fetch(Note.self, id: "n2") }
-            #expect(throws: DatabaseError.self) { try context.fetch(Note.self) }
-            #expect(throws: DatabaseError.self) { try context.fetch(Note.self, limit: 0) }
-            #expect(throws: DatabaseError.self) { try context.fetchCount(Note.self) }
             #expect(throws: DatabaseError.self) { try context.fetchPending() }
             #expect(throws: DatabaseError.self) { try context.fetchToken() }
             #expect(throws: DatabaseError.self) { try context.save() }
@@ -144,29 +140,14 @@ import Versioning
         phone.draft(Note(id: "d", title: "C"))
         let context = phone.app
         let order = [SortDescriptor(\Note.title)]
-        #expect(try context.fetchCount(Note.self) == 6)
+        #expect(context.fetchCount(Note.self) == 6)
         for limit in [0, 1, 2, 3, 6, 10, 2] {
-            let page = try context.fetch(Note.self, sortedBy: order, limit: limit)
+            let page = context.fetch(Note.self, sortedBy: order, limit: limit)
             #expect(page.map(\.id) == Array(["f", "g", "d"].prefix(limit)))
-            #expect(try context.fetch(Note.self, limit: limit).count == min(limit, 3))
+            #expect(context.fetch(Note.self, limit: limit).count == min(limit, 3))
         }
         let invalid = #Predicate<Note> { $0.title == "A" }
-        #expect(try context.fetchCount(Note.self, where: invalid) == 3)
-        #expect(try context.fetch(Note.self, where: invalid, sortedBy: order, limit: 1).isEmpty)
-    }
-}
-
-// MARK: Lifetime
-
-extension ReadingTests {
-    /// A context reading an attached container rejects reads once the database is closed.
-    @Test func existingContextRejectsReadsAfterDatabaseClose() throws {
-        let database: Database = try Database()
-        let context: Database.Context = Database.Context(database)
-        context.insert(Note(id: "n1", title: "saved"))
-        try context.save()
-        try database.close()
-        let error: DatabaseError? = #expect(throws: DatabaseError.self) { _ = try context.fetch(Note.self, id: "n1") }
-        #expect(error?.code == DatabaseError.closed.code)
+        #expect(context.fetchCount(Note.self, where: invalid) == 3)
+        #expect(context.fetch(Note.self, where: invalid, sortedBy: order, limit: 1).isEmpty)
     }
 }

@@ -82,7 +82,7 @@ import Versioning
         #expect(try deleting.drafts.fetch(id: .string("n2"), in: "Note") != nil)
 
         // Deleting again settles it as the app chooses: made from the edited value it now sees.
-        #expect(try deleting.fetch(Note.self, id: "n1") == nil)
+        #expect(deleting.fetch(Note.self, id: "n1") == nil)
         deleting.delete(Note.self, id: "n1")
         try deleting.save()
         #expect(try database.fetch(id: .string("n1"), in: "Note") == nil)

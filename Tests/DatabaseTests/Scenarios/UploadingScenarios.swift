@@ -258,7 +258,7 @@ extension Scenarios {
                 try inbox.insert(json: #"{"id":"n1","title":"Latest","body":"Body","likes":0}"#,
                                  id: .string("n1"), tag: TestServer.tag(2), type: TestServer.table)
                 inbox.insert(token: TestServer.tag(2))
-                _ = try inbox.fetchCount(Note.self)
+                _ = inbox.fetchCount(Note.self)
                 try inbox.save()
                 #expect(try phone.note("n1")?.title == "Latest")
                 #expect(try await phone.session.token == TestServer.tag(2))
