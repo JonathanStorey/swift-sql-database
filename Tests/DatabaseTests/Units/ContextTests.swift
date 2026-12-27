@@ -284,7 +284,7 @@ import Versioning
         let person: Person = DatabaseTests.person
         let table: String = Database.tableName(for: Titled.self)
         var row: Database.Row = try Database.Row(person)
-        row.schema = try Database.schema(for: Titled.self).id
+        row.schema = try Database.Schema(for: Titled.self).id
         try database.insert(row, into: table)
         let before: Database.Row? = try database.fetch(id: row.id, in: table)
         #expect(database.mainContext.fetch(Titled.self, id: person.id) == nil)

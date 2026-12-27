@@ -29,7 +29,7 @@ import Versioning
         #expect(stored.ours == (try JSONBEncoder().encode(note)))
         #expect(stored.theirs == nil)
         #expect(stored.base == nil)
-        #expect(stored.schema == (try Database.schema(for: Note.self).id))
+        #expect(stored.schema == (try Database.Schema(for: Note.self).id))
     }
 
     @Test func anEditFromAnOlderValueKeepsWhatChangedSince() throws {

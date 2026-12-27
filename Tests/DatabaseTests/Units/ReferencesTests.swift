@@ -418,7 +418,7 @@ import Versioning
         let json: String = String(decoding: try JSONEncoder().encode(book), as: UTF8.self)
         #expect(!json.contains("tags") && !json.contains("author"))
         #expect(try JSONDecoder().decode(Book.self, from: Data(json.utf8)) == Book(id: book.id, title: "Emma"))
-        #expect(try !Database.schema(for: Book.self).schema.description.contains("tags"))
+        #expect(try !Database.Schema(for: Book.self).json.description.contains("tags"))
     }
 
     // MARK: Both sides

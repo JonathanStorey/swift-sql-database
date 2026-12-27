@@ -98,7 +98,7 @@ import Versioning
         #"{"id":1,"items":[{"key":1,"name":"A","extra":"a"},{"key":1,"name":"B","extra":"b"}],"stops":[]}"#,
     ])
     func brokenStoredDataIsInvalidData(stored json: String) throws {
-        let entry: Database.Schema = try Database.schema(for: Record.self)
+        let entry: Database.Schema = try Database.Schema(for: Record.self)
         let checkout: Data = SQLite().jsonb(json)
         let stored: Database.Row = Database.Row(id: "1", schema: nil, modified: Date(), theirs: checkout, tag: Data([1]))
         var record: Record = Record(id: 1, items: [Entry(id: 1, name: "Edited")], address: Detail(city: "Bergen"), stops: [Detail(city: "Rome")])

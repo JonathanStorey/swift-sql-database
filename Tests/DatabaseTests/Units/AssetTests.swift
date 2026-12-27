@@ -92,16 +92,15 @@ func file(_ bytes: Data) throws -> URL {
         #expect(text.contains(#""attachment":{"type":"string","format":"uri-reference","x-asset":true}"#), "\(text)")
         #expect(!text.contains(#""required""#))
         let directory: URL = URL.temporaryDirectory
-        var types: [String: Database.Schema] = [:]
-        #expect(try Database.schema(for: Attached.self, assetsDirectory: directory, in: &types).assets?.properties == ["attachment": false, "drawing": true])
-        #expect(try Database.schema(for: Person.self, assetsDirectory: directory, in: &types).assets == nil)
+        #expect(try Database.Schema(for: Attached.self, assetsDirectory: directory).assets?.properties == ["attachment": false, "drawing": true])
+        #expect(try Database.Schema(for: Person.self, assetsDirectory: directory).assets == nil)
     }
 
     @Test func anAssetInANestedValueIsRefused() throws {
         struct Folder: Codable {
             var notes: [Attached]
         }
-        #expect(throws: DecodingError.self) { try Database.schema(for: Folder.self) }
+        #expect(throws: DecodingError.self) { try Database.Schema(for: Folder.self) }
     }
 
     @Test func onlyAChecksumIsAName() {

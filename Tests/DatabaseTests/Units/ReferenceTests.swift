@@ -758,10 +758,10 @@ import Versioning
     }
 
     @Test func theSchemaIsThatOfTheTypeWithoutIt() throws {
-        #expect(try Database.schema(for: Book.self).schema == Database.schema(for: PlainBook.self).schema)
-        #expect(try !Database.schema(for: Book.self).relationships.isEmpty)
-        #expect(try Database.schema(for: PlainBook.self).relationships.isEmpty)
-        #expect(try Database.schema(for: Database.Relationship.self).relationships.isEmpty)
+        #expect(try Database.Schema(for: Book.self).json == Database.Schema(for: PlainBook.self).json)
+        #expect(try !Database.Schema(for: Book.self).relationships.isEmpty)
+        #expect(try Database.Schema(for: PlainBook.self).relationships.isEmpty)
+        #expect(try Database.Schema(for: Database.Relationship.self).relationships.isEmpty)
     }
 
     @Test func linkingLeavesTheValueUnchanged() throws {

@@ -20,7 +20,7 @@ import Versioning
         let extra = #"{"depth":[1,2,{"large":18446744073709551615,"text":"hello"}]}"#
         let document = #"{"id":1,"lines":[{"section":1,"number":1,"title":"A","extra":\#(extra)},{"section":2,"number":1,"title":"B","extra":false}]}"#
         let original = try JSONBEncoder().encode(parsing: document)
-        let schema = try Database.schema(for: Page.self)
+        let schema = try Database.Schema(for: Page.self)
         let stored = Database.Row(id: "1", schema: nil, modified: Date(), theirs: original)
         var page = try stored.decode(Page.self)
         page.lines.reverse()
@@ -44,7 +44,7 @@ import Versioning
         let stored = Database.Row(id: "1", schema: nil, modified: Date(), theirs: original)
         var draft = try Database.Row(stored.decode(Page.self))
         draft.base = original
-        #expect(try stored.merging(draft, using: Database.schema(for: Page.self)) == nil)
+        #expect(try stored.merging(draft, using: Database.Schema(for: Page.self)) == nil)
     }
 
     struct Book: Codable, Identifiable {
@@ -67,7 +67,7 @@ import Versioning
         book.pages["first"]?.lines[0].title = "edited"
         var draft = try Database.Row(book)
         draft.base = original
-        let result = try #require(try stored.merging(draft, using: Database.schema(for: Book.self)))
+        let result = try #require(try stored.merging(draft, using: Database.Schema(for: Book.self)))
         let bytes = try #require(result.ours)
         let tree = try JSONBDecoder().decode(JSONRepresentation.self, from: bytes)
         #expect(tree[["pages", "deleted"]] == nil)

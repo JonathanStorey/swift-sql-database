@@ -181,7 +181,7 @@ extension JSONBDecoder {
                     }
                 }
 
-                try append(old.element(at: 0, end: lhs.count, codingPath: []), new.element(at: 0, end: rhs.count, codingPath: []), at: 0, using: entry.schema)
+                try append(old.element(at: 0, end: lhs.count, codingPath: []), new.element(at: 0, end: rhs.count, codingPath: []), at: 0, using: entry.json)
                 return carried ? Data(output.bytes) : nil
             }
         }

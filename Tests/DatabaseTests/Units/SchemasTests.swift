@@ -18,6 +18,11 @@ struct Counter: Codable, Equatable, Identifiable {
     var views: Views
 }
 
+/// Named as a type of Versioning is.
+struct Checksum: Codable {
+    var name: String
+}
+
 /// Inferring a type's schema, and what a context keeps of it.
 @Suite struct SchemasTests {
     @Test func tableNames() {
@@ -27,8 +32,8 @@ struct Counter: Codable, Equatable, Identifiable {
 
     @Test func inferred() throws {
         let schema: JSONSchema = try JSONSchema(for: Person.self)
-        let entry: Database.Schema = try Database.schema(for: Person.self)
-        #expect(entry.schema == schema)
+        let entry: Database.Schema = try Database.Schema(for: Person.self)
+        #expect(entry.json == schema)
         #expect(entry.id == schema.id)
         #expect(entry.table == "Person")
     }
@@ -59,16 +64,28 @@ struct Counter: Codable, Equatable, Identifiable {
     @Test func twoTypesOfOneShapeShareAnIdButNotATable() throws {
         struct Point: Codable { var x: Double; var y: Double }
         struct Size: Codable { var x: Double; var y: Double }
-        let point: Database.Schema = try Database.schema(for: Point.self)
-        let size: Database.Schema = try Database.schema(for: Size.self)
+        let point: Database.Schema = try Database.Schema(for: Point.self)
+        let size: Database.Schema = try Database.Schema(for: Size.self)
         #expect(point.id == size.id)
         #expect(point.table != size.table)
+    }
+
+    /// The module is no part of a table's name, so a type of the app and one of a package would share a table: the second stops the app.
+    @Test func twoTypesOfOneNameCannotBeStored() async throws {
+        #expect(Database.tableName(for: Checksum.self) == Database.tableName(for: Versioning.Checksum.self))
+        let result: ExitTest.Result? = await #expect(processExitsWith: .failure, observing: [\.standardErrorContent]) {
+            let context: Database.Context = Database.Context(try Database())
+            _ = context.learn(Checksum.self)
+            _ = context.learn(Checksum.self)
+            _ = context.learn(Versioning.Checksum.self)
+        }
+        TrapTests.check(result, says: "Versioning.Checksum cannot be stored: another type named Checksum already is.")
     }
 
     @Test func aChangedShapeHasANewId() throws {
         struct Version1: Codable { var name: String }
         struct Version2: Codable { var name: String; var age: Int? }
-        #expect(try Database.schema(for: Version1.self).id != (try Database.schema(for: Version2.self).id))
+        #expect(try Database.Schema(for: Version1.self).id != (try Database.Schema(for: Version2.self).id))
     }
 
     // MARK: Learning
@@ -109,7 +126,7 @@ struct Counter: Codable, Equatable, Identifiable {
     @Test func learningWritesTheMergesThatWaitAndNothingElse() throws {
         let database: Database = try Database()
         let table: String = Database.tableName(for: Counter.self)
-        let schema: UUID = try Database.schema(for: Counter.self).id
+        let schema: UUID = try Database.Schema(for: Counter.self).id
         func encoded(_ id: Int, _ views: Int) throws -> Data { try JSONBEncoder().encode(Counter(id: id, views: Counter.Views(rawValue: views))) }
 
         // As a download or another version of the app leaves them.

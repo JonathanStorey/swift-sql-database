@@ -178,7 +178,7 @@ import Versioning
         try download(original, tag: 2, in: database)
         let row: Database.Row = try #require(try stored(in: database))
         #expect(row.tag == Data([2]))
-        #expect(row.schema == (try Database.schema(for: Tally.self).id))
+        #expect(row.schema == (try Database.Schema(for: Tally.self).id))
     }
 
     @Test func anEditHereWaitsToMerge() throws {

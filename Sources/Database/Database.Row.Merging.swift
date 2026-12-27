@@ -151,8 +151,8 @@ extension Database.Row {
                 // The checkout as the app's type reads it: its schema compares the two as the same value. One the type
                 // cannot read is replaced by the edit.
                 let checkout: JSONRepresentation = try decoder.decode(JSONRepresentation.self, from: ancestor)
-                guard entry.schema.contains(checkout) else { return false }
-                return try entry.schema.reads(checkout, asTheSameAs: decoder.decode(JSONRepresentation.self, from: edited))
+                guard entry.json.contains(checkout) else { return false }
+                return try entry.json.reads(checkout, asTheSameAs: decoder.decode(JSONRepresentation.self, from: edited))
             }()
             // Saving it again still settles a merge with the server that failed.
             if unchanged, failure == nil || base == nil { return nil }
@@ -215,7 +215,7 @@ extension Database.Row {
             let json: JSONRepresentation
             do { json = try decoder.decode(JSONRepresentation.self, from: value) } catch { throw Database.Failure.schemaMismatch }
             // The other side may have added or removed fields the type does not model.
-            let read: (reads: Bool, readsEveryKey: Bool) = entry.schema.reading(json)
+            let read: (reads: Bool, readsEveryKey: Bool) = entry.json.reading(json)
             guard read.reads, entry.identity.matches(json, id: id) else { throw Database.Failure.schemaMismatch }
             // A completed draft holds the fields just carried, which the type does not read, so it is never stamped.
             describes = isMerged && read.readsEveryKey
@@ -319,7 +319,7 @@ extension Database.Row {
         guard needsResolution(using: entry) else { return self }
         return resolve(using: entry, reading: { (bytes: Data, counts: Bool) throws -> (value: JSONRepresentation, readsEveryKey: Bool) in
             let json: JSONRepresentation = try JSONBDecoder().decode(JSONRepresentation.self, from: bytes)
-            let read: (reads: Bool, readsEveryKey: Bool) = entry.schema.reading(json)
+            let read: (reads: Bool, readsEveryKey: Bool) = entry.json.reading(json)
             guard read.reads else { throw Database.Failure.schemaMismatch }
             return (value: json, readsEveryKey: !counts || read.readsEveryKey)
         }, matches: { (json: JSONRepresentation) -> Bool in entry.identity.matches(json, id: id) }, unsettled: { () -> JSONRepresentation? in nil }).row
@@ -443,7 +443,7 @@ extension Database.Row {
     func stampHolds(using entry: Database.Schema) -> Bool {
         guard schema == entry.id, let value else { return true }
         guard let json: JSONRepresentation = try? JSONBDecoder().decode(JSONRepresentation.self, from: value) else { return false }
-        let read: (reads: Bool, readsEveryKey: Bool) = entry.schema.reading(json)
+        let read: (reads: Bool, readsEveryKey: Bool) = entry.json.reading(json)
         return read.reads && read.readsEveryKey && entry.identity.matches(json, id: id)
     }
 }

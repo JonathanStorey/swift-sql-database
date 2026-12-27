@@ -57,7 +57,7 @@ extension MergePreservationTests {
     @Test func checkoutSchemaFollowsBaseUntilSave() async throws {
         let server = TestServer()
         let phone = try TestDevice(server)
-        let known = try Database.schema(for: Note.self).id
+        let known = try Database.Schema(for: Note.self).id
         phone.draft(Note(id: "n1", title: "Local"))
         let created = try #require(try phone.drafts().first)
         #expect(created.base == nil && created.schema == nil)

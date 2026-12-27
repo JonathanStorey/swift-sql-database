@@ -10,8 +10,8 @@ public import Versioning
 extension Database {
     /// What a type says of its relationships: by property, the table of the type each refers to, whether it refers to one
     /// value or to many, the property there it names with `from:`, if any, and what deleting a value does to those it refers to.
-    /// The type each refers to is known by its table alone, whose schema ``Database/schema(for:assetsDirectory:in:)`` infers with
-    /// that of the type that refers to it.
+    /// The type each refers to is known by its table alone, whose schema a context learns with that of
+    /// the type that refers to it.
     typealias RelationshipProperties = [String: (target: String, isToOne: Bool, inverse: String?, deleteRule: DeleteRule)]
 
     /// A relationship as its declaration states it: the type it refers to and its table, whether it refers to one value or to
@@ -47,17 +47,9 @@ extension Database {
     /// - Throws: A ``DatabaseError`` when a `from:` does not name the one plain property that refers back to it, or when a
     ///   `.cascade` could delete a value that belongs to others too.
     static func relationships<T: Decodable>(of type: T.Type) throws -> RelationshipProperties {
-        try relationshipsAndTargets(of: type).relationships
-    }
-
-    /// The relationships of `type`, as ``relationships(of:)`` finds them, and the type each refers to, so that their schemas
-    /// are inferred with its own.
-    static func relationshipsAndTargets<T: Decodable>(of type: T.Type) throws -> (relationships: RelationshipProperties, targets: [any Codable.Type]) {
         let table: String = tableName(for: type)
         var relationships: RelationshipProperties = [:]
-        var targets: [any Codable.Type] = []
         for (property, declaration): (String, Declaration) in try declarations(of: type).properties {
-            targets.append(declaration.type)
             guard let inverse: Inverse = try declaration.inverse?() else {
                 if declaration.deleteRule == .cascade {
                     let isOwner: Bool = try declarations(of: declaration.type).properties.values.contains { (answer: Declaration) throws -> Bool in
@@ -83,7 +75,7 @@ extension Database {
             }
             relationships[property] = (target: declaration.target, isToOne: declaration.isToOne, inverse: inverse.property, deleteRule: .nullify)
         }
-        return (relationships: relationships, targets: targets)
+        return relationships
     }
 
     /// The other side of a relationship: the property, the table of the type it is in, and whether it refers to one value.

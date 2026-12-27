@@ -12,7 +12,7 @@ import Versioning
 @Suite struct ConnectionTests {
     @Test func reconciliationWritesOnlyWhenNeededAndPropagatesStorageErrors() throws {
         let database = try Database()
-        let schema = try Database.schema(for: Note.self)
+        let schema = try Database.Schema(for: Note.self)
         let note = Note(id: "n1", title: "First")
         database.mainContext.insert(note)
         try database.mainContext.save()
@@ -59,7 +59,7 @@ import Versioning
     @Test func rowReadResolvesACopyAndLearningPersistsTheSameDecision() throws {
         let database = try Database()
         let sync = SyncTests()
-        let schema = try Database.schema(for: SyncTests.Tally.self)
+        let schema = try Database.Schema(for: SyncTests.Tally.self)
         var local = sync.original
         local.views.rawValue = 5
         var server = sync.original
