@@ -860,14 +860,13 @@ extension PredicateSQL {
 
     /// Whether `element` is a value's own id, and one of `ids`: `(shown.id IN (SELECT row_key(value) FROM json_each(?1)))`. Nil when it is
     /// not, or when an id among them could equal another row's.
-    fileprivate mutating func isOne(_ element: Any, of ids: [JSONRepresentation]) throws -> String? {
+    fileprivate mutating func isOne(_ element: Any, of ids: [JSONRepresentation], _ list: Data) throws -> String? {
         guard let read = read(element), let (kind, id, _): (Kind, String, Int) = try kind(of: read), case .id = kind, ids.allSatisfy(Self.isKey) else { return nil }
         _ = try stored(read)
-        let keys: [Database.Row.ID] = ids.map { (id: JSONRepresentation) -> Database.Row.ID in Database.Row.ID(id: id) }
-        // Numbers are the keys of their rows as they are, so SQLite reads them without a call for each.
-        let areIntegers: Bool = keys.allSatisfy { (key: Database.Row.ID) -> Bool in Int64(key)?.description == key }
-        arguments.append(areIntegers ? "[\(keys.joined(separator: ","))]" : JSONRepresentation.array(keys.map(JSONRepresentation.string)).description)
-        let test: String = "(\(id) IN (SELECT \(areIntegers ? "value" : "row_key(value)") FROM json_each(?\(arguments.count))))"
+        // SQLite would read a number past `Int64.max` rounded, as a `Double`, so then each id is handed over as text.
+        let isExact: Bool = ids.allSatisfy { (id: JSONRepresentation) -> Bool in if case .number(let text) = id { Int64(text) != nil } else { true } }
+        arguments.append(isExact ? list : JSONRepresentation.array(ids.map { (id: JSONRepresentation) -> JSONRepresentation in .string(Database.Row.ID(id: id)) }).description)
+        let test: String = "(\(id) IN (SELECT row_key(value) FROM json_each(?\(arguments.count))))"
         idTest = test
         return test
     }
@@ -1120,7 +1119,9 @@ extension PredicateSQL {
 
         // The key of the row whose id is the text a relationship holds, as `Database.Connection.bind(_:to:at:)` binds it.
         let key: Int32 = sqlite3_create_function_v2(handle, "row_key", 1, SQLITE_UTF8 | SQLITE_DETERMINISTIC, nil, { context, _, arguments in
-            guard let arguments, let bytes: UnsafePointer<UInt8> = sqlite3_value_text(arguments[0]) else { return sqlite3_result_null(context) }
+            guard let arguments else { return sqlite3_result_null(context) }
+            if sqlite3_value_type(arguments[0]) == SQLITE_INTEGER { return sqlite3_result_value(context, arguments[0]) }
+            guard let bytes: UnsafePointer<UInt8> = sqlite3_value_text(arguments[0]) else { return sqlite3_result_null(context) }
             let text: UnsafeBufferPointer<UInt8> = UnsafeBufferPointer(start: bytes, count: Int(sqlite3_value_bytes(arguments[0])))
             if let id: UUID = UUID(utf8: text, isCaseSensitive: true) {
                 withUnsafeBytes(of: id.uuid) { (bytes: UnsafeRawBufferPointer) -> Void in sqlite3_result_blob(context, bytes.baseAddress, 16, Database.Connection.transient) }
@@ -1744,7 +1745,7 @@ extension PredicateExpressions.SequenceContains: SQLExpression {
     fileprivate func sql(in query: inout PredicateSQL) throws -> String {
         let collation: String = PredicateSQL.collation(RHS.Output.self)
         if let list = (sequence as? any SQLExpression)?.constant, case .array(let constants) = list.json {
-            if let one: String = try query.isOne(element, of: constants) { return one }
+            if let one: String = try query.isOne(element, of: constants, list.jsonb) { return one }
             // `IN` never matches `NULL`, so a list holding `nil` tests for it on its own. The element is written, and
             // binds, once for each.
             let isNil: String = constants.contains(.null) ? "\(try query.sql(element)) IS NULL OR " : ""
