@@ -117,7 +117,7 @@ import Versioning
         }
         try inbox.save()
         #expect(try inbox.fetchPending().isEmpty)
-        #expect(try app.fetch(Author.self, id: 7) == nil)
+        #expect(app.fetch(Author.self, id: 7) == nil)
     }
 
     /// A row with nothing in flight is no upload.
@@ -141,7 +141,7 @@ import Versioning
         let jane: Author = Author(id: 7, name: "Jane")
         let book: Book = Book(title: "Emma")
         app.insert(book)
-        try app.insert(jane, into: book.author)
+        app.insert(jane, into: book.author)
         try app.save()
         let uploads: [Database.Upload] = try upload(as: "1")
         #expect(uploads.count == 3 && uploads.count { $0.relationship != nil } == 1)
@@ -156,7 +156,7 @@ import Versioning
             #expect(uploads.contains { $0.type == end.type && $0.id == end.id })
         }
 
-        try app.remove(jane, from: book.author)
+        app.remove(jane, from: book.author)
         try app.save()
         for isDeletedElsewhere: Bool in [false, true] {
             if isDeletedElsewhere {
@@ -181,8 +181,8 @@ import Versioning
         try inbox.insert(json: #"{"id":7,"name":"Jane"}"#, id: .number("7"), tag: tag, type: "UploadTests.Author")
         try inbox.insert(json: JSONRepresentation(relationship).description, id: .string(relationship.id.uuidString), tag: tag, type: Database.Relationship.table)
         try inbox.save()
-        let fetched: Book = try #require(try app.fetch(Book.self, id: book.id))
-        #expect(try app.fetch(fetched.author) == Author(id: 7, name: "Jane"))
+        let fetched: Book = try #require(app.fetch(Book.self, id: book.id))
+        #expect(app.fetch(fetched.author) == Author(id: 7, name: "Jane"))
     }
 
     /// A record under a relationship's name that is not one is no relationship, rather than an error.

@@ -35,7 +35,7 @@ struct Note: Codable, Equatable, Identifiable, Sendable {
 ///     let server: TestServer = TestServer()
 ///     let phone: TestDevice = try TestDevice(server)
 ///     let mac: TestDevice = try TestDevice(server)
-///     try phone.insert(Note(id: "n1", title: "Groceries"))
+///     phone.insert(Note(id: "n1", title: "Groceries"))
 ///     try await phone.sync()
 ///     try await mac.sync()   // the mac now has the note
 ///

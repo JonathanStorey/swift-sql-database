@@ -58,8 +58,8 @@ extension Benchmarks {
             var found: Int = 0
             let insert: Double = Benchmark.nanoseconds(10) { for value: T in values { context.insert(value) } }
             context.rollback()
-            let single: Double = try Benchmark.nanoseconds(10) { for value: T in values where try context.fetch(T.self, id: value.id) != nil { found += 1 } }
-            let list: Double = try Benchmark.nanoseconds(20) { found += try context.fetch(T.self).count }
+            let single: Double = Benchmark.nanoseconds(10) { for value: T in values where context.fetch(T.self, id: value.id) != nil { found += 1 } }
+            let list: Double = Benchmark.nanoseconds(20) { found += context.fetch(T.self).count }
             #expect(found == 5 * 30 * values.count)
             Benchmark.check("\(name): insert again", nanoseconds: insert / count)
             Benchmark.check("\(name): fetch by id", nanoseconds: single / count)
@@ -82,9 +82,9 @@ extension Benchmarks {
                 let context: Database.Context = Database.Context(try Database())
                 let books: [One] = (0..<1_000).map { One(title: "Book \($0)", pages: $0) }
                 insert = min(insert, Benchmark.nanoseconds(clock.measure { if isTogether { context.insert(books) } else { for book: One in books { context.insert(book) } } }))
-                for (index, book): (Int, One) in books.enumerated() { try context.insert(authors[index % 10], into: book.author) }
+                for (index, book): (Int, One) in books.enumerated() { context.insert(authors[index % 10], into: book.author) }
                 save = min(save, Benchmark.nanoseconds(try clock.measure { try context.save() }))
-                #expect(try context.fetchCount(One.self, where: #Predicate { $0.author != nil }) == books.count)
+                #expect(context.fetchCount(One.self, where: #Predicate { $0.author != nil }) == books.count)
             }
             let name: String = "1,000 with an author \(isTogether ? "together" : "one by one")"
             Benchmark.check("\(name): insert, per value", nanoseconds: insert / 1_000)
@@ -103,18 +103,18 @@ extension Benchmarks {
 
             let name: String = "\(count) pairs"
             let clock: ContinuousClock = ContinuousClock()
-            let link: Duration = try clock.measure { for (first, second): (First, Second) in zip(firsts, seconds) { try context.insert(second, into: first.second) } }
+            let link: Duration = clock.measure { for (first, second): (First, Second) in zip(firsts, seconds) { context.insert(second, into: first.second) } }
             Benchmark.check("\(name): link, per pair", nanoseconds: Benchmark.nanoseconds(link) / Double(count))
             try context.save()
 
             let sample: [Int] = Array(stride(from: 0, to: count, by: count / 100))
             var found: Int = 0
-            let near: Double = try Benchmark.nanoseconds(20) { for index: Int in sample where try context.fetch(firsts[index].second) != nil { found += 1 } }
+            let near: Double = Benchmark.nanoseconds(20) { for index: Int in sample where context.fetch(firsts[index].second) != nil { found += 1 } }
             Benchmark.check("\(name): fetch(first.second)", nanoseconds: near / 100)
-            let far: Double = try Benchmark.nanoseconds(20) { for index: Int in sample where try context.fetch(seconds[index].first) != nil { found += 1 } }
+            let far: Double = Benchmark.nanoseconds(20) { for index: Int in sample where context.fetch(seconds[index].first) != nil { found += 1 } }
             Benchmark.check("\(name): fetch(second.first)", nanoseconds: far / 100)
             // The part of each that is reading the value itself, from as large a table.
-            let byID: Double = try Benchmark.nanoseconds(20) { for index: Int in sample where try context.fetch(Second.self, id: seconds[index].id) != nil { found += 1 } }
+            let byID: Double = Benchmark.nanoseconds(20) { for index: Int in sample where context.fetch(Second.self, id: seconds[index].id) != nil { found += 1 } }
             Benchmark.check("\(name): fetch(Second.self, id:)", nanoseconds: byID / 100)
             #expect(found == 3 * 5 * 20 * sample.count)
 
@@ -122,7 +122,7 @@ extension Benchmarks {
             let swap: Double = try Benchmark.nanoseconds(1) {
                 turn += 1
                 for index: Int in sample {
-                    try context.insert(firsts[(index + turn) % count], into: seconds[index].first)
+                    context.insert(firsts[(index + turn) % count], into: seconds[index].first)
                     try context.save()
                 }
             }
@@ -152,12 +152,12 @@ extension Benchmarks {
             for owner: Owner in owners { context.insert(owner) }
             let items: [Item] = (0..<count).map { Item(title: "Item \($0)", pages: $0) }
             for item: Item in items { context.insert(item) }
-            try context.insert(items[0], into: owners[0].items)
+            context.insert(items[0], into: owners[0].items)
             try context.save()
 
             let name: String = "Lists of \(size)"
             let clock: ContinuousClock = ContinuousClock()
-            let add: Duration = try clock.measure { for (index, item) in items.enumerated() { try context.insert(item, into: owners[index / size].items) } }
+            let add: Duration = clock.measure { for (index, item) in items.enumerated() { context.insert(item, into: owners[index / size].items) } }
             Benchmark.check("\(name): add, per value", nanoseconds: Benchmark.nanoseconds(add) / Double(count))
             let save: Duration = try clock.measure { try context.save() }
             Benchmark.check("\(name): save, per value", nanoseconds: Benchmark.nanoseconds(save) / Double(count))
@@ -166,19 +166,19 @@ extension Benchmarks {
             let sample: ArraySlice<Owner> = owners.prefix(max(1, 1_000 / size))
             let each: Double = Double(sample.count * size)
             var found: Int = 0
-            let fetch: Double = try Benchmark.nanoseconds(3) { for owner: Owner in sample { found += try context.fetch(owner.items).count } }
+            let fetch: Double = Benchmark.nanoseconds(3) { for owner: Owner in sample { found += context.fetch(owner.items).count } }
             #expect(found == 5 * 3 * sample.count * size)
             Benchmark.check("\(name): fetch(owner.items), per value", nanoseconds: fetch / each)
-            let together: Double = try Benchmark.nanoseconds(3) { found += try context.fetch(\.items, of: Array(sample)).count }
+            let together: Double = Benchmark.nanoseconds(3) { found += context.fetch(\.items, of: Array(sample)).count }
             Benchmark.check("\(name): fetch(\\.items, of: owners), per value", nanoseconds: together / each)
-            let counted: Double = try Benchmark.nanoseconds(3) { for owner: Owner in sample { found += try context.fetchCount(owner.items) } }
+            let counted: Double = Benchmark.nanoseconds(3) { for owner: Owner in sample { found += context.fetchCount(owner.items) } }
             Benchmark.check("\(name): fetchCount(owner.items), per value", nanoseconds: counted / each)
 
             // The owners of a hundred rows on screen.
             let rows: [Item] = stride(from: 0, to: count, by: count / 100).map { (index: Int) -> Item in items[index] }
-            let one: Double = try Benchmark.nanoseconds(10) { for row: Item in rows where try context.fetch(row.owner) != nil { found += 1 } }
+            let one: Double = Benchmark.nanoseconds(10) { for row: Item in rows where context.fetch(row.owner) != nil { found += 1 } }
             Benchmark.check("\(name): 100 owners, fetch(item.owner) each", nanoseconds: one)
-            let all: Double = try Benchmark.nanoseconds(10) { found += try context.fetch(\.owner, of: rows).count }
+            let all: Double = Benchmark.nanoseconds(10) { found += context.fetch(\.owner, of: rows).count }
             Benchmark.check("\(name): 100 owners, fetch(\\.owner, of: items)", nanoseconds: all)
         }
 
@@ -211,30 +211,30 @@ extension Benchmarks {
             let articles: [Article] = (0..<size).map { (index: Int) -> Article in Article(title: "Article \(index)") }
             for (index, article): (Int, Article) in articles.enumerated() {
                 context.insert(article)
-                try context.insert([shared, Topic(name: "\(index)")], into: article.topics)
+                context.insert([shared, Topic(name: "\(index)")], into: article.topics)
             }
             // One more, so the shared topic is looked up as an orphan and stays.
             let article: Article = Article(title: "Other")
             context.insert(article)
-            try context.insert([shared], into: article.topics)
+            context.insert([shared], into: article.topics)
             context.insert(magazine)
-            for article: Article in articles { try context.insert(article, into: magazine.articles) }
+            for article: Article in articles { context.insert(article, into: magazine.articles) }
             try context.save()
 
             let name: String = "Magazine of \(size)"
             let clock: ContinuousClock = ContinuousClock()
             var removal: Duration = .zero
             for article: Article in articles.prefix(50) {
-                try context.remove(shared, from: article.topics)
+                context.remove(shared, from: article.topics)
                 removal += try clock.measure { try context.save() }
             }
             Benchmark.check("\(name): remove a shared topic, save", nanoseconds: Benchmark.nanoseconds(removal) / 50)
             context.delete(Magazine.self, id: magazine.id)
             let deletion: Duration = try clock.measure { try context.save() }
             Benchmark.check("\(name): delete with its articles, save, per article", nanoseconds: Benchmark.nanoseconds(deletion) / Double(size))
-            #expect(try context.fetchCount(Article.self) == 1)
-            #expect(try context.fetchCount(Topic.self) == 1)
-            #expect(try context.fetchCount(Database.Relationship.self) == 1)
+            #expect(context.fetchCount(Article.self) == 1)
+            #expect(context.fetchCount(Topic.self) == 1)
+            #expect(context.fetchCount(Database.Relationship.self) == 1)
         }
 
         struct Note: Codable, Equatable, Identifiable, Sendable {
@@ -271,26 +271,26 @@ extension Benchmarks {
                 let others: [Label] = (index % 4 == 0 ? [labels[0]] : []) + (index % 100 == 1 ? [labels[1]] : []) + (index % 50 == 4 ? [labels[2 + (index + 1) % 200], labels[2 + (index + 2) % 200]] : [])
                 let note: Note = Note(title: "Note \(index)", date: Double(index &* 7_919 % count))
                 context.insert(note)
-                if index % 50 != 3 { try context.insert(writers[index % writers.count], into: note.writer) }
-                try context.insert(others + [labels[2 + index % 200]], into: note.labels)
+                if index % 50 != 3 { context.insert(writers[index % writers.count], into: note.writer) }
+                context.insert(others + [labels[2 + index % 200]], into: note.labels)
             }
             try context.save()
 
             let newest: [SortDescriptor<Note>] = [SortDescriptor(\.date, order: .reverse)]
             let (common, rare, writer): (Label, Label, Writer) = (labels[0], labels[1], writers[writers.count / 2])
             let (name, label): (String, String) = (writer.name, rare.name)
-            let ids: [UUID] = try context.fetch(Note.self, limit: 50).map(\.id)
+            let ids: [UUID] = context.fetch(Note.self, limit: 50).map(\.id)
             let id: UUID = ids[25]
             var found: Int = 0
             func measure(_ title: String, _ predicate: Predicate<Note>, expecting expected: Int, limit: Int? = nil, times: Int = 3) throws {
-                let first: Int = try context.fetch(Note.self, where: predicate, sortedBy: limit == nil ? [] : newest, limit: limit).count
+                let first: Int = context.fetch(Note.self, where: predicate, sortedBy: limit == nil ? [] : newest, limit: limit).count
                 #expect(first == expected, "\(title)")
-                let time: Double = try Benchmark.nanoseconds(times) { found += try context.fetch(Note.self, where: predicate, sortedBy: limit == nil ? [] : newest, limit: limit).count }
+                let time: Double = Benchmark.nanoseconds(times) { found += context.fetch(Note.self, where: predicate, sortedBy: limit == nil ? [] : newest, limit: limit).count }
                 Benchmark.check("\(count) notes: \(title)", nanoseconds: time)
             }
             func measureCount(_ title: String, _ predicate: Predicate<Note>, expecting expected: Int) throws {
-                #expect(try context.fetchCount(Note.self, where: predicate) == expected, "count \(title)")
-                let time: Double = try Benchmark.nanoseconds(1) { found += try context.fetchCount(Note.self, where: predicate) }
+                #expect(context.fetchCount(Note.self, where: predicate) == expected, "count \(title)")
+                let time: Double = Benchmark.nanoseconds(1) { found += context.fetchCount(Note.self, where: predicate) }
                 Benchmark.check("\(count) notes: count \(title)", nanoseconds: time)
             }
             let translate: Double = try Benchmark.nanoseconds(1_000) { found += try PredicateSQL(#Predicate<Note> { $0.writer?.name == name }, on: Database.Connection.document).arguments.count }
@@ -330,12 +330,12 @@ extension Benchmarks {
             let books: [One] = (0..<count).map { One(title: "Book \($0)", pages: $0) }
             for book: One in books { context.insert(book) }
             // Makes the table of links, so no step pays for its first use.
-            try context.insert(authors[0], into: books[0].author)
+            context.insert(authors[0], into: books[0].author)
             try context.save()
 
             let name: String = "\(count) links"
             let each: Double = Double(count)
-            let link: Duration = try clock.measure { for (index, book) in books.enumerated() { try context.insert(authors[index % 100], into: book.author) } }
+            let link: Duration = clock.measure { for (index, book) in books.enumerated() { context.insert(authors[index % 100], into: book.author) } }
             Benchmark.check("\(name): link, per link", nanoseconds: Benchmark.nanoseconds(link) / each)
             let save: Duration = try clock.measure { try context.save() }
             Benchmark.check("\(name): save, per link", nanoseconds: Benchmark.nanoseconds(save) / each)
@@ -343,22 +343,22 @@ extension Benchmarks {
             // A hundred books across the store, so no lookup is of what the last one read.
             let sample: [One] = stride(from: 0, to: count, by: count / 100).map { (index: Int) -> One in books[index] }
             var found: Int = 0
-            let fetch: Double = try Benchmark.nanoseconds(20) { for book: One in sample where try context.fetch(book.author) != nil { found += 1 } }
+            let fetch: Double = Benchmark.nanoseconds(20) { for book: One in sample where context.fetch(book.author) != nil { found += 1 } }
             #expect(found == 5 * 20 * sample.count)
             Benchmark.check("\(name): fetch(book.author)", nanoseconds: fetch / 100)
-            let byID: Double = try Benchmark.nanoseconds(20) { for author: Author in authors where try context.fetch(Author.self, id: author.id) != nil { found += 1 } }
+            let byID: Double = Benchmark.nanoseconds(20) { for author: Author in authors where context.fetch(Author.self, id: author.id) != nil { found += 1 } }
             Benchmark.check("\(name): fetch(Author.self, id:)", nanoseconds: byID / 100)
 
             var turn: Int = 0
             let replace: Double = try Benchmark.nanoseconds(1) {
                 turn += 1
                 for (index, book) in sample.enumerated() {
-                    try context.insert(authors[(index + turn) % 100], into: book.author)
+                    context.insert(authors[(index + turn) % 100], into: book.author)
                     try context.save()
                 }
             }
             Benchmark.check("\(name): replace and save, one per save", nanoseconds: replace / 100)
-            #expect(try context.fetchCount(Database.Relationship.self) == count)
+            #expect(context.fetchCount(Database.Relationship.self) == count)
 
             // An author no book refers to, then those every hundredth book does.
             let strangers: [Author] = (0..<100).map { Author(name: "Stranger \($0)") }
@@ -368,7 +368,7 @@ extension Benchmarks {
             Benchmark.check("\(name): delete a value with no links", nanoseconds: Benchmark.nanoseconds(unlinked) / 100)
             let linked: Duration = try clock.measure { for author: Author in authors { context.delete(Author.self, id: author.id) }; try context.save() }
             Benchmark.check("\(name): delete the authors, per link", nanoseconds: Benchmark.nanoseconds(linked) / each)
-            #expect(try context.fetchCount(Database.Relationship.self) == 0)
+            #expect(context.fetchCount(Database.Relationship.self) == 0)
         }
     }
 }

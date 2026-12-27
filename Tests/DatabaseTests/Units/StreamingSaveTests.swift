@@ -32,13 +32,13 @@ import CSQLite
         }
         try execute("CREATE TEMP TRIGGER reject BEFORE UPDATE ON _server BEGIN SELECT RAISE(ABORT,'stop'); END")
         #expect(throws: DatabaseError.self) { try inbox.save() }
-        #expect(try reader.fetchCount(Note.self) == 0)
+        #expect(reader.fetchCount(Note.self) == 0)
         #expect(try db.fetch(id: .string("other"), in: "Other") == nil)
         #expect(try reader.fetchToken() == Data([1]))
 
         try execute("DROP TRIGGER reject")
         try inbox.save()
-        #expect(try reader.fetch(Note.self).map(\.id).sorted() == ["local", "remote"])
+        #expect(reader.fetch(Note.self).map(\.id).sorted() == ["local", "remote"])
         #expect(try db.fetch(id: .string("remote"), in: "Note")?.schema != nil)
         #expect(try db.fetch(id: .string("other"), in: "Other")?.tag == Data([2]))
         #expect(try reader.fetchToken() == Data([2]))
@@ -58,7 +58,7 @@ import CSQLite
         DispatchQueue.concurrentPerform(iterations: writers.count) { index in
             do { try writers[index].save() } catch { Issue.record(error) }
         }
-        let ids = try db.mainContext.fetch(Note.self).map(\.id)
+        let ids = db.mainContext.fetch(Note.self).map(\.id)
         let expected = writers.indices.flatMap { index in (0..<100).map { "\(index)-\($0)" } }
         #expect(ids.sorted() == expected.sorted())
         // One token per database: the last save's.

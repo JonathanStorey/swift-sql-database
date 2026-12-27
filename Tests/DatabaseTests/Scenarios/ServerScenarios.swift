@@ -50,24 +50,24 @@ import Testing
 
         let book: Book = Book(title: "Emma")
         mine.insert(book)
-        try mine.insert(ann, into: book.author)
-        try mine.insert([Tag(id: "9"), Tag(id: "10")], into: book.tags)
+        mine.insert(ann, into: book.author)
+        mine.insert([Tag(id: "9"), Tag(id: "10")], into: book.tags)
         mine.insert(bob)
         try mine.save()
         try await phone.sync()
         try await pad.sync()
-        let read: Book = try #require(try theirs.fetch(Book.self, id: book.id))
+        let read: Book = try #require(theirs.fetch(Book.self, id: book.id))
         #expect(read.title == "Emma")
-        #expect(try theirs.fetch(read.author) == ann)
-        #expect(try theirs.fetch(read.tags) == [Tag(id: "9"), Tag(id: "10")])
+        #expect(theirs.fetch(read.author) == ann)
+        #expect(theirs.fetch(read.tags) == [Tag(id: "9"), Tag(id: "10")])
 
         // Each changes the same book, and one its author, a tag and the author no one needs any more.
         var edited: Book = read
         edited.pages = 400
         theirs.insert(edited)
-        try theirs.insert(bob, into: edited.author)
-        try theirs.remove(Tag(id: "9"), from: edited.tags)
-        try theirs.insert(Tag(id: "11"), into: edited.tags)
+        theirs.insert(bob, into: edited.author)
+        theirs.remove(Tag(id: "9"), from: edited.tags)
+        theirs.insert(Tag(id: "11"), into: edited.tags)
         theirs.delete(Author.self, id: ann.id)
         try theirs.save()
         var retitled: Book = book
@@ -77,11 +77,11 @@ import Testing
         for database: Database in [pad, phone, pad, phone] { try await database.sync() }
 
         for context: Database.Context in [mine, theirs] {
-            let last: Book = try #require(try context.fetch(Book.self, id: book.id))
+            let last: Book = try #require(context.fetch(Book.self, id: book.id))
             #expect(last.title == "Emma, a novel" && last.pages == 400)
-            #expect(try context.fetch(last.author) == bob)
-            #expect(try context.fetch(last.tags) == [Tag(id: "10"), Tag(id: "11")])
-            #expect(try context.fetch(Author.self) == [bob])
+            #expect(context.fetch(last.author) == bob)
+            #expect(context.fetch(last.tags) == [Tag(id: "10"), Tag(id: "11")])
+            #expect(context.fetch(Author.self) == [bob])
         }
 
         // Nothing is left to send, and nothing goes back and forth.
@@ -97,14 +97,14 @@ import Testing
         let book: Book = Book(title: "Emma")
         context.insert(book)
         try context.save()
-        try context.insert(ann, into: book.author)
+        context.insert(ann, into: book.author)
         try context.save()
         try await phone.sync()
         #expect(service.log().last == "insert author")
 
         context.delete(Author.self, id: ann.id)
         try context.save()
-        try context.insert(bob, into: book.author)
+        context.insert(bob, into: book.author)
         try context.save()
         try await phone.sync()
         #expect(service.log() == ["insert ServerScenarios.Author", "insert author", "delete author", "delete ServerScenarios.Author"])
@@ -116,16 +116,16 @@ import Testing
         let context: Database.Context = Database.Context(phone)
         let book: Book = Book(title: "Emma")
         context.insert(book)
-        try context.insert([Tag(id: "a")], into: book.tags)
+        context.insert([Tag(id: "a")], into: book.tags)
         try context.save()
         try await phone.sync()
-        try context.insert(Tag(id: "b"), into: book.tags)
+        context.insert(Tag(id: "b"), into: book.tags)
         try context.save()
         let type: String = "ServerScenarios.Book"
         service.write(#"{"id":"c"}"#, id: "c", type: "ServerScenarios.Tag")
         service.write(service.json(book.id.uuidString, type: type), id: book.id.uuidString, type: type, columns: ["tags": [.init(type: "ServerScenarios.Tag", id: "c")]])
         try await phone.sync()
-        #expect(Set(try context.fetch(book.tags).map(\.id)) == ["b", "c"])
+        #expect(Set(context.fetch(book.tags).map(\.id)) == ["b", "c"])
         #expect(service.with { $0.records[.init(type: type, id: book.id.uuidString)]?.columns["tags"]?.map(\.id) } == ["c", "b"])
     }
 
@@ -145,18 +145,18 @@ import Testing
         let ids: [UUID] = (1...3).map { (index: Int) -> UUID in UUID(uuidString: "00000000-0000-0000-0000-00000000000\(index)")! }
         /// Gives the server's or the app's version of each value that waits for the app: what it shows, or one written anew.
         func resolve(_ context: Database.Context) throws {
-            for id: Int in try context.failures(of: Author.self).keys.sorted() { context.insert(Author(id: id, name: "Kept")) }
-            for id: String in try context.failures(of: Tag.self).keys.sorted() { context.insert(Tag(id: id)) }
-            for id: UUID in try context.failures(of: Book.self).keys.sorted(by: { $0.uuidString < $1.uuidString }) {
-                context.insert(try context.fetch(Book.self, id: id) ?? Book(id: id, title: "Kept"))
+            for id: Int in context.failures(of: Author.self).keys.sorted() { context.insert(Author(id: id, name: "Kept")) }
+            for id: String in context.failures(of: Tag.self).keys.sorted() { context.insert(Tag(id: id)) }
+            for id: UUID in context.failures(of: Book.self).keys.sorted(by: { $0.uuidString < $1.uuidString }) {
+                context.insert(context.fetch(Book.self, id: id) ?? Book(id: id, title: "Kept"))
             }
             try context.save()
         }
         /// Every book as the app sees it, with the author and the tags it shows.
         func library(_ context: Database.Context) throws -> [String] {
             try context.fetch(Book.self, sortedBy: [SortDescriptor(\.title), SortDescriptor(\.pages)]).map { (book: Book) throws -> String in
-                let tags: [String] = try context.fetch(book.tags).map(\.id).sorted()
-                return "\(book.id) \(book.title) \(book.pages) \(try context.fetch(book.author)?.id ?? 0) \(tags)"
+                let tags: [String] = context.fetch(book.tags).map(\.id).sorted()
+                return "\(book.id) \(book.title) \(book.pages) \(context.fetch(book.author)?.id ?? 0) \(tags)"
             }.sorted() + context.fetch(Author.self).map { "\($0.id) \($0.name)" }.sorted() + context.fetch(Tag.self).map(\.id).sorted()
         }
 
@@ -166,7 +166,7 @@ import Testing
             let tag: Tag = Tag(id: ["a", "b", "7"].randomElement(using: &random)!)
             let id: UUID = ids.randomElement(using: &random)!
             try resolve(context)
-            var book: Book = try context.fetch(Book.self, id: id) ?? Book(id: id, title: "Made at \(step)")
+            var book: Book = context.fetch(Book.self, id: id) ?? Book(id: id, title: "Made at \(step)")
             switch Int.random(in: 0..<14, using: &random) {
             case 0:
                 book.title = "Titled at \(step)"
@@ -176,12 +176,12 @@ import Testing
                 context.insert(book)
             case 2, 3:
                 context.insert(book)
-                try context.insert(author, into: book.author)
+                context.insert(author, into: book.author)
             case 4, 5:
                 context.insert(book)
-                try context.insert(tag, into: book.tags)
-            case 6: if let book: Book = try context.fetch(Book.self, id: id), let author: Author = try context.fetch(book.author) { try context.remove(author, from: book.author) }
-            case 7: if let book: Book = try context.fetch(Book.self, id: id), let tag: Tag = try context.fetch(book.tags).first { try context.remove(tag, from: book.tags) }
+                context.insert(tag, into: book.tags)
+            case 6: if let book: Book = context.fetch(Book.self, id: id), let author: Author = context.fetch(book.author) { context.remove(author, from: book.author) }
+            case 7: if let book: Book = context.fetch(Book.self, id: id), let tag: Tag = context.fetch(book.tags).first { context.remove(tag, from: book.tags) }
             case 8: context.delete(Author.self, id: author.id)
             case 9: context.delete(Tag.self, id: tag.id)
             case 10: context.delete(Book.self, id: id)
@@ -203,10 +203,10 @@ import Testing
         _ = service.log()
         for (database, context): (Database, Database.Context) in devices {
             try await database.sync()
-            #expect(try context.failures(of: Book.self).isEmpty && context.failures(of: Author.self).isEmpty && context.failures(of: Tag.self).isEmpty)
+            #expect(context.failures(of: Book.self).isEmpty && context.failures(of: Author.self).isEmpty && context.failures(of: Tag.self).isEmpty)
         }
         #expect(service.log().isEmpty)
-        #expect(Set(service.live.filter { $0.type == "ServerScenarios.Book" }.map(\.id)) == Set(try devices[0].context.fetch(Book.self).map(\.id.uuidString)))
+        #expect(Set(service.live.filter { $0.type == "ServerScenarios.Book" }.map(\.id)) == Set(devices[0].context.fetch(Book.self).map(\.id.uuidString)))
     }
 
     // MARK: Failures
@@ -234,7 +234,7 @@ import Testing
         try context.save()
         service.refuseNextSave(of: "7", with: .permissionDenied, type: "ServerScenarios.Author")
         try await phone.sync()
-        #expect(try context.failure(of: Author.self, id: 7) == .permissionDenied)
+        #expect(context.failure(of: Author.self, id: 7) == .permissionDenied)
         #expect(service.json("8", type: "ServerScenarios.Author") != nil)
         _ = service.log()
         try await phone.sync()
@@ -329,7 +329,7 @@ import Testing
                 batch.delete(type: "_server", id: "1", tag: Data())
             }
         }
-        #expect(try context.fetch(Author.self).isEmpty)
+        #expect(context.fetch(Author.self).isEmpty)
         #expect(try await session.token == nil)
         _ = database
     }
@@ -347,8 +347,8 @@ import Testing
             batch.insert(token: Data("2".utf8))
         }
         #expect(try await session.token == Data("2".utf8))
-        #expect(try context.failures(of: Author.self) == [7: .invalidData, 9: .invalidData])
-        #expect(try context.fetch(Author.self, sortedBy: [SortDescriptor(\.id)]) == [ann, bob])
+        #expect(context.failures(of: Author.self) == [7: .invalidData, 9: .invalidData])
+        #expect(context.fetch(Author.self, sortedBy: [SortDescriptor(\.id)]) == [ann, bob])
         #expect(try await session.uploads().isEmpty)
 
         // The app's next save replaces what could not be read, and the same version as before settles it too.
@@ -361,8 +361,8 @@ import Testing
             batch.insert(json: #"{"id":7,"name":"Ann"}"#, type: author, id: "7", tag: Data("3".utf8))
         }
         #expect(try await session.uploads().isEmpty)
-        #expect(try context.failures(of: Author.self).isEmpty)
-        #expect(try context.fetchCount(Author.self) == 3)
+        #expect(context.failures(of: Author.self).isEmpty)
+        #expect(context.fetchCount(Author.self) == 3)
 
         // A value with a change of its own keeps it, whether it was sent or not, and sends the app's next one.
         for isSent: Bool in [false, true] {
@@ -372,8 +372,8 @@ import Testing
             let tag: Data = Data("4 \(isSent)".utf8)
             try await session.transaction { $0.insert(json: json, type: author, id: "8", tag: tag) }
             if isSent { try await session.transaction { $0.insert(.conflict, for: sent[0]) } }
-            #expect(try context.fetch(Author.self, id: 8)?.name == "Bobby \(isSent)")
-            #expect(try context.failure(of: Author.self, id: 8) == .invalidData)
+            #expect(context.fetch(Author.self, id: 8)?.name == "Bobby \(isSent)")
+            #expect(context.failure(of: Author.self, id: 8) == .invalidData)
             #expect(try await session.uploads().isEmpty)
             context.insert(Author(id: 8, name: "Robert"))
             try context.save()
@@ -388,7 +388,7 @@ import Testing
         }
         try await session.transaction { $0.removeTags() }
         #expect(try await session.uploads().map(\.id).sorted() == ["7", "8", "9"])
-        #expect(try context.failures(of: Author.self).isEmpty)
+        #expect(context.failures(of: Author.self).isEmpty)
         _ = database
     }
 
@@ -402,9 +402,9 @@ import Testing
         try context.save()
         let upload: Database.Upload = try #require(try await session.uploads().first)
         try await session.transaction { $0.insert(answer, for: upload) }
-        #expect(try context.failure(of: Author.self, id: 7)?.rawValue == text)
+        #expect(context.failure(of: Author.self, id: 7)?.rawValue == text)
         #expect(try await session.uploads().isEmpty)
-        #expect(try context.fetch(Author.self) == [ann])
+        #expect(context.fetch(Author.self) == [ann])
         _ = database
     }
 
@@ -423,7 +423,7 @@ import Testing
             batch.insert(json: #"{"id":"\#(upload.id)","title":"Emma, a novel","pages":1}"#, type: upload.type, id: upload.id, tag: Data("2".utf8))
             if !answerFirst { batch.insert(.conflict, for: upload) }
         }
-        let book: Book = try #require(try context.fetch(Book.self).first)
+        let book: Book = try #require(context.fetch(Book.self).first)
         #expect(book.title == "Emma, a novel" && book.pages == 2)
         let next: Database.Upload = try #require(try await session.uploads().first)
         guard case .update(_, let tag) = next.change else { Issue.record("Not an update"); return }
@@ -443,8 +443,8 @@ import Testing
             batch.insert(json: #"{"id":7,"name":"Ann"}"#, type: "ServerScenarios.Author", id: "7", tag: Data("1".utf8))
             batch.insert(json: #"{"id":"7"}"#, type: "ServerScenarios.Tag", id: "7", tag: Data("1".utf8))
         }
-        #expect(try context.fetch(Author.self, id: 7) == ann)
-        #expect(try context.fetch(Tag.self, id: "7") == Tag(id: "7"))
+        #expect(context.fetch(Author.self, id: 7) == ann)
+        #expect(context.fetch(Tag.self, id: "7") == Tag(id: "7"))
         context.insert(Page(number: 3))
         try context.save()
         let upload: Database.Upload = try #require(try await session.uploads().first)
@@ -452,14 +452,14 @@ import Testing
             batch.insert(.saved(tag: Data("1".utf8)), for: upload)
             batch.insert(json: #"{"number":4}"#, type: upload.type, id: "4", tag: Data("1".utf8))
         }
-        #expect(try context.fetch(Page.self, id: 4) == Page(number: 4))
+        #expect(context.fetch(Page.self, id: 4) == Page(number: 4))
         try await session.transaction { (batch: inout Database.Batch) throws -> Void in
             for (type, id): (String, String) in [("ServerScenarios.Author", "7"), ("ServerScenarios.Tag", "7"), (upload.type, "4"), (upload.type, "5")] {
                 batch.delete(type: type, id: id, tag: Data("2".utf8))
             }
         }
-        #expect(try context.fetch(Author.self).isEmpty && context.fetch(Tag.self).isEmpty)
-        #expect(try context.fetch(Page.self) == [Page(number: 3)])
+        #expect(context.fetch(Author.self).isEmpty && context.fetch(Tag.self).isEmpty)
+        #expect(context.fetch(Page.self) == [Page(number: 3)])
     }
 
     // MARK: Tokens, tags and names
@@ -499,7 +499,7 @@ import Testing
             batch.insert(token: Data("3".utf8))
         }
         #expect(try await session.token == Data("3".utf8))
-        #expect(try context.fetch(Author.self) == [ann])
+        #expect(context.fetch(Author.self) == [ann])
         _ = database
     }
 
@@ -518,17 +518,17 @@ import Testing
             try context.save()
             try await database.sync()
             // Each launch reads the same as the app left it.
-            #expect(try context.fetch(Note.self, id: "n") == note)
-            let read: Book = try #require(try context.fetch(Book.self, id: book.id))
-            #expect(try context.fetch(read.author) == ann && context.fetch(read.tags) == [Tag(id: "a")])
+            #expect(context.fetch(Note.self, id: "n") == note)
+            let read: Book = try #require(context.fetch(Book.self, id: book.id))
+            #expect(context.fetch(read.author) == ann && context.fetch(read.tags) == [Tag(id: "a")])
             try database.close()
             return service.log()
         }
         let count: Int = try await launch(first) { (context: Database.Context) throws -> Void in
             context.insert(note)
             context.insert(book)
-            try context.insert(ann, into: book.author)
-            try context.insert(Tag(id: "a"), into: book.tags)
+            context.insert(ann, into: book.author)
+            context.insert(Tag(id: "a"), into: book.tags)
         }.count
         #expect(count == 6)
         // The same server again sends nothing.
@@ -558,7 +558,7 @@ import Testing
             try context.save()
             try await database.sync()
             defer { try? database.close() }
-            return try context.fetch(Note.self, sortedBy: [SortDescriptor(\.id)])
+            return context.fetch(Note.self, sortedBy: [SortDescriptor(\.id)])
         }
         _ = try await launch(service) { $0.insert(Note(id: "a", title: "A", likes: 5)); $0.insert(Note(id: "b", title: "B")) }
         service.write(#"{"id":"a","title":"Elsewhere","body":"","likes":6}"#, id: "a", type: "Note")

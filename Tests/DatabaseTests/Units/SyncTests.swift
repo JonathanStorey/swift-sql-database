@@ -65,7 +65,7 @@ import Versioning
 
     /// Tally 1 as the app reads it, through the main context: settled in memory, never written.
     func fetch(in database: Database) throws -> Tally? {
-        try database.mainContext.fetch(Tally.self, id: 1)
+        database.mainContext.fetch(Tally.self, id: 1)
     }
 
     /// The stored row of tally 1.
@@ -677,7 +677,7 @@ extension SyncTests {
             try context.insert(json: #"{"remote_key":"a"}"#, id: .string(key), tag: Data([1]), type: table)
         }
         try context.save()
-        #expect(try context.fetch(ComputedRecord.self).map(\.id) == ["record-a"])
+        #expect(context.fetch(ComputedRecord.self).map(\.id) == ["record-a"])
         #expect(try database.fetch(id: .string("record-b"), in: table)?.failure == .schemaMismatch)
     }
 }

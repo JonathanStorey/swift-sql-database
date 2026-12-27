@@ -28,16 +28,16 @@ extension TestDevice {
     /// All the app sees, having checked that predicates select the same: `["ann: b1 b2", "b1: fiction", "fiction"]`, a book with no author being `"- b3"` too.
     func library() throws -> Set<String> {
         var seen: Set<String> = []
-        for author: RuledAuthor in try app.fetch(RuledAuthor.self) { seen.insert("\(author.id): \(try app.fetch(author.books).map(\.id).sorted().joined(separator: " "))") }
-        for book: RuledBook in try app.fetch(RuledBook.self) {
-            seen.insert("\(book.id): \(try app.fetch(book.tags).map(\.id).sorted().joined(separator: " "))")
-            if try app.fetch(book.author) == nil { seen.insert("- \(book.id)") }
+        for author: RuledAuthor in app.fetch(RuledAuthor.self) { seen.insert("\(author.id): \(app.fetch(author.books).map(\.id).sorted().joined(separator: " "))") }
+        for book: RuledBook in app.fetch(RuledBook.self) {
+            seen.insert("\(book.id): \(app.fetch(book.tags).map(\.id).sorted().joined(separator: " "))")
+            if app.fetch(book.author) == nil { seen.insert("- \(book.id)") }
         }
-        for tag: RuledTag in try app.fetch(RuledTag.self) { seen.insert(tag.id) }
+        for tag: RuledTag in app.fetch(RuledTag.self) { seen.insert(tag.id) }
         // Predicates and counts read the same, after rules deleted and gave back.
-        #expect(try Set(app.fetch(RuledBook.self, where: #Predicate { $0.author == nil }).map { "- \($0.id)" }) == seen.filter { $0.hasPrefix("- ") })
-        #expect(try Set(app.fetch(RuledAuthor.self, where: #Predicate { $0.books.isEmpty }).map(\.id)) == Set(app.fetch(RuledAuthor.self).filter { try app.fetchCount($0.books) == 0 }.map(\.id)))
-        #expect(try app.fetchCount(RuledTag.self, where: #Predicate { !$0.books.isEmpty }) == app.fetch(RuledTag.self).count { try app.fetchCount($0.books) > 0 })
+        #expect(Set(app.fetch(RuledBook.self, where: #Predicate { $0.author == nil }).map { "- \($0.id)" }) == seen.filter { $0.hasPrefix("- ") })
+        #expect(Set(app.fetch(RuledAuthor.self, where: #Predicate { $0.books.isEmpty }).map(\.id)) == Set(app.fetch(RuledAuthor.self).filter { app.fetchCount($0.books) == 0 }.map(\.id)))
+        #expect(app.fetchCount(RuledTag.self, where: #Predicate { !$0.books.isEmpty }) == app.fetch(RuledTag.self).count { app.fetchCount($0.books) > 0 })
         return seen
     }
 }
@@ -54,10 +54,10 @@ extension Scenarios {
             let (ann, bob): (RuledAuthor, RuledAuthor) = (RuledAuthor(id: "ann"), RuledAuthor(id: "bob"))
             let (b1, b2, b3): (RuledBook, RuledBook, RuledBook) = (RuledBook(id: "b1"), RuledBook(id: "b2"), RuledBook(id: "b3"))
             phone.app.insert([ann, bob])
-            try phone.app.insert([b1, b2], into: ann.books)
-            try phone.app.insert(b3, into: bob.books)
-            try phone.app.insert([one, two], into: b1.tags)
-            try phone.app.insert(two, into: b3.tags)
+            phone.app.insert([b1, b2], into: ann.books)
+            phone.app.insert(b3, into: bob.books)
+            phone.app.insert([one, two], into: b1.tags)
+            phone.app.insert(two, into: b3.tags)
             try phone.save()
             try await phone.sync()
             try await mac.sync()
@@ -103,18 +103,18 @@ extension Scenarios {
                 phone.app.delete(RuledAuthor.self, id: "ann")
                 let again: RuledAuthor = RuledAuthor(id: "ann", name: "Ann")
                 phone.app.insert(again)
-                try phone.app.insert(RuledBook(id: "b4"), into: again.books)
+                phone.app.insert(RuledBook(id: "b4"), into: again.books)
                 let library: Set<String> = ["ann: b4", "bob: b3", "b3: two", "b4: ", "two"]
-                #expect(try phone.app.fetch(RuledBook.self).map(\.id).sorted() == ["b3", "b4"])
+                #expect(phone.app.fetch(RuledBook.self).map(\.id).sorted() == ["b3", "b4"])
                 try phone.save()
                 #expect(try phone.library() == library)
                 try phone.relaunch()
                 #expect(try phone.library() == library)
-                let ann: RuledAuthor = try #require(try mac.app.fetch(RuledAuthor.self, id: "ann"))
-                try mac.app.insert(RuledBook(id: "late"), into: ann.books)
+                let ann: RuledAuthor = try #require(mac.app.fetch(RuledAuthor.self, id: "ann"))
+                mac.app.insert(RuledBook(id: "late"), into: ann.books)
                 try mac.save()
                 try await Self.settle(server, phone, mac, phoneFirst: phoneFirst, ["ann: b4 late", "bob: b3", "b3: two", "b4: ", "late: ", "two"])
-                #expect(try mac.app.fetch(RuledAuthor.self, id: "ann")?.name == "Ann")
+                #expect(mac.app.fetch(RuledAuthor.self, id: "ann")?.name == "Ann")
             }
         }
 
@@ -131,7 +131,7 @@ extension Scenarios {
                 #expect(throws: Database.Failure.localMergeConflict) { try phone.save() }
                 let ann: RuledAuthor = RuledAuthor(id: "ann", name: "Anne")
                 phone.app.insert(ann)
-                #expect(try phone.app.fetch(ann.books).map(\.id).sorted() == ["b1", "b2"])
+                #expect(phone.app.fetch(ann.books).map(\.id).sorted() == ["b1", "b2"])
                 try phone.save()
                 try await Self.settle(server, phone, mac, phoneFirst: true, ["ann: b1 b2", "bob: b3", "b1: one two", "b2: ", "b3: two", "one", "two"])
             }
@@ -143,10 +143,10 @@ extension Scenarios {
                 let (server, phone, mac): (TestServer, TestDevice, TestDevice) = try await Self.library()
                 phone.app.delete(RuledAuthor.self, id: "ann")
                 try phone.save()
-                let ann: RuledAuthor = try #require(try mac.app.fetch(RuledAuthor.self, id: "ann"))
+                let ann: RuledAuthor = try #require(mac.app.fetch(RuledAuthor.self, id: "ann"))
                 let late: RuledBook = RuledBook(id: "late")
-                try mac.app.insert(late, into: ann.books)
-                try mac.app.insert(RuledTag(id: "new"), into: late.tags)
+                mac.app.insert(late, into: ann.books)
+                mac.app.insert(RuledTag(id: "new"), into: late.tags)
                 try mac.save()
                 try await Self.settle(server, phone, mac, phoneFirst: phoneFirst, ["bob: b3", "b3: two", "two", "late: new", "- late", "new"])
             }
@@ -158,8 +158,8 @@ extension Scenarios {
                 let (server, phone, mac): (TestServer, TestDevice, TestDevice) = try await Self.library()
                 phone.app.delete(RuledAuthor.self, id: "ann")
                 try phone.save()
-                let bob: RuledAuthor = try #require(try mac.app.fetch(RuledAuthor.self, id: "bob"))
-                try mac.app.insert(RuledBook(id: "b1"), into: bob.books)
+                let bob: RuledAuthor = try #require(mac.app.fetch(RuledAuthor.self, id: "bob"))
+                mac.app.insert(RuledBook(id: "b1"), into: bob.books)
                 try mac.save()
                 try await Self.settle(server, phone, mac, phoneFirst: phoneFirst, ["bob: b3", "b3: two", "two"])
             }
@@ -169,8 +169,8 @@ extension Scenarios {
         @Test func aBookMovedBeforeTheDeletionStays() async throws {
             try await Scenarios.play {
                 let (server, phone, mac): (TestServer, TestDevice, TestDevice) = try await Self.library()
-                let bob: RuledAuthor = try #require(try mac.app.fetch(RuledAuthor.self, id: "bob"))
-                try mac.app.insert(RuledBook(id: "b1"), into: bob.books)
+                let bob: RuledAuthor = try #require(mac.app.fetch(RuledAuthor.self, id: "bob"))
+                mac.app.insert(RuledBook(id: "b1"), into: bob.books)
                 try mac.save()
                 try await mac.sync()
                 try await phone.sync()
@@ -184,11 +184,11 @@ extension Scenarios {
         @Test(arguments: [true, false]) func aTagUsedWhileItWasAnOrphanGoes(phoneFirst: Bool) async throws {
             try await Scenarios.play(variant: "\(phoneFirst)") {
                 let (server, phone, mac): (TestServer, TestDevice, TestDevice) = try await Self.library()
-                let book: RuledBook = try #require(try phone.app.fetch(RuledBook.self, id: "b1"))
-                try phone.app.remove(RuledTag(id: "one"), from: book.tags)
+                let book: RuledBook = try #require(phone.app.fetch(RuledBook.self, id: "b1"))
+                phone.app.remove(RuledTag(id: "one"), from: book.tags)
                 try phone.save()
-                let other: RuledBook = try #require(try mac.app.fetch(RuledBook.self, id: "b2"))
-                try mac.app.insert(RuledTag(id: "one"), into: other.tags)
+                let other: RuledBook = try #require(mac.app.fetch(RuledBook.self, id: "b2"))
+                mac.app.insert(RuledTag(id: "one"), into: other.tags)
                 try mac.save()
                 try await Self.settle(server, phone, mac, phoneFirst: phoneFirst, ["ann: b1 b2", "bob: b3", "b1: two", "b2: ", "b3: two", "two"])
             }
@@ -204,14 +204,14 @@ extension Scenarios {
                 try mac.save()
                 for device: TestDevice in phoneFirst ? [phone, mac, phone] : [mac, phone, mac] { try await device.sync() }
                 let waiting: TestDevice = phoneFirst ? mac : phone
-                #expect(try waiting.app.failures(of: RuledBook.self) == ["b1": phoneFirst ? .deletedOnServer : .localMergeConflict])
+                #expect(waiting.app.failures(of: RuledBook.self) == ["b1": phoneFirst ? .deletedOnServer : .localMergeConflict])
                 // The app keeps it. The author and the tag that only it had are gone.
                 waiting.app.insert(RuledBook(id: "b1", title: "Edited"))
                 try waiting.save()
                 for _ in 0..<4 { for device: TestDevice in [phone, mac] { try await device.sync() } }
                 for device: TestDevice in [phone, mac] {
                     #expect(try device.library() == ["bob: b3", "b1: two", "- b1", "b3: two", "two"])
-                    #expect(try device.app.fetch(RuledBook.self, id: "b1")?.title == "Edited")
+                    #expect(device.app.fetch(RuledBook.self, id: "b1")?.title == "Edited")
                 }
             }
         }
@@ -230,8 +230,8 @@ extension Scenarios {
                 try await phone.sync()
                 try await mac.sync()
                 // Before it, the phone takes one of the books away, which is meant to stay so.
-                let book: LinkedBook = try #require(try phone.app.fetch(LinkedBook.self, id: "b3"))
-                try phone.app.remove(LinkedAuthor(id: "ann", name: "ann"), from: book.author)
+                let book: LinkedBook = try #require(phone.app.fetch(LinkedBook.self, id: "b3"))
+                phone.app.remove(LinkedAuthor(id: "ann", name: "ann"), from: book.author)
                 try phone.save()
                 try await Task.sleep(for: .milliseconds(3))
                 if phoneFirst { try await phone.sync(); try await mac.sync() }
@@ -242,12 +242,12 @@ extension Scenarios {
                 try mac.save()
                 for device: TestDevice in phoneFirst ? [phone, mac, phone] : [mac, phone, mac] { try await device.sync() }
                 let waiting: TestDevice = phoneFirst ? mac : phone
-                #expect(try waiting.app.failures(of: LinkedAuthor.self) == ["ann": phoneFirst ? .deletedOnServer : .localMergeConflict])
+                #expect(waiting.app.failures(of: LinkedAuthor.self) == ["ann": phoneFirst ? .deletedOnServer : .localMergeConflict])
                 if isKept { waiting.app.insert(LinkedAuthor(id: "ann", name: "Ann")) } else { waiting.app.delete(LinkedAuthor.self, id: "ann") }
                 try waiting.save()
                 for _ in 0..<2 { for device: TestDevice in [phone, mac] { try await device.sync() } }
                 for device: TestDevice in [phone, mac] {
-                    #expect(try device.app.fetch(LinkedAuthor.self, id: "ann")?.name == (isKept ? "Ann" : nil))
+                    #expect(device.app.fetch(LinkedAuthor.self, id: "ann")?.name == (isKept ? "Ann" : nil))
                     #expect(try device.author(ofBook: "b1") == (isKept ? "ann" : nil))
                     #expect(try device.author(ofBook: "b2") == (isKept ? "ann" : nil))
                     #expect(try device.author(ofBook: "b3") == nil)
@@ -287,10 +287,10 @@ extension Scenarios {
                 let devices: [TestDevice] = try (0..<3).map { (_: Int) throws -> TestDevice in try TestDevice(server) }
                 /// Answers for the app each value that waits for it.
                 func resolve(_ device: TestDevice) throws {
-                    for id: String in try device.app.failures(of: RuledAuthor.self).keys.sorted() {
+                    for id: String in device.app.failures(of: RuledAuthor.self).keys.sorted() {
                         if Bool.random(using: &random) { device.app.insert(RuledAuthor(id: id, name: "kept")) } else { device.app.delete(RuledAuthor.self, id: id) }
                     }
-                    for id: String in try device.app.failures(of: RuledBook.self).keys.sorted() {
+                    for id: String in device.app.failures(of: RuledBook.self).keys.sorted() {
                         if Bool.random(using: &random) { device.app.insert(RuledBook(id: id, title: "kept")) } else { device.app.delete(RuledBook.self, id: id) }
                     }
                     try device.save()
@@ -303,14 +303,14 @@ extension Scenarios {
                     try resolve(device)
                     switch Int.random(in: 0..<(isReliable ? 12 : 13), using: &random) {
                     case 0..<3:
-                        guard let author: RuledAuthor = try device.app.fetch(RuledAuthor.self, id: author.id) else { device.app.insert(author); break }
-                        try device.app.insert(book, into: author.books)
+                        guard let author: RuledAuthor = device.app.fetch(RuledAuthor.self, id: author.id) else { device.app.insert(author); break }
+                        device.app.insert(book, into: author.books)
                     case 3..<5:
-                        guard let book: RuledBook = try device.app.fetch(RuledBook.self, id: book.id) else { device.app.insert(book); break }
-                        try device.app.insert(tag, into: book.tags)
+                        guard let book: RuledBook = device.app.fetch(RuledBook.self, id: book.id) else { device.app.insert(book); break }
+                        device.app.insert(tag, into: book.tags)
                     case 5:
-                        guard let book: RuledBook = try device.app.fetch(RuledBook.self, id: book.id) else { continue }
-                        try device.app.remove(tag, from: book.tags)
+                        guard let book: RuledBook = device.app.fetch(RuledBook.self, id: book.id) else { continue }
+                        device.app.remove(tag, from: book.tags)
                     case 6: device.app.insert(RuledAuthor(id: author.id, name: "\(step)"))
                     case 7: device.app.insert(RuledBook(id: book.id, title: "\(step)"))
                     case 8: device.app.delete(RuledAuthor.self, id: author.id)

@@ -7,9 +7,9 @@
 ///     }
 ///
 ///     context.insert(book)
-///     try context.insert(ann, into: book.author)
-///     let author: Author? = try context.fetch(book.author)
-///     try context.remove(ann, from: book.author)
+///     context.insert(ann, into: book.author)
+///     let author: Author? = context.fetch(book.author)
+///     context.remove(ann, from: book.author)
 ///
 /// The property only names the relationship. It always reads nil, in a new value and in a fetched one, and the value's
 /// JSON never holds it: the relationship is saved and synced as an object of its own. So giving a book an author changes
@@ -33,8 +33,8 @@
 ///         @Reference(from: \Person.passport) var owner: Person?
 ///     }
 ///
-///     try context.insert(passport, into: person.passport)
-///     let owner: Person? = try context.fetch(passport.owner)
+///     context.insert(passport, into: person.passport)
+///     let owner: Person? = context.fetch(passport.owner)
 ///
 /// Each side holds one value, so giving a passport to another person takes it from the first. When the other side refers to
 /// many, it is a ``References``.

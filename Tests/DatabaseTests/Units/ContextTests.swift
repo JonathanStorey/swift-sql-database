@@ -145,12 +145,12 @@ import Versioning
         #expect(try database.fetch(id: .string("n1"), in: "Note")?.failure == nil)
         try refusing.save()
         #expect(try database.fetch(id: .string("n1"), in: "Note")?.failure == .recordTooLarge)
-        #expect(try database.mainContext.failure(of: Note.self, id: "n1") == .recordTooLarge)
+        #expect(database.mainContext.failure(of: Note.self, id: "n1") == .recordTooLarge)
 
         // The app's answer to the refusal, a smaller value, is a new upload.
         database.mainContext.insert(Note(id: "n1", title: "Short"))
         try database.mainContext.save()
-        #expect(try database.mainContext.failure(of: Note.self, id: "n1") == nil)
+        #expect(database.mainContext.failure(of: Note.self, id: "n1") == nil)
         let next: Database.Row = try #require(try database.mainContext.fetchPending().first?.row)
         #expect(next.upload?.key != pending.upload?.key)
         let confirming: Database.Context = Database.Context(database)
@@ -209,9 +209,9 @@ import Versioning
         #expect(draft?.theirs == nil)
         #expect(draft?.tag == nil)
         // The container is untouched until saving.
-        #expect(try database.mainContext.fetch(Person.self, id: person.id)?.age == DatabaseTests.person.age)
+        #expect(database.mainContext.fetch(Person.self, id: person.id)?.age == DatabaseTests.person.age)
         try context.save()
-        #expect(try database.mainContext.fetch(Person.self, id: person.id)?.age == person.age)
+        #expect(database.mainContext.fetch(Person.self, id: person.id)?.age == person.age)
     }
 
     @Test func insertWithNothingStoredHasNoBase() throws {
@@ -220,7 +220,7 @@ import Versioning
         context.insert(DatabaseTests.person)
         let draft: Database.Row? = try context.drafts.fetch(id: Database.Row.ID(id: DatabaseTests.person.id), in: Database.tableName(for: Person.self))
         #expect(draft?.base == nil)
-        #expect(try context.fetch(Person.self, id: DatabaseTests.person.id) == DatabaseTests.person)
+        #expect(context.fetch(Person.self, id: DatabaseTests.person.id) == DatabaseTests.person)
     }
 
     @Test func deleteKeepsATombstoneDraft() throws {
@@ -232,7 +232,7 @@ import Versioning
         let draft: Database.Row? = try context.drafts.fetch(id: Database.Row.ID(id: DatabaseTests.person.id), in: Database.tableName(for: Person.self))
         #expect(draft?.ours == Database.Row.tombstone)
         #expect(draft?.base != nil)
-        #expect(try context.fetch(Person.self, id: DatabaseTests.person.id) == nil)
+        #expect(context.fetch(Person.self, id: DatabaseTests.person.id) == nil)
         try context.save()
         // Never synced, so the container removes it rather than keep a tombstone.
         #expect(try database.fetch(id: Database.Row.ID(id: DatabaseTests.person.id), in: Database.tableName(for: Person.self)) == nil)
@@ -252,7 +252,7 @@ import Versioning
         let row: Database.Row = try Database.Row(person)
         try database.insert(row, into: "Person")
         let before: Database.Row? = try database.fetch(id: row.id, in: "Person")
-        #expect(try database.mainContext.fetch(Person.self, id: person.id) == person)
+        #expect(database.mainContext.fetch(Person.self, id: person.id) == person)
         // The read wrote nothing.
         #expect(try database.fetch(id: row.id, in: "Person") == before)
         // Registering settles the table: the type reads every key, so the app's schema describes the row.
@@ -268,16 +268,16 @@ import Versioning
         let context: Database.Context = database.mainContext
         let person: Person = DatabaseTests.person
         // No table yet.
-        #expect(try context.fetch(Person.self, id: person.id) == nil)
+        #expect(context.fetch(Person.self, id: person.id) == nil)
         // A table without that row.
         try database.insert(try Database.Row(person), into: "Person")
-        #expect(try context.fetch(Person.self, id: UUID()) == nil)
+        #expect(context.fetch(Person.self, id: UUID()) == nil)
         // A tombstone, which is not a failure and is left as it is.
         var tombstone: Database.Row = try Database.Row(person)
         tombstone.ours = Database.Row.tombstone
         try database.insert(tombstone, into: "Person")
-        #expect(try context.fetch(Person.self, id: person.id) == nil)
-        #expect(try context.fetch(Person.self).isEmpty)
+        #expect(context.fetch(Person.self, id: person.id) == nil)
+        #expect(context.fetch(Person.self).isEmpty)
         try database.register(Person.self)
         let stored: Database.Row? = try database.fetch(id: tombstone.id, in: "Person")
         #expect(stored?.failure == nil)
@@ -289,7 +289,7 @@ import Versioning
         let person: Person = DatabaseTests.person
         try database.insert(try Database.Row(ContextTests.newer(person)), into: "Person")
         for _ in 0..<2 {
-            #expect(try database.mainContext.fetch(Person.self, id: person.id) == person)
+            #expect(database.mainContext.fetch(Person.self, id: person.id) == person)
             // The app would drop the color, so its schema is never stamped, and saving carries the color forward.
             try database.register(Person.self)
             let stored: Database.Row? = try database.fetch(id: JSONRepresentation(person.id), in: "Person")
@@ -306,8 +306,8 @@ import Versioning
         try database.insert(row, into: table)
         let before: Database.Row? = try database.fetch(id: row.id, in: table)
         // A read finds nothing it can show, and stamps nothing.
-        #expect(try database.mainContext.fetch(Titled.self, id: person.id) == nil)
-        #expect(try database.mainContext.fetch(Titled.self).isEmpty)
+        #expect(database.mainContext.fetch(Titled.self, id: person.id) == nil)
+        #expect(database.mainContext.fetch(Titled.self).isEmpty)
         #expect(try database.fetch(id: row.id, in: table) == before)
         try database.register(Titled.self)
         let stamped: Database.Row? = try database.fetch(id: row.id, in: table)
@@ -321,7 +321,7 @@ import Versioning
         var fixed: Database.Row = try Database.Row(Titled(id: person.id, title: "Title"))
         fixed.failure = .schemaMismatch
         try database.insert(fixed, into: table)
-        #expect(try database.mainContext.fetch(Titled.self, id: person.id)?.title == "Title")
+        #expect(database.mainContext.fetch(Titled.self, id: person.id)?.title == "Title")
         database.connection.withLock { (connection: inout Database.Connection) -> Void in connection.schemas = [:] }
         try database.register(Titled.self)
         let cleared: Database.Row? = try database.fetch(id: row.id, in: table)
@@ -337,8 +337,8 @@ import Versioning
         row.schema = try Database.schema(for: Titled.self).id
         try database.insert(row, into: table)
         let before: Database.Row? = try database.fetch(id: row.id, in: table)
-        #expect(try database.mainContext.fetch(Titled.self, id: person.id) == nil)
-        #expect(try database.mainContext.fetch(Titled.self).isEmpty)
+        #expect(database.mainContext.fetch(Titled.self, id: person.id) == nil)
+        #expect(database.mainContext.fetch(Titled.self).isEmpty)
         #expect(try database.fetch(id: row.id, in: table) == before)
     }
 
@@ -352,8 +352,8 @@ import Versioning
         var before: Database.Row = try #require(try database.fetch(id: key, in: "Order"))
         before.failure = .serverValidationFailed
         try database.insert(before, into: "Order")
-        #expect(try database.mainContext.fetch(Order.self, id: order.id) == order)
-        #expect(try database.mainContext.fetch(Order.self) == [order])
+        #expect(database.mainContext.fetch(Order.self, id: order.id) == order)
+        #expect(database.mainContext.fetch(Order.self) == [order])
         #expect(try database.fetch(id: key, in: "Order") == before)
     }
 
@@ -366,7 +366,7 @@ import Versioning
         let downloaded: Database.Row = try Database.Row(synced: ContextTests.newer(person), tag: Data([1]))
         try database.insert(downloaded, into: "Person")
 
-        var edited: Person = try #require(try database.mainContext.fetch(Person.self, id: person.id))
+        var edited: Person = try #require(database.mainContext.fetch(Person.self, id: person.id))
         edited.firstName = "Augusta"
         database.mainContext.insert(edited)
         try database.mainContext.save()
@@ -410,7 +410,7 @@ import Versioning
         #expect(stored.tag == Data([1]))
         #expect(stored.theirs == synced.value)
         #expect(stored.needsUpload)
-        #expect(try database.mainContext.fetch(Person.self, id: person.id) == nil)
+        #expect(database.mainContext.fetch(Person.self, id: person.id) == nil)
         // Deleting again writes nothing.
         database.mainContext.delete(Person.self, id: person.id)
         try database.mainContext.save()
@@ -438,7 +438,7 @@ import Versioning
         edited.ours = try JSONBEncoder().encode(first)
         try database.insert(edited, into: "Person")
 
-        var second: Person = try #require(try database.mainContext.fetch(Person.self, id: person.id))
+        var second: Person = try #require(database.mainContext.fetch(Person.self, id: person.id))
         #expect(second == first)
         second.age = 38
         database.mainContext.insert(second)
@@ -503,7 +503,7 @@ import Versioning
         let database: Database = try Database()
         let context: Database.Context = database.mainContext
         #expect(!context.hasChanges)
-        _ = try context.fetch(Note.self)
+        _ = context.fetch(Note.self)
         #expect(!context.hasChanges)
 
         context.insert(Note(id: "n1", title: "Title"))
@@ -535,11 +535,11 @@ import Versioning
         sync.insert(notes.map { (note: Note) -> Note in Note(id: note.id, title: "Theirs") })
         try sync.save()
         #expect(throws: Database.Failure.localMergeConflict) { try app.save() }
-        #expect(try !app.failures(of: Note.self).isEmpty)
+        #expect(!app.failures(of: Note.self).isEmpty)
         app.insert(notes.map { (note: Note) -> Note in Note(id: note.id, title: "Kept") } + [Note(id: "n3", title: "New")])
-        #expect(try app.failures(of: Note.self).isEmpty)
+        #expect(app.failures(of: Note.self).isEmpty)
         try app.save()
-        #expect(try sync.fetch(Note.self, sortedBy: [SortDescriptor(\.id)]).map(\.title) == ["Kept", "Kept", "Kept", "New"])
+        #expect(sync.fetch(Note.self, sortedBy: [SortDescriptor(\.id)]).map(\.title) == ["Kept", "Kept", "Kept", "New"])
     }
 
     @Test func failuresNameTheDraftASaveCouldNotMerge() throws {
@@ -557,21 +557,21 @@ import Versioning
         try other.save()
         #expect(throws: Database.Failure.localMergeConflict) { try context.save() }
         #expect(context.hasChanges)
-        #expect(try context.failures(of: Note.self) == ["n1": .localMergeConflict])
-        #expect(try other.failures(of: Note.self).isEmpty)
+        #expect(context.failures(of: Note.self) == ["n1": .localMergeConflict])
+        #expect(other.failures(of: Note.self).isEmpty)
 
         // The app's answer saves, and nothing is stuck.
         context.delete(Note.self, id: "n1")
-        #expect(try context.failures(of: Note.self).isEmpty)
+        #expect(context.failures(of: Note.self).isEmpty)
         try context.save()
-        #expect(try context.failures(of: Note.self).isEmpty)
+        #expect(context.failures(of: Note.self).isEmpty)
     }
 
     /// Refused, unreadable, waiting to merge or deleted elsewhere, registered or not: the plural tells what the
     /// singular does of each id, and writes nothing.
     @Test(arguments: [true, false]) func failuresAgreeWithFailureOfEachID(registered: Bool) throws {
         let database: Database = try Database()
-        #expect(try database.mainContext.failures(of: Note.self).isEmpty)
+        #expect(database.mainContext.failures(of: Note.self).isEmpty)
         func received(_ id: String, _ json: String) throws -> Database.Row {
             Database.Row(id: .string(id), schema: nil, modified: Date(), theirs: try JSONBEncoder().encode(parsing: json), tag: Data([1]))
         }
@@ -590,10 +590,10 @@ import Versioning
         if registered { try database.register(Note.self) }
 
         let context: Database.Context = database.mainContext
-        let failures: [String: Database.Failure] = try context.failures(of: Note.self)
+        let failures: [String: Database.Failure] = context.failures(of: Note.self)
         #expect(failures == ["unreadable": .schemaMismatch, "other": .schemaMismatch, "gone": .deletedOnServer, "refused": .recordTooLarge])
         for id: String in ["fine", "unreadable", "other", "gone", "refused", "missing"] {
-            #expect(try context.failure(of: Note.self, id: id) == failures[id])
+            #expect(context.failure(of: Note.self, id: id) == failures[id])
         }
         #expect(!context.hasChanges)
     }
@@ -606,7 +606,7 @@ import Versioning
             var row: Database.Row = try Database.Row(Keyed(id: id))
             row.failure = .permissionDenied
             try database.insert(row, into: Database.tableName(for: Keyed<ID>.self))
-            #expect(try database.mainContext.failures(of: Keyed<ID>.self) == [id: .permissionDenied])
+            #expect(database.mainContext.failures(of: Keyed<ID>.self) == [id: .permissionDenied])
         }
         try check(42)
         try check(UInt64.max)
@@ -619,15 +619,6 @@ import Versioning
         var row: Database.Row = try Database.Row(Keyed(id: "seven"))
         row.failure = .permissionDenied
         try database.insert(row, into: Database.tableName(for: Keyed<Int>.self))
-        #expect(try database.mainContext.failures(of: Keyed<Int>.self).isEmpty)
-    }
-
-    @Test func aClosedDatabaseHasNoFailuresToRead() throws {
-        let database: Database = try Database()
-        let context: Database.Context = database.mainContext
-        context.insert(Note(id: "n1", title: "Title"))
-        try database.close()
-        #expect(throws: DatabaseError.self) { try context.failures(of: Note.self) }
-        #expect(context.hasChanges)
+        #expect(database.mainContext.failures(of: Keyed<Int>.self).isEmpty)
     }
 }

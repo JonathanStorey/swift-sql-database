@@ -49,19 +49,19 @@ extension TestDevice {
     /// What the app sees of every film: `"f1": "shelf: genre genre"`, having checked that the shelves and the genres show the
     /// same from their side, one at a time and all at once.
     func films() throws -> [String: String] {
-        let films: [LinkedFilm] = try app.fetch(LinkedFilm.self)
-        let shelves: [String: LinkedShelf] = try app.fetch(\.shelf, of: films)
-        let genres: [String: [LinkedGenre]] = try app.fetch(\.genres, of: films)
+        let films: [LinkedFilm] = app.fetch(LinkedFilm.self)
+        let shelves: [String: LinkedShelf] = app.fetch(\.shelf, of: films)
+        let genres: [String: [LinkedGenre]] = app.fetch(\.genres, of: films)
         var onShelves: Set<String> = []
-        for shelf: LinkedShelf in try app.fetch(LinkedShelf.self) {
-            let held: [LinkedFilm] = try app.fetch(shelf.films)
-            #expect(try app.fetchCount(shelf.films) == held.count)
+        for shelf: LinkedShelf in app.fetch(LinkedShelf.self) {
+            let held: [LinkedFilm] = app.fetch(shelf.films)
+            #expect(app.fetchCount(shelf.films) == held.count)
             for film: LinkedFilm in held { onShelves.insert("\(film.id) \(shelf.id)") }
         }
         #expect(onShelves == Set(shelves.map { (film: String, shelf: LinkedShelf) -> String in "\(film) \(shelf.id)" }))
         var ofGenres: Set<String> = []
-        for genre: LinkedGenre in try app.fetch(LinkedGenre.self) {
-            for film: LinkedFilm in try app.fetch(genre.films) { ofGenres.insert("\(film.id) \(genre.id)") }
+        for genre: LinkedGenre in app.fetch(LinkedGenre.self) {
+            for film: LinkedFilm in app.fetch(genre.films) { ofGenres.insert("\(film.id) \(genre.id)") }
         }
         #expect(ofGenres == Set(genres.flatMap { (film: String, genres: [LinkedGenre]) -> [String] in genres.map { (genre: LinkedGenre) -> String in "\(film) \(genre.id)" } }))
         return Dictionary(uniqueKeysWithValues: films.map { (film: LinkedFilm) -> (String, String) in
@@ -72,10 +72,10 @@ extension TestDevice {
     /// Each person who shows a passport, with its id, having checked that every passport shows the same from its side.
     func passports() throws -> [String: String] {
         var held: [String: String] = [:]
-        for person: LinkedPerson in try app.fetch(LinkedPerson.self) { held[person.id] = try app.fetch(person.passport)?.id }
+        for person: LinkedPerson in app.fetch(LinkedPerson.self) { held[person.id] = app.fetch(person.passport)?.id }
         var owned: [String: String] = [:]
-        for passport: LinkedPassport in try app.fetch(LinkedPassport.self) {
-            if let owner: LinkedPerson = try app.fetch(passport.owner) { owned[owner.id] = passport.id }
+        for passport: LinkedPassport in app.fetch(LinkedPassport.self) {
+            if let owner: LinkedPerson = app.fetch(passport.owner) { owned[owner.id] = passport.id }
         }
         #expect(held == owned)
         return held
@@ -83,20 +83,20 @@ extension TestDevice {
 
     /// The id of the author the app sees on the book with `id`, or nil when it has none or there is no such book.
     func author(ofBook id: String) throws -> String? {
-        guard let book: LinkedBook = try app.fetch(LinkedBook.self, id: id) else { return nil }
-        return try app.fetch(book.author)?.id
+        guard let book: LinkedBook = app.fetch(LinkedBook.self, id: id) else { return nil }
+        return app.fetch(book.author)?.id
     }
 
     /// Makes the author with `id` that of the book with `book`, as the app does, and saves it.
     func link(book: String, to id: String) throws {
-        let book: LinkedBook = try #require(try app.fetch(LinkedBook.self, id: book))
-        try app.insert(LinkedAuthor(id: id, name: id), into: book.author)
+        let book: LinkedBook = try #require(app.fetch(LinkedBook.self, id: book))
+        app.insert(LinkedAuthor(id: id, name: id), into: book.author)
         try app.save()
     }
 
     /// Every link this device holds that is not deleted.
     func relationships() throws -> [Database.Relationship] {
-        try app.fetch(Database.Relationship.self)
+        app.fetch(Database.Relationship.self)
     }
 }
 
@@ -112,7 +112,7 @@ extension Scenarios {
             phone.app.insert(LinkedAuthor(id: "bob", name: "bob"))
             let book: LinkedBook = LinkedBook(id: "b1", title: "Emma")
             phone.app.insert(book)
-            try phone.app.insert(LinkedAuthor(id: "ann", name: "ann"), into: book.author)
+            phone.app.insert(LinkedAuthor(id: "ann", name: "ann"), into: book.author)
             try phone.save()
             try await phone.sync()
             try await mac.sync()
@@ -154,13 +154,13 @@ extension Scenarios {
         @Test func aRemovedLinkIsRemovedOnTheOtherDevice() async throws {
             try await Scenarios.play {
                 let (server, phone, mac): (TestServer, TestDevice, TestDevice) = try await Self.pair()
-                let book: LinkedBook = try #require(try phone.app.fetch(LinkedBook.self, id: "b1"))
-                try phone.app.remove(LinkedAuthor(id: "ann", name: "ann"), from: book.author)
+                let book: LinkedBook = try #require(phone.app.fetch(LinkedBook.self, id: "b1"))
+                phone.app.remove(LinkedAuthor(id: "ann", name: "ann"), from: book.author)
                 try phone.save()
                 try await phone.sync()
                 try await mac.sync()
                 #expect(try mac.author(ofBook: "b1") == nil)
-                #expect(try mac.app.fetchCount(LinkedAuthor.self) == 2)
+                #expect(mac.app.fetchCount(LinkedAuthor.self) == 2)
                 try await Self.settle(server, phone, mac)
             }
         }
@@ -170,13 +170,13 @@ extension Scenarios {
             try await Scenarios.play {
                 let (server, phone, mac): (TestServer, TestDevice, TestDevice) = try await Self.pair()
                 try phone.link(book: "b1", to: "bob")
-                var book: LinkedBook = try #require(try mac.app.fetch(LinkedBook.self, id: "b1"))
+                var book: LinkedBook = try #require(mac.app.fetch(LinkedBook.self, id: "b1"))
                 book.title = "Emma, revised"
                 mac.app.insert(book)
                 try mac.save()
                 try await Self.settle(server, phone, mac)
                 for device: TestDevice in [phone, mac] {
-                    #expect(try device.app.fetch(LinkedBook.self, id: "b1")?.title == "Emma, revised")
+                    #expect(device.app.fetch(LinkedBook.self, id: "b1")?.title == "Emma, revised")
                     #expect(try device.author(ofBook: "b1") == "bob")
                 }
             }
@@ -192,8 +192,8 @@ extension Scenarios {
                 try await Self.settle(server, phone, mac)
                 for device: TestDevice in [phone, mac] { #expect(try device.author(ofBook: "b1") == "bob") }
                 // Clearing it does not bring the other back.
-                let book: LinkedBook = try #require(try phone.app.fetch(LinkedBook.self, id: "b1"))
-                try phone.app.remove(LinkedAuthor(id: "bob", name: "bob"), from: book.author)
+                let book: LinkedBook = try #require(phone.app.fetch(LinkedBook.self, id: "b1"))
+                phone.app.remove(LinkedAuthor(id: "bob", name: "bob"), from: book.author)
                 try phone.save()
                 try await Self.settle(server, phone, mac)
                 for device: TestDevice in [phone, mac] { #expect(try device.author(ofBook: "b1") == nil) }
@@ -220,8 +220,8 @@ extension Scenarios {
             try await Scenarios.play {
                 let (server, phone, mac): (TestServer, TestDevice, TestDevice) = try await Self.pair()
                 try mac.link(book: "b1", to: "bob")
-                let book: LinkedBook = try #require(try phone.app.fetch(LinkedBook.self, id: "b1"))
-                try phone.app.remove(LinkedAuthor(id: "ann", name: "ann"), from: book.author)
+                let book: LinkedBook = try #require(phone.app.fetch(LinkedBook.self, id: "b1"))
+                phone.app.remove(LinkedAuthor(id: "ann", name: "ann"), from: book.author)
                 try phone.save()
                 try await Self.settle(server, phone, mac)
                 for device: TestDevice in [phone, mac] { #expect(try device.author(ofBook: "b1") == "bob") }
@@ -234,8 +234,8 @@ extension Scenarios {
             try await Scenarios.play {
                 let (server, phone, mac): (TestServer, TestDevice, TestDevice) = try await Self.pair()
                 for device: TestDevice in [phone, mac] {
-                    let book: LinkedBook = try #require(try device.app.fetch(LinkedBook.self, id: "b1"))
-                    try device.app.remove(LinkedAuthor(id: "ann", name: "ann"), from: book.author)
+                    let book: LinkedBook = try #require(device.app.fetch(LinkedBook.self, id: "b1"))
+                    device.app.remove(LinkedAuthor(id: "ann", name: "ann"), from: book.author)
                     try device.save()
                 }
                 try mac.link(book: "b1", to: "ann")
@@ -243,7 +243,7 @@ extension Scenarios {
                 for device: TestDevice in [phone, mac] {
                     #expect(try device.author(ofBook: "b1") == "ann")
                     #expect(try device.relationships().count == 1)
-                    #expect(try device.app.failures(of: Database.Relationship.self).isEmpty)
+                    #expect(device.app.failures(of: Database.Relationship.self).isEmpty)
                 }
                 try await Self.settle(server, phone, mac)
             }
@@ -257,7 +257,7 @@ extension Scenarios {
                 try await Self.settle(server, phone, mac)
                 for device: TestDevice in [phone, mac] {
                     #expect(try device.author(ofBook: "b1") == nil)
-                    #expect(try device.app.fetch(LinkedBook.self, id: "b1") != nil)
+                    #expect(device.app.fetch(LinkedBook.self, id: "b1") != nil)
                 }
                 #expect(try mac.relationships().isEmpty)
             }
@@ -282,12 +282,12 @@ extension Scenarios {
                 try phone.save()
                 let book: LinkedBook = LinkedBook(id: "b2", title: "Persuasion")
                 mac.app.insert(book)
-                try mac.app.insert(LinkedAuthor(id: "ann", name: "ann"), into: book.author)
+                mac.app.insert(LinkedAuthor(id: "ann", name: "ann"), into: book.author)
                 try mac.save()
                 if deletionFirst { try await phone.sync() } else { try await mac.sync() }
                 try await Self.settle(server, phone, mac)
                 for device: TestDevice in [phone, mac] {
-                    #expect(try device.app.fetch(LinkedBook.self, id: "b2")?.title == "Persuasion")
+                    #expect(device.app.fetch(LinkedBook.self, id: "b2")?.title == "Persuasion")
                     #expect(try device.author(ofBook: "b2") == nil)
                 }
                 #expect(try phone.relationships().isEmpty)
@@ -303,12 +303,12 @@ extension Scenarios {
                 try phone.save()
                 let book: LinkedBook = LinkedBook(id: "b2", title: "Persuasion")
                 mac.app.insert(book)
-                try mac.app.insert(LinkedAuthor(id: "ann", name: isEdited ? "Annie" : "ann"), into: book.author)
+                mac.app.insert(LinkedAuthor(id: "ann", name: isEdited ? "Annie" : "ann"), into: book.author)
                 try mac.save()
                 if renameFirst { try await phone.sync() } else { try await mac.sync() }
                 try await Self.settle(server, phone, mac)
                 for device: TestDevice in [phone, mac] {
-                    #expect(try device.app.fetch(LinkedAuthor.self, id: "ann")?.name == (isEdited && renameFirst ? "Annie" : "Ann Smith"))
+                    #expect(device.app.fetch(LinkedAuthor.self, id: "ann")?.name == (isEdited && renameFirst ? "Annie" : "Ann Smith"))
                     #expect(try device.author(ofBook: "b1") == "ann")
                     #expect(try device.author(ofBook: "b2") == "ann")
                 }
@@ -325,16 +325,16 @@ extension Scenarios {
                 var author: LinkedAuthor = LinkedAuthor(id: "jane", name: "")
                 for name: String in ["first", "second", "third"] {
                     author.name = name
-                    try phone.app.insert(author, into: book.author)
+                    phone.app.insert(author, into: book.author)
                     guard isSyncedBetween else { continue }
                     try phone.save()
                     try await Self.settle(server, phone, mac)
-                    #expect(try mac.app.fetch(LinkedAuthor.self, id: "jane")?.name == name)
+                    #expect(mac.app.fetch(LinkedAuthor.self, id: "jane")?.name == name)
                 }
                 try phone.save()
                 try await Self.settle(server, phone, mac)
                 for device: TestDevice in [phone, mac] {
-                    #expect(try device.app.fetch(LinkedAuthor.self, id: "jane")?.name == "third")
+                    #expect(device.app.fetch(LinkedAuthor.self, id: "jane")?.name == "third")
                     #expect(try device.author(ofBook: "b2") == "jane")
                 }
             }
@@ -348,9 +348,9 @@ extension Scenarios {
                 try await phone.session.transaction { (batch: inout Database.Batch) throws -> Void in
                     batch.insert(json: #"{"born":1775,"name":"Jane","id":"jane"}"#, type: Database.tableName(for: LinkedAuthor.self), id: "jane", tag: Data([1]))
                 }
-                let jane: LinkedAuthor = try #require(try phone.app.fetch(LinkedAuthor.self, id: "jane"))
-                let book: LinkedBook = try #require(try phone.app.fetch(LinkedBook.self, id: "b1"))
-                try phone.app.insert(jane, into: book.author)
+                let jane: LinkedAuthor = try #require(phone.app.fetch(LinkedAuthor.self, id: "jane"))
+                let book: LinkedBook = try #require(phone.app.fetch(LinkedBook.self, id: "b1"))
+                phone.app.insert(jane, into: book.author)
                 try phone.save()
                 #expect(try phone.author(ofBook: "b1") == "jane")
                 let waiting: Set<String> = Set(try phone.waiting().map(\.type))
@@ -366,13 +366,13 @@ extension Scenarios {
                 for (device, id): (TestDevice, String) in [(phone, "b2"), (mac, "b3")] {
                     let book: LinkedBook = LinkedBook(id: id, title: id)
                     device.app.insert(book)
-                    try device.app.insert(LinkedAuthor(id: "new", name: "of \(id)"), into: book.author)
+                    device.app.insert(LinkedAuthor(id: "new", name: "of \(id)"), into: book.author)
                     try device.save()
                 }
                 if phoneFirst { try await phone.sync() } else { try await mac.sync() }
                 try await Self.settle(server, phone, mac)
                 for device: TestDevice in [phone, mac] {
-                    #expect(try device.app.fetch(LinkedAuthor.self, id: "new")?.name == (phoneFirst ? "of b3" : "of b2"))
+                    #expect(device.app.fetch(LinkedAuthor.self, id: "new")?.name == (phoneFirst ? "of b3" : "of b2"))
                     for id: String in ["b2", "b3"] { #expect(try device.author(ofBook: id) == "new") }
                 }
             }
@@ -403,7 +403,7 @@ extension Scenarios {
                     let phone: TestDevice = try TestDevice(server, at: url)
                     let book: LinkedBook = LinkedBook(id: "b1", title: "Emma")
                     phone.app.insert(book)
-                    try phone.app.insert(LinkedAuthor(id: "ann", name: "ann"), into: book.author)
+                    phone.app.insert(LinkedAuthor(id: "ann", name: "ann"), into: book.author)
                     try phone.save()
                     try phone.relaunch()
                     #expect(try phone.author(ofBook: "b1") == "ann")
@@ -425,14 +425,14 @@ extension Scenarios {
                     let ann: LinkedAuthor = LinkedAuthor(id: "ann", name: "ann")
                     let emma: LinkedBook = LinkedBook(id: "b1", title: "Emma")
                     phone.app.insert(emma)
-                    try phone.app.insert(ann, into: emma.author)
+                    phone.app.insert(ann, into: emma.author)
                     try phone.save()
                     try await phone.sync()
                     try await mac.sync()
                     // Both remove the author, and the mac gives the same one again.
                     for device: TestDevice in [phone, mac] {
-                        let book: LinkedBook = try #require(try device.app.fetch(LinkedBook.self, id: "b1"))
-                        try device.app.remove(ann, from: book.author)
+                        let book: LinkedBook = try #require(device.app.fetch(LinkedBook.self, id: "b1"))
+                        device.app.remove(ann, from: book.author)
                         try device.save()
                     }
                     try mac.link(book: "b1", to: "ann")
@@ -462,11 +462,11 @@ extension Scenarios {
         @Test func onePassportGivenToTwoPeopleGoesToTheLast() async throws {
             try await Scenarios.play {
                 let (_, phone, mac): (TestServer, TestDevice, TestDevice) = try await Self.owners()
-                let ann: LinkedPerson = try #require(try phone.app.fetch(LinkedPerson.self, id: "ann"))
-                try phone.app.insert(LinkedPassport(id: "p1"), into: ann.passport)
+                let ann: LinkedPerson = try #require(phone.app.fetch(LinkedPerson.self, id: "ann"))
+                phone.app.insert(LinkedPassport(id: "p1"), into: ann.passport)
                 try phone.save()
-                let passport: LinkedPassport = try #require(try mac.app.fetch(LinkedPassport.self, id: "p1"))
-                try mac.app.insert(LinkedPerson(id: "bob"), into: passport.owner)
+                let passport: LinkedPassport = try #require(mac.app.fetch(LinkedPassport.self, id: "p1"))
+                mac.app.insert(LinkedPerson(id: "bob"), into: passport.owner)
                 try mac.save()
                 try await mac.sync()
                 for _ in 0..<3 { for device: TestDevice in [phone, mac] { try await device.sync() } }
@@ -503,8 +503,8 @@ extension Scenarios {
                 func add() throws {
                     phone.app.insert(films)
                     for (index, film): (Int, LinkedFilm) in zip(1..., films) {
-                        if !index.isMultiple(of: 3) { try phone.app.insert(LinkedShelf(id: "s\(index % 3)"), into: film.shelf) }
-                        try phone.app.insert(Array(genres.prefix(index % 4)), into: film.genres)
+                        if !index.isMultiple(of: 3) { phone.app.insert(LinkedShelf(id: "s\(index % 3)"), into: film.shelf) }
+                        phone.app.insert(Array(genres.prefix(index % 4)), into: film.genres)
                     }
                 }
                 try add()
@@ -522,7 +522,7 @@ extension Scenarios {
                 let new: LinkedGenre = genres[2]
                 for device: TestDevice in [phone, mac] {
                     #expect(try device.films() == imported)
-                    #expect(try device.app.fetchCount(LinkedFilm.self, where: #Predicate { $0.genres.contains(new) || $0.shelf == nil }) == 14)
+                    #expect(device.app.fetchCount(LinkedFilm.self, where: #Predicate { $0.genres.contains(new) || $0.shelf == nil }) == 14)
                     #expect(try device.waiting().isEmpty)
                 }
             }
@@ -533,8 +533,8 @@ extension Scenarios {
             try await Scenarios.play {
                 let (_, phone, mac): (TestServer, TestDevice, TestDevice) = try await Self.films()
                 for (device, ids): (TestDevice, [String]) in [(phone, ["a", "b"]), (mac, ["c", "a", "d"])] {
-                    let film: LinkedFilm = try #require(try device.app.fetch(LinkedFilm.self, id: "f1"))
-                    for id: String in ids { try device.app.insert(LinkedGenre(id: id), into: film.genres) }
+                    let film: LinkedFilm = try #require(device.app.fetch(LinkedFilm.self, id: "f1"))
+                    for id: String in ids { device.app.insert(LinkedGenre(id: id), into: film.genres) }
                     try device.save()
                 }
                 for _ in 0..<3 { for device: TestDevice in [phone, mac] { try await device.sync() } }
@@ -544,8 +544,8 @@ extension Scenarios {
                     #expect(try device.waiting().isEmpty)
                 }
                 // Removing the one both added removes it everywhere.
-                let film: LinkedFilm = try #require(try mac.app.fetch(LinkedFilm.self, id: "f1"))
-                try mac.app.remove(LinkedGenre(id: "a"), from: film.genres)
+                let film: LinkedFilm = try #require(mac.app.fetch(LinkedFilm.self, id: "f1"))
+                mac.app.remove(LinkedGenre(id: "a"), from: film.genres)
                 try mac.save()
                 for _ in 0..<2 { for device: TestDevice in [mac, phone] { try await device.sync() } }
                 for device: TestDevice in [phone, mac] { #expect(try device.films() == ["f1": "none: b c d"]) }
@@ -557,24 +557,24 @@ extension Scenarios {
         @Test(arguments: [true, false]) func aValueAddedAgainOutlivesItsRemovalElsewhere(removalFirst: Bool) async throws {
             try await Scenarios.play {
                 let (_, phone, mac): (TestServer, TestDevice, TestDevice) = try await Self.films()
-                let film: LinkedFilm = try #require(try phone.app.fetch(LinkedFilm.self, id: "f1"))
-                for id: String in ["a", "b"] { try phone.app.insert(LinkedGenre(id: id), into: film.genres) }
+                let film: LinkedFilm = try #require(phone.app.fetch(LinkedFilm.self, id: "f1"))
+                for id: String in ["a", "b"] { phone.app.insert(LinkedGenre(id: id), into: film.genres) }
                 try phone.save()
                 try await phone.sync()
                 try await mac.sync()
-                try phone.app.remove(LinkedGenre(id: "a"), from: film.genres)
+                phone.app.remove(LinkedGenre(id: "a"), from: film.genres)
                 try phone.save()
-                let same: LinkedFilm = try #require(try mac.app.fetch(LinkedFilm.self, id: "f1"))
-                try mac.app.remove(LinkedGenre(id: "a"), from: same.genres)
+                let same: LinkedFilm = try #require(mac.app.fetch(LinkedFilm.self, id: "f1"))
+                mac.app.remove(LinkedGenre(id: "a"), from: same.genres)
                 try mac.save()
-                try mac.app.insert(LinkedGenre(id: "a"), into: same.genres)
+                mac.app.insert(LinkedGenre(id: "a"), into: same.genres)
                 try mac.save()
                 for _ in 0..<4 { for device: TestDevice in removalFirst ? [phone, mac] : [mac, phone] { try await device.sync() } }
                 for device: TestDevice in [phone, mac] {
                     #expect(try device.films() == ["f1": "none: b a"])
                     #expect(try device.relationships().count == 2)
                     #expect(try device.waiting().isEmpty)
-                    #expect(try device.app.failures(of: Database.Relationship.self).isEmpty)
+                    #expect(device.app.failures(of: Database.Relationship.self).isEmpty)
                 }
             }
         }
@@ -583,15 +583,15 @@ extension Scenarios {
         @Test func aRemovalAndAnAdditionToOneListBothHold() async throws {
             try await Scenarios.play {
                 let (_, phone, mac): (TestServer, TestDevice, TestDevice) = try await Self.films()
-                let film: LinkedFilm = try #require(try phone.app.fetch(LinkedFilm.self, id: "f1"))
-                for id: String in ["a", "b"] { try phone.app.insert(LinkedGenre(id: id), into: film.genres) }
+                let film: LinkedFilm = try #require(phone.app.fetch(LinkedFilm.self, id: "f1"))
+                for id: String in ["a", "b"] { phone.app.insert(LinkedGenre(id: id), into: film.genres) }
                 try phone.save()
                 try await phone.sync()
                 try await mac.sync()
-                try phone.app.remove(LinkedGenre(id: "a"), from: film.genres)
+                phone.app.remove(LinkedGenre(id: "a"), from: film.genres)
                 try phone.save()
-                let same: LinkedFilm = try #require(try mac.app.fetch(LinkedFilm.self, id: "f1"))
-                try mac.app.insert(LinkedGenre(id: "c"), into: same.genres)
+                let same: LinkedFilm = try #require(mac.app.fetch(LinkedFilm.self, id: "f1"))
+                mac.app.insert(LinkedGenre(id: "c"), into: same.genres)
                 try mac.save()
                 for _ in 0..<3 { for device: TestDevice in [phone, mac] { try await device.sync() } }
                 for device: TestDevice in [phone, mac] { #expect(try device.films() == ["f1": "none: b c"]) }
@@ -603,8 +603,8 @@ extension Scenarios {
             try await Scenarios.play {
                 let (server, phone, mac): (TestServer, TestDevice, TestDevice) = try await Self.films()
                 for (device, id): (TestDevice, String) in [(phone, "s1"), (mac, "s2")] {
-                    let shelf: LinkedShelf = try #require(try device.app.fetch(LinkedShelf.self, id: id))
-                    try device.app.insert(LinkedFilm(id: "f1"), into: shelf.films)
+                    let shelf: LinkedShelf = try #require(device.app.fetch(LinkedShelf.self, id: id))
+                    device.app.insert(LinkedFilm(id: "f1"), into: shelf.films)
                     try device.save()
                 }
                 for _ in 0..<3 { for device: TestDevice in [mac, phone] { try await device.sync() } }
@@ -621,8 +621,8 @@ extension Scenarios {
         @Test func aListLeavesOutValuesNotHereYet() async throws {
             try await Scenarios.play {
                 let (server, phone, _): (TestServer, TestDevice, TestDevice) = try await Self.films()
-                let film: LinkedFilm = try #require(try phone.app.fetch(LinkedFilm.self, id: "f1"))
-                for id: String in ["a", "b"] { try phone.app.insert(LinkedGenre(id: id), into: film.genres) }
+                let film: LinkedFilm = try #require(phone.app.fetch(LinkedFilm.self, id: "f1"))
+                for id: String in ["a", "b"] { phone.app.insert(LinkedGenre(id: id), into: film.genres) }
                 try phone.save()
                 try await phone.sync()
                 let changes: [(key: TestServer.Key, record: TestServer.Record)] = server.changes(since: 0).changes
@@ -633,9 +633,9 @@ extension Scenarios {
                             batch.insert(json: try #require(record.json), type: key.type, id: key.id, tag: record.tag)
                         }
                     }
-                    let film: LinkedFilm = try #require(try late.app.fetch(LinkedFilm.self, id: "f1"))
-                    #expect(try late.app.fetch(film.genres).map(\.id) == (isGenre ? ["a", "b"] : []))
-                    #expect(try late.app.fetchCount(film.genres) == (isGenre ? 2 : 0))
+                    let film: LinkedFilm = try #require(late.app.fetch(LinkedFilm.self, id: "f1"))
+                    #expect(late.app.fetch(film.genres).map(\.id) == (isGenre ? ["a", "b"] : []))
+                    #expect(late.app.fetchCount(film.genres) == (isGenre ? 2 : 0))
                 }
             }
         }
@@ -652,15 +652,15 @@ extension Scenarios {
                     let film: LinkedFilm = LinkedFilm(id: ["f1", "f2", "f3"].randomElement(using: &random)!)
                     let genre: LinkedGenre = LinkedGenre(id: ["a", "b", "c", "d"].randomElement(using: &random)!)
                     let shown: (shelf: LinkedShelf?, film: LinkedFilm?, genre: LinkedGenre?) = (
-                        try device.app.fetch(LinkedShelf.self, id: shelf.id), try device.app.fetch(LinkedFilm.self, id: film.id), try device.app.fetch(LinkedGenre.self, id: genre.id)
+                        device.app.fetch(LinkedShelf.self, id: shelf.id), device.app.fetch(LinkedFilm.self, id: film.id), device.app.fetch(LinkedGenre.self, id: genre.id)
                     )
                     switch Int.random(in: 0..<14, using: &random) {
-                    case 0, 1: if let shown: LinkedShelf = shown.shelf { try device.app.insert(film, into: shown.films) }
-                    case 2: if let shown: LinkedFilm = shown.film { try device.app.insert(shelf, into: shown.shelf) }
-                    case 3, 4: if let shown: LinkedFilm = shown.film { try device.app.insert(genre, into: shown.genres) }
-                    case 5: if let shown: LinkedGenre = shown.genre { try device.app.insert(film, into: shown.films) }
-                    case 6: if let shown: LinkedShelf = shown.shelf { try device.app.remove(film, from: shown.films) }
-                    case 7: if let shown: LinkedFilm = shown.film { try device.app.remove(genre, from: shown.genres) }
+                    case 0, 1: if let shown: LinkedShelf = shown.shelf { device.app.insert(film, into: shown.films) }
+                    case 2: if let shown: LinkedFilm = shown.film { device.app.insert(shelf, into: shown.shelf) }
+                    case 3, 4: if let shown: LinkedFilm = shown.film { device.app.insert(genre, into: shown.genres) }
+                    case 5: if let shown: LinkedGenre = shown.genre { device.app.insert(film, into: shown.films) }
+                    case 6: if let shown: LinkedShelf = shown.shelf { device.app.remove(film, from: shown.films) }
+                    case 7: if let shown: LinkedFilm = shown.film { device.app.remove(genre, from: shown.genres) }
                     case 8:
                         if Bool.random(using: &random) { device.app.delete(LinkedGenre.self, id: genre.id) } else { device.app.delete(LinkedShelf.self, id: shelf.id) }
                     case 9: device.app.delete(LinkedFilm.self, id: film.id)
@@ -694,14 +694,14 @@ extension Scenarios {
                     let passport: LinkedPassport = LinkedPassport(id: ["p1", "p2", "p3"].randomElement(using: &random)!)
                     switch Int.random(in: 0..<12, using: &random) {
                     case 0..<3:
-                        guard let person: LinkedPerson = try device.app.fetch(LinkedPerson.self, id: person.id) else { device.app.insert(person); continue }
-                        try device.app.insert(passport, into: person.passport)
+                        guard let person: LinkedPerson = device.app.fetch(LinkedPerson.self, id: person.id) else { device.app.insert(person); continue }
+                        device.app.insert(passport, into: person.passport)
                     case 3..<6:
-                        guard let passport: LinkedPassport = try device.app.fetch(LinkedPassport.self, id: passport.id) else { device.app.insert(passport); continue }
-                        try device.app.insert(person, into: passport.owner)
+                        guard let passport: LinkedPassport = device.app.fetch(LinkedPassport.self, id: passport.id) else { device.app.insert(passport); continue }
+                        device.app.insert(person, into: passport.owner)
                     case 6:
-                        guard let passport: LinkedPassport = try device.app.fetch(LinkedPassport.self, id: passport.id) else { continue }
-                        try device.app.remove(person, from: passport.owner)
+                        guard let passport: LinkedPassport = device.app.fetch(LinkedPassport.self, id: passport.id) else { continue }
+                        device.app.remove(person, from: passport.owner)
                     case 7: device.app.delete(LinkedPerson.self, id: person.id)
                     case 8: device.app.delete(LinkedPassport.self, id: passport.id)
                     default: try await device.sync()
@@ -734,50 +734,50 @@ extension Scenarios {
                     let passport: LinkedPassport = LinkedPassport(id: ["p1", "p2"].randomElement(using: &random)!)
                     let person: LinkedPerson = LinkedPerson(id: ["ann", "bob"].randomElement(using: &random)!)
                     switch Int.random(in: 0..<14, using: &random) {
-                    case 0, 1: if let shown: LinkedShelf = try app.fetch(LinkedShelf.self, id: shelf.id) { try app.insert(film, into: shown.films) }
-                    case 2: if let shown: LinkedFilm = try app.fetch(LinkedFilm.self, id: film.id) { try app.insert(shelf, into: shown.shelf) }
-                    case 3, 4: if let shown: LinkedFilm = try app.fetch(LinkedFilm.self, id: film.id) { try app.insert(genre, into: shown.genres) }
-                    case 5: if let shown: LinkedFilm = try app.fetch(LinkedFilm.self, id: film.id) { try app.remove(genre, from: shown.genres) }
-                    case 6, 7: if let shown: LinkedPerson = try app.fetch(LinkedPerson.self, id: person.id) { try app.insert(passport, into: shown.passport) }
-                    case 8: if let shown: LinkedPassport = try app.fetch(LinkedPassport.self, id: passport.id) { try app.insert(person, into: shown.owner) }
+                    case 0, 1: if let shown: LinkedShelf = app.fetch(LinkedShelf.self, id: shelf.id) { app.insert(film, into: shown.films) }
+                    case 2: if let shown: LinkedFilm = app.fetch(LinkedFilm.self, id: film.id) { app.insert(shelf, into: shown.shelf) }
+                    case 3, 4: if let shown: LinkedFilm = app.fetch(LinkedFilm.self, id: film.id) { app.insert(genre, into: shown.genres) }
+                    case 5: if let shown: LinkedFilm = app.fetch(LinkedFilm.self, id: film.id) { app.remove(genre, from: shown.genres) }
+                    case 6, 7: if let shown: LinkedPerson = app.fetch(LinkedPerson.self, id: person.id) { app.insert(passport, into: shown.passport) }
+                    case 8: if let shown: LinkedPassport = app.fetch(LinkedPassport.self, id: passport.id) { app.insert(person, into: shown.owner) }
                     case 9: if Bool.random(using: &random) { app.delete(LinkedGenre.self, id: genre.id) } else { app.delete(LinkedShelf.self, id: shelf.id) }
                     case 10:
                         app.delete(LinkedPerson.self, id: person.id)
                         // Several at once, one of them then given values of its own.
                         let other: LinkedFilm = LinkedFilm(id: "f\(Int.random(in: 1...3, using: &random))")
                         app.insert([film, other])
-                        try app.insert(shelf, into: other.shelf)
-                        try app.insert(genre, into: other.genres)
+                        app.insert(shelf, into: other.shelf)
+                        app.insert(genre, into: other.genres)
                     default: try await device.sync()
                     }
                     if Bool.random(using: &random) { try device.save() }
 
-                    for film: LinkedFilm in try app.fetch(LinkedFilm.self) {
+                    for film: LinkedFilm in app.fetch(LinkedFilm.self) {
                         let id: String = film.id
-                        let genres: [LinkedGenre] = try app.fetch(film.genres)
-                        let isShelved: Bool = try app.fetch(film.shelf)?.id == shelf.id
-                        #expect(try app.fetchCount(LinkedFilm.self, where: #Predicate { $0.id == id && $0.genres.contains(genre) }) == (genres.contains { $0.id == genre.id } ? 1 : 0))
-                        #expect(try app.fetchCount(LinkedFilm.self, where: #Predicate { $0.id == id && $0.genres.isEmpty }) == (genres.isEmpty ? 1 : 0))
-                        #expect(try app.fetchCount(LinkedFilm.self, where: #Predicate { $0.id == id && $0.shelf == shelf }) == (isShelved ? 1 : 0))
-                        #expect(try app.fetch(LinkedFilm.self, where: #Predicate { $0.genres.contains(genre) }, sortedBy: [SortDescriptor(\.id)], limit: 1).map(\.id)
-                            == app.fetch(LinkedFilm.self, sortedBy: [SortDescriptor(\.id)]).filter { try app.fetch($0.genres).contains { $0.id == genre.id } }.prefix(1).map(\.id))
+                        let genres: [LinkedGenre] = app.fetch(film.genres)
+                        let isShelved: Bool = app.fetch(film.shelf)?.id == shelf.id
+                        #expect(app.fetchCount(LinkedFilm.self, where: #Predicate { $0.id == id && $0.genres.contains(genre) }) == (genres.contains { $0.id == genre.id } ? 1 : 0))
+                        #expect(app.fetchCount(LinkedFilm.self, where: #Predicate { $0.id == id && $0.genres.isEmpty }) == (genres.isEmpty ? 1 : 0))
+                        #expect(app.fetchCount(LinkedFilm.self, where: #Predicate { $0.id == id && $0.shelf == shelf }) == (isShelved ? 1 : 0))
+                        #expect(app.fetch(LinkedFilm.self, where: #Predicate { $0.genres.contains(genre) }, sortedBy: [SortDescriptor(\.id)], limit: 1).map(\.id)
+                            == app.fetch(LinkedFilm.self, sortedBy: [SortDescriptor(\.id)]).filter { app.fetch($0.genres).contains { $0.id == genre.id } }.prefix(1).map(\.id))
                     }
                     // Listed at once, where those of one film above are tested alone.
-                    let films: [LinkedFilm] = try app.fetch(LinkedFilm.self)
-                    func ids(_ predicate: Predicate<LinkedFilm>) throws -> Set<String> { Set(try app.fetch(LinkedFilm.self, where: predicate).map(\.id)) }
-                    #expect(try ids(#Predicate { $0.genres.contains(genre) }) == Set(films.filter { try app.fetch($0.genres).contains { $0.id == genre.id } }.map(\.id)))
-                    #expect(try ids(#Predicate { $0.genres.isEmpty }) == Set(films.filter { try app.fetch($0.genres).isEmpty }.map(\.id)))
-                    #expect(try ids(#Predicate { $0.genres.count >= 2 }) == Set(films.filter { try app.fetch($0.genres).count >= 2 }.map(\.id)))
-                    #expect(try ids(#Predicate { $0.shelf == shelf }) == Set(films.filter { try app.fetch($0.shelf)?.id == shelf.id }.map(\.id)))
+                    let films: [LinkedFilm] = app.fetch(LinkedFilm.self)
+                    func ids(_ predicate: Predicate<LinkedFilm>) throws -> Set<String> { Set(app.fetch(LinkedFilm.self, where: predicate).map(\.id)) }
+                    #expect(try ids(#Predicate { $0.genres.contains(genre) }) == Set(films.filter { app.fetch($0.genres).contains { $0.id == genre.id } }.map(\.id)))
+                    #expect(try ids(#Predicate { $0.genres.isEmpty }) == Set(films.filter { app.fetch($0.genres).isEmpty }.map(\.id)))
+                    #expect(try ids(#Predicate { $0.genres.count >= 2 }) == Set(films.filter { app.fetch($0.genres).count >= 2 }.map(\.id)))
+                    #expect(try ids(#Predicate { $0.shelf == shelf }) == Set(films.filter { app.fetch($0.shelf)?.id == shelf.id }.map(\.id)))
                     let other: LinkedGenre = LinkedGenre(id: "a")
-                    let either: Set<String> = Set(try films.filter { try app.fetch($0.shelf)?.id == shelf.id || app.fetch($0.genres).contains { $0.id == other.id } }.map(\.id))
+                    let either: Set<String> = Set(films.filter { app.fetch($0.shelf)?.id == shelf.id || app.fetch($0.genres).contains { $0.id == other.id } }.map(\.id))
                     #expect(try ids(#Predicate { $0.shelf == shelf || $0.genres.contains(other) }) == either)
-                    #expect(try app.fetchCount(LinkedFilm.self, where: #Predicate { $0.shelf == shelf || $0.genres.contains(other) }) == either.count)
-                    #expect(try app.fetchCount(LinkedFilm.self, where: #Predicate { !($0.shelf == shelf || $0.genres.contains(other)) }) == films.count - either.count)
-                    #expect(try ids(#Predicate { $0.shelf == nil }) == Set(films.filter { try app.fetch($0.shelf) == nil }.map(\.id)))
-                    #expect(try Set(app.fetch(LinkedShelf.self, where: #Predicate { $0.films.count < 2 }).map(\.id)) == Set(app.fetch(LinkedShelf.self).filter { try app.fetch($0.films).count < 2 }.map(\.id)))
-                    #expect(try Set(app.fetch(LinkedPassport.self, where: #Predicate { $0.owner == person }).map(\.id)) == Set(app.fetch(LinkedPassport.self).filter { try app.fetch($0.owner)?.id == person.id }.map(\.id)))
-                    #expect(try Set(app.fetch(LinkedPerson.self, where: #Predicate { $0.passport == nil }).map(\.id)) == Set(app.fetch(LinkedPerson.self).filter { try app.fetch($0.passport) == nil }.map(\.id)))
+                    #expect(app.fetchCount(LinkedFilm.self, where: #Predicate { $0.shelf == shelf || $0.genres.contains(other) }) == either.count)
+                    #expect(app.fetchCount(LinkedFilm.self, where: #Predicate { !($0.shelf == shelf || $0.genres.contains(other)) }) == films.count - either.count)
+                    #expect(try ids(#Predicate { $0.shelf == nil }) == Set(films.filter { app.fetch($0.shelf) == nil }.map(\.id)))
+                    #expect(Set(app.fetch(LinkedShelf.self, where: #Predicate { $0.films.count < 2 }).map(\.id)) == Set(app.fetch(LinkedShelf.self).filter { app.fetch($0.films).count < 2 }.map(\.id)))
+                    #expect(Set(app.fetch(LinkedPassport.self, where: #Predicate { $0.owner == person }).map(\.id)) == Set(app.fetch(LinkedPassport.self).filter { app.fetch($0.owner)?.id == person.id }.map(\.id)))
+                    #expect(Set(app.fetch(LinkedPerson.self, where: #Predicate { $0.passport == nil }).map(\.id)) == Set(app.fetch(LinkedPerson.self).filter { app.fetch($0.passport) == nil }.map(\.id)))
                 }
             }
         }
@@ -795,12 +795,12 @@ extension Scenarios {
                 for _ in 0..<150 {
                     let device: TestDevice = devices.randomElement(using: &random)!
                     let author: String = ["ann", "bob", "carol", "dave"].randomElement(using: &random)!
-                    let book: LinkedBook = try #require(try device.app.fetch(LinkedBook.self, id: books.randomElement(using: &random)!))
+                    let book: LinkedBook = try #require(device.app.fetch(LinkedBook.self, id: books.randomElement(using: &random)!))
                     switch Int.random(in: 0..<10, using: &random) {
                     case 0..<4: try device.link(book: book.id, to: author)
                     case 4:
-                        guard let current: LinkedAuthor = try device.app.fetch(book.author) else { continue }
-                        try device.app.remove(current, from: book.author)
+                        guard let current: LinkedAuthor = device.app.fetch(book.author) else { continue }
+                        device.app.remove(current, from: book.author)
                         try device.save()
                     case 5:
                         device.app.delete(LinkedAuthor.self, id: author)

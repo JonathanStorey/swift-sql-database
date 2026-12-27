@@ -141,12 +141,12 @@ final class TestDevice: Sendable {
     /// The note with `id`, as the app reads it, through the app's context: its draft when it has one, otherwise the
     /// database's last commit, settled in memory and never written.
     func note(_ id: String) throws -> Note? {
-        try app.fetch(Note.self, id: id)
+        app.fetch(Note.self, id: id)
     }
 
     /// The notes as the app lists them, through the app's context: by title, then id, up to `limit`, drafts included.
     func notes(limit: Int? = nil) throws -> [Note] {
-        try app.fetch(Note.self, sortedBy: [SortDescriptor(\Note.title), SortDescriptor(\Note.id)], limit: limit)
+        app.fetch(Note.self, sortedBy: [SortDescriptor(\Note.title), SortDescriptor(\Note.id)], limit: limit)
     }
 
     /// Reads the note with `id`, changes it, and saves it, as an edit in the app does.

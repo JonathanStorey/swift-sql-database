@@ -32,7 +32,7 @@ extension Scenarios {
             @Asset var strokes: Strokes? = nil
         }
 
-        private func page(_ device: TestDevice, _ id: String = "p1") throws -> Page { try #require(try device.app.fetch(Page.self, id: id)) }
+        private func page(_ device: TestDevice, _ id: String = "p1") throws -> Page { try #require(device.app.fetch(Page.self, id: id)) }
 
         private func edit(_ device: TestDevice, _ change: (inout Page) -> Void) throws {
             var page: Page = try page(device)
@@ -41,7 +41,7 @@ extension Scenarios {
             try device.app.save()
         }
 
-        private func failure(_ device: TestDevice) throws -> Database.Failure? { try device.app.failure(of: Page.self, id: "p1") }
+        private func failure(_ device: TestDevice) throws -> Database.Failure? { device.app.failure(of: Page.self, id: "p1") }
 
         /// Two devices that both have a page with `scan` and `drawing`.
         private func devices(_ server: TestServer, scan: Data? = nil, drawing: Drawing? = nil) async throws -> (phone: TestDevice, mac: TestDevice) {
@@ -332,7 +332,7 @@ extension Scenarios {
                 try await phone.sync()
                 try await mac.pull()
                 let other: Database.Context = Database.Context(mac.database)
-                var page: Page = try #require(try other.fetch(Page.self, id: "p1"))
+                var page: Page = try #require(other.fetch(Page.self, id: "p1"))
                 page.title = "B"
                 other.insert(page)
                 try other.save()
@@ -395,7 +395,7 @@ extension Scenarios {
                 try await session.transaction { (batch: inout Database.Batch) throws -> Void in
                     batch.insert(json: #"{"id":"p1","title":"A","scan":"\#(name)"}"#, type: Database.tableName(for: Page.self), id: "p1", tag: Data([1]), assets: ["scan": other, "drawing": other])
                 }
-                let page: Page = try #require(try database.mainContext.fetch(Page.self, id: "p1"))
+                let page: Page = try #require(database.mainContext.fetch(Page.self, id: "p1"))
                 #expect(page.scan == Data([2]))
                 #expect(page.drawing == Drawing(2), "The JSON need not name it.")
                 #expect(try await !session.hasAsset(name))
@@ -403,7 +403,7 @@ extension Scenarios {
                 #expect(try await !session.hasAsset("../Notes.sqlite"))
                 // It is the database's copy.
                 try FileManager.default.removeItem(at: other)
-                #expect(try database.mainContext.fetch(Page.self, id: "p1")?.scan == Data([2]))
+                #expect(database.mainContext.fetch(Page.self, id: "p1")?.scan == Data([2]))
             }
         }
 
@@ -424,9 +424,9 @@ extension Scenarios {
                     batch.delete(type: type, id: "p2", tag: Data([2]))
                     batch.insert(json: json("p3"), type: type, id: "p3", tag: Data([1]), assets: ["scan": URL(filePath: "/missing")])
                 }
-                #expect(try database.mainContext.fetch(Page.self, id: "p1")?.$scan == nil)
-                #expect(try database.mainContext.fetch(Page.self, id: "p2") == nil)
-                #expect(try database.mainContext.failures(of: Page.self) == ["p3": .missingFile])
+                #expect(database.mainContext.fetch(Page.self, id: "p1")?.$scan == nil)
+                #expect(database.mainContext.fetch(Page.self, id: "p2") == nil)
+                #expect(database.mainContext.failures(of: Page.self) == ["p3": .missingFile])
             }
         }
 
@@ -452,8 +452,8 @@ extension Scenarios {
                     case 0...4:
                         let id: String = ids.randomElement(using: &generator)!
                         // An app that hears of a missing file waits for it, or it would draw over what it cannot see.
-                        guard try device.app.failure(of: Sketch.self, id: id) == nil else { continue }
-                        var sketch: Sketch = try device.app.fetch(Sketch.self, id: id) ?? Sketch(id: id)
+                        guard device.app.failure(of: Sketch.self, id: id) == nil else { continue }
+                        var sketch: Sketch = device.app.fetch(Sketch.self, id: id) ?? Sketch(id: id)
                         guard sketch.$strokes == nil || sketch.strokes != nil else { continue }
                         sketch.title = "\(step)"
                         if Bool.random(using: &generator) { sketch.photo = Data([step % 5]) }
@@ -483,7 +483,7 @@ extension Scenarios {
                     }
                 }
                 for id: String in ids {
-                    let sketches: [Sketch?] = try devices.map { (device: TestDevice) throws -> Sketch? in try device.app.fetch(Sketch.self, id: id) }
+                    let sketches: [Sketch?] = try devices.map { (device: TestDevice) throws -> Sketch? in device.app.fetch(Sketch.self, id: id) }
                     #expect(Set(sketches.map { $0?.photo }).count == 1)
                     #expect(Set(sketches.map { $0?.title }).count == 1)
                     for sketch: Sketch? in sketches {
@@ -492,7 +492,7 @@ extension Scenarios {
                     }
                 }
                 for device: TestDevice in devices {
-                    #expect(try device.app.failures(of: Sketch.self).isEmpty)
+                    #expect(device.app.failures(of: Sketch.self).isEmpty)
                     #expect(try device.waiting().isEmpty)
                     clean(device)
                     var named: Set<String> = []

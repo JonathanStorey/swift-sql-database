@@ -45,7 +45,7 @@ import Versioning
         try inbox.insert(json: original, id: .number("1"), tag: Data([1]), type: Database.tableName(for: Record.self))
         try inbox.save()
         let app = Database.Context(db)
-        var record = try #require(try app.fetch(Record.self, id: 1))
+        var record = try #require(app.fetch(Record.self, id: 1))
         change(&record)
         app.insert(record)
         try app.save()
@@ -160,7 +160,7 @@ import Versioning
         try inbox.insert(json: original, id: .number("1"), tag: Data([1]), type: Database.tableName(for: Tree.self))
         try inbox.save()
         let app = Database.Context(db)
-        var tree = try #require(try app.fetch(Tree.self, id: 1))
+        var tree = try #require(app.fetch(Tree.self, id: 1))
         tree.children[0].name = "new"
         app.insert(tree)
         try app.save()
@@ -185,7 +185,7 @@ import Versioning
         let (_, phone, _) = try await Scenarios.Editing.synced()
         let peer = Database.Context(phone.database)
         try phone.draftEdit(note: "n1") { $0.likes.rawValue += 1 }
-        var note = try #require(try peer.fetch(Note.self, id: "n1"))
+        var note = try #require(peer.fetch(Note.self, id: "n1"))
         note.likes.rawValue += 1
         peer.insert(note)
         try peer.save()
@@ -213,7 +213,7 @@ extension MergePreservationTests {
                          id: .number("1"), tag: Data([1]), type: table)
         try inbox.save()
         let app: Database.Context = Database.Context(database)
-        var local: Contact = try #require(try app.fetch(Contact.self, id: 1))
+        var local: Contact = try #require(app.fetch(Contact.self, id: 1))
         local.name = "New"
         app.insert(local)
         try app.save()

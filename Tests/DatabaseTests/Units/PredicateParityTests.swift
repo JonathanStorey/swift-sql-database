@@ -68,10 +68,10 @@ extension Benchmarks {
         let scan = #Predicate<Item> { $0.tags == tags }
         let indexed = #Predicate<Item> { $0.title == title && $0.tags == tags }
         for (name, predicate) in [("scan", scan), ("indexed", indexed)] {
-            for _ in 0..<2 { _ = try context.fetch(Item.self, where: predicate) }
+            for _ in 0..<2 { _ = context.fetch(Item.self, where: predicate) }
             var total = 0
-            let elapsed = try ContinuousClock().measure {
-                for _ in 0..<10 { total += try context.fetch(Item.self, where: predicate).count }
+            let elapsed = ContinuousClock().measure {
+                for _ in 0..<10 { total += context.fetch(Item.self, where: predicate).count }
             }
             #expect(total == 1_000)
             print("Text array \(name), 10 fetches: \(elapsed)")

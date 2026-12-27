@@ -50,7 +50,7 @@ extension Scenarios {
                 try await phone.pull()
                 #expect(try phone.notes().map(\.title) == ["Avocados", "Bananas", "Dates"])
                 #expect(try phone.notes(limit: 2).map(\.title) == ["Avocados", "Bananas"])
-                #expect(try phone.app.fetchCount(Note.self) == 3)
+                #expect(phone.app.fetchCount(Note.self) == 3)
                 // Saved and synced, the mac lists the same.
                 try phone.save()
                 #expect(try phone.drafts().isEmpty)
@@ -97,14 +97,14 @@ extension Scenarios {
                 try mac.delete(note: "n15")
                 try await mac.sync()
                 phone.app.insert((5..<15).map { (index: Int) -> Note in Note(id: "n\(index)", title: "Imported", likes: 1) } + (20..<40).map { (index: Int) -> Note in Note(id: "n\(index)", title: "Imported") })
-                #expect(try phone.app.fetchCount(Note.self) == 40)
+                #expect(phone.app.fetchCount(Note.self) == 40)
                 try phone.save()
                 for _ in 0..<2 { for device: TestDevice in [phone, mac] { try await device.sync() } }
                 let title: String = "Imported"
                 for device: TestDevice in [phone, mac] {
-                    #expect(try device.app.fetchCount(Note.self) == 39)
-                    #expect(try device.app.fetchCount(Note.self, where: #Predicate { $0.title == title }) == 30)
-                    #expect(try device.app.fetchCount(Note.self, where: #Predicate { $0.title == title || $0.body != "" }) == 35)
+                    #expect(device.app.fetchCount(Note.self) == 39)
+                    #expect(device.app.fetchCount(Note.self, where: #Predicate { $0.title == title }) == 30)
+                    #expect(device.app.fetchCount(Note.self, where: #Predicate { $0.title == title || $0.body != "" }) == 35)
                     #expect(try device.note("n7") == Note(id: "n7", title: "Imported", body: "Mac's", likes: 2))
                     #expect(try device.waiting().isEmpty)
                 }
@@ -156,9 +156,9 @@ extension Scenarios {
                     for predicate: Predicate<Note>? in predicates {
                         let expected: [Note] = try shown.filter { (note: Note) throws -> Bool in try predicate?.evaluate(note) ?? true }.sorted(using: sort)
                         let context: Comment = "\(predicate.map { "\($0)" } ?? "every note")"
-                        #expect(try device.app.fetchCount(Note.self, where: predicate) == expected.count, context)
-                        #expect(try device.app.fetch(Note.self, where: predicate).sorted(using: sort) == expected, context)
-                        #expect(try device.app.fetch(Note.self, where: predicate, sortedBy: sort, limit: 3) == Array(expected.prefix(3)), context)
+                        #expect(device.app.fetchCount(Note.self, where: predicate) == expected.count, context)
+                        #expect(device.app.fetch(Note.self, where: predicate).sorted(using: sort) == expected, context)
+                        #expect(device.app.fetch(Note.self, where: predicate, sortedBy: sort, limit: 3) == Array(expected.prefix(3)), context)
                     }
                 }
                 // A relaunch forgot the type, so what waits to merge does until an app registers it, as at launch.
@@ -187,16 +187,16 @@ extension Scenarios {
                 try await phone.sync()
                 try await mac.sync()
                 #expect(server.json("c1", type: chores) != nil)
-                #expect(try mac.app.fetch(Chore.self, id: "c1") == Chore(id: "c1", task: "Sweep"))
+                #expect(mac.app.fetch(Chore.self, id: "c1") == Chore(id: "c1", task: "Sweep"))
                 #expect(try mac.note("n1")?.title == "With chores")
                 // The mac checks one off, and the phone lists what is left.
                 mac.app.insert(Chore(id: "c1", task: "Sweep", done: true))
                 try mac.save()
                 try await mac.sync()
                 try await phone.sync()
-                let left: [Chore] = try phone.app.fetch(Chore.self, where: #Predicate<Chore> { $0.done == false })
+                let left: [Chore] = phone.app.fetch(Chore.self, where: #Predicate<Chore> { $0.done == false })
                 #expect(left == [Chore(id: "c2", task: "Dust")])
-                #expect(try phone.app.fetchCount(Chore.self) == 2)
+                #expect(phone.app.fetchCount(Chore.self) == 2)
                 #expect(try phone.waiting().isEmpty)
                 #expect(try mac.waiting().isEmpty)
             }

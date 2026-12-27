@@ -44,7 +44,7 @@ import CSQLite
         } else {
             // Warm the overlay, then invalidate its container revision. Fail
             // only after the first replacement row has reached the temp table.
-            #expect(try context.fetchCount(Tally.self) == 4)
+            #expect(context.fetchCount(Tally.self) == 4)
             try db.insert(Database.Row(Note(id: "other", title: "Other")), into: "Note")
             let action = fault == .interrupt ? "interrupt_refresh()" : "RAISE(ABORT, 'interrupted refresh')"
             let sql = """
@@ -66,7 +66,12 @@ import CSQLite
                 #expect(sqlite3_exec(c.handle, sql, nil, nil, nil) == SQLITE_OK)
             }
         }
-        let failure = #expect(throws: DatabaseError.self) { try context.fetch(Tally.self) }
+        let failure = #expect(throws: DatabaseError.self) {
+            // As a fetch reads it, which would stop the process here.
+            try context.drafts.connection.withLock { (drafts: inout Database.Connection) throws -> Void in
+                try drafts.snapshot { (drafts: inout Database.Connection) throws -> Void in _ = try context.update(Tally.self, drafts: &drafts) }
+            }
+        }
         if fault == .interrupt { #expect(failure?.code == SQLITE_INTERRUPT) }
         if fault == .commit { #expect(failure?.code == SQLITE_AUTH) }
         context.drafts.connection.withLock { c in
@@ -77,13 +82,13 @@ import CSQLite
             #expect(sqlite3_exec(c.handle, "DROP TRIGGER IF EXISTS stopRefresh", nil, nil, nil) == SQLITE_OK)
         }
         let merged = #Predicate<Tally> { $0.views.rawValue == 6 }
-        #expect(try context.fetchCount(Tally.self, where: merged) == 3)
-        let values = try context.fetch(Tally.self, sortedBy: [SortDescriptor(\Tally.id)])
+        #expect(context.fetchCount(Tally.self, where: merged) == 3)
+        let values = context.fetch(Tally.self, sortedBy: [SortDescriptor(\Tally.id)])
         #expect(values.map(\.id) == [1, 2, 3, 4])
         #expect(values.map(\.views.rawValue) == [6, 6, 6, 9])
-        #expect(try context.fetch(Tally.self, id: 4) == draft)
+        #expect(context.fetch(Tally.self, id: 4) == draft)
         #expect(try SyncTests().stored(in: db)?.needsMerge == true)
         try context.save()
-        #expect(try db.mainContext.fetch(Tally.self, id: 4) == draft)
+        #expect(db.mainContext.fetch(Tally.self, id: 4) == draft)
     }
 }

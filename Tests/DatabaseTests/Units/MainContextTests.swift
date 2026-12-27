@@ -44,14 +44,14 @@ import Versioning
         try inbox.save()
         await turn()
         context.insert(Note(id: "n1", title: "Trip", body: "Pack boots"))
-        let watch: Watch = try Watch { _ = try context.fetch(Note.self, id: "n1") }
+        let watch: Watch = try Watch { _ = context.fetch(Note.self, id: "n1") }
 
         try inbox.insert(json: #"{"id":"n1","title":"Ski trip","body":"Pack","likes":2}"#, id: .string("n1"), tag: Data([2]), type: "Note")
         try inbox.save()
         await turn()
         #expect(watch.isTold)
         let merged: Note = Note(id: "n1", title: "Ski trip", body: "Pack boots", likes: 2)
-        #expect(try context.fetch(Note.self, id: "n1") == merged)
+        #expect(context.fetch(Note.self, id: "n1") == merged)
         #expect(context.hasChanges)
         // Typing on starts from the merged note, and a second change from the server merges as the first did.
         context.insert(Note(id: "n1", title: "Ski trip", body: "Pack boots, skis", likes: 2))
@@ -59,9 +59,9 @@ import Versioning
         try inbox.save()
         await turn()
         let last: Note = Note(id: "n1", title: "Ski trip in May", body: "Pack boots, skis", likes: 2)
-        #expect(try context.fetch(Note.self, id: "n1") == last)
+        #expect(context.fetch(Note.self, id: "n1") == last)
         try context.save()
-        #expect(try Database.Context(database).fetch(Note.self, id: "n1") == last)
+        #expect(Database.Context(database).fetch(Note.self, id: "n1") == last)
     }
 
     @Test func everyReadIsToldOfASave() async throws {
@@ -69,11 +69,11 @@ import Versioning
         let context: Database.Context = database.mainContext
         let other: Database.Context = Database.Context(database)
         let reads: [@Sendable () throws -> Void] = [
-            { _ = try context.fetch(Note.self, id: "n1") },
-            { _ = try context.fetch(Note.self) },
-            { _ = try context.fetchCount(Note.self) },
-            { _ = try context.failure(of: Note.self, id: "n1") },
-            { _ = try context.failures(of: Note.self) },
+            { _ = context.fetch(Note.self, id: "n1") },
+            { _ = context.fetch(Note.self) },
+            { _ = context.fetchCount(Note.self) },
+            { _ = context.failure(of: Note.self, id: "n1") },
+            { _ = context.failures(of: Note.self) },
             { _ = context.hasChanges },
         ]
         for (index, read): (Int, @Sendable () throws -> Void) in reads.enumerated() {
@@ -98,8 +98,8 @@ import Versioning
         try context.save()
         await turn()
 
-        let here: Watch = try Watch { _ = try context.fetch(Note.self) }
-        let elsewhere: Watch = try Watch { _ = try other.fetch(Note.self) }
+        let here: Watch = try Watch { _ = context.fetch(Note.self) }
+        let elsewhere: Watch = try Watch { _ = other.fetch(Note.self) }
         context.insert(Note(id: "n2", title: "A draft"))
         context.delete(Note.self, id: "n1")
         context.rollback()
@@ -128,15 +128,15 @@ import Versioning
         context.insert(Note(id: "n1", title: "A", body: "Mine"))
         other.insert(Note(id: "n1", title: "A", body: "Other"))
 
-        var note: Note = try #require(try context.fetch(Note.self, id: "n1"))
+        var note: Note = try #require(context.fetch(Note.self, id: "n1"))
         save(Note(id: "n1", title: "B", body: "Body"), onAnotherThreadOf: database)
         note.body = "Mine, edited"
         context.insert(note)
         await turn()
-        #expect(try context.fetch(Note.self, id: "n1") == Note(id: "n1", title: "B", body: "Mine, edited"))
-        #expect(try other.fetch(Note.self, id: "n1") == Note(id: "n1", title: "A", body: "Other"))
+        #expect(context.fetch(Note.self, id: "n1") == Note(id: "n1", title: "B", body: "Mine, edited"))
+        #expect(other.fetch(Note.self, id: "n1") == Note(id: "n1", title: "A", body: "Other"))
         try other.save()
-        #expect(try other.fetch(Note.self, id: "n1") == Note(id: "n1", title: "B", body: "Other"))
+        #expect(other.fetch(Note.self, id: "n1") == Note(id: "n1", title: "B", body: "Other"))
     }
 
     /// A save on another thread while a view's `body` runs, after it read: Observation is not listening yet, and the
@@ -145,12 +145,12 @@ import Versioning
         let database: Database = try Database()
         let context: Database.Context = database.mainContext
         let watch: Watch = try Watch {
-            _ = try context.fetch(Note.self)
+            _ = context.fetch(Note.self)
             save(Note(id: "n1", title: "Title"), onAnotherThreadOf: database)
         }
         await turn()
         #expect(watch.isTold)
-        #expect(try context.fetch(Note.self).count == 1)
+        #expect(context.fetch(Note.self).count == 1)
     }
 
     /// A deletion here of a value edited elsewhere cannot merge: it is known at once, before saving throws it.
@@ -161,12 +161,12 @@ import Versioning
         context.insert(Note(id: "n1", title: "Title"))
         try context.save()
         context.delete(Note.self, id: "n1")
-        let watch: Watch = try Watch { _ = try context.failures(of: Note.self) }
+        let watch: Watch = try Watch { _ = context.failures(of: Note.self) }
         other.insert(Note(id: "n1", title: "Edited"))
         try other.save()
         await turn()
         #expect(watch.isTold)
-        #expect(try context.failures(of: Note.self) == ["n1": .localMergeConflict])
+        #expect(context.failures(of: Note.self) == ["n1": .localMergeConflict])
     }
 
     @Test func aDatabaseGoneBeforeItsMainContextMergesIsLetGo() async throws {

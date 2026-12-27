@@ -31,7 +31,7 @@ import Versioning
         let database: Database = try Database()
         database.mainContext.insert(DatabaseTests.profile)
         try database.mainContext.save()
-        let fetched: Profile? = try Database.Context(database).fetch(Profile.self, id: DatabaseTests.profile.id)
+        let fetched: Profile? = Database.Context(database).fetch(Profile.self, id: DatabaseTests.profile.id)
         #expect(fetched == DatabaseTests.profile)
         // The same value JSONEncoder and JSONDecoder would give.
         let viaJSON: Profile = try JSONDecoder().decode(Profile.self, from: JSONEncoder().encode(DatabaseTests.profile))

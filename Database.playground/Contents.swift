@@ -213,22 +213,22 @@ var context: Database.Context = library.mainContext
 var emma: Book = Book(title: "Emma", pages: 474)
 step("Insert Emma, as a draft") { context.insert(emma) }
 check(context.hasChanges, "The context has a change to save")
-check(try context.fetch(Book.self, id: emma.id) == emma, "The context reads its own draft")
-check(try Database.Context(library).fetch(Book.self, id: emma.id) == nil, "Another context does not see it yet")
+check(context.fetch(Book.self, id: emma.id) == emma, "The context reads its own draft")
+check(Database.Context(library).fetch(Book.self, id: emma.id) == nil, "Another context does not see it yet")
 try step("Save") { try context.save() }
 check(!context.hasChanges, "Nothing is left to save")
-check(try Database.Context(library).fetch(Book.self, id: emma.id) == emma, "Every context sees it now")
+check(Database.Context(library).fetch(Book.self, id: emma.id) == emma, "Every context sees it now")
 
 emma.pages = 512
 step("Insert Emma again, with 512 pages, which replaces it") { context.insert(emma) }
 try step("Save") { try context.save() }
-check(try context.fetch(Book.self, id: emma.id)?.pages == 512, "The edit is saved")
+check(context.fetch(Book.self, id: emma.id)?.pages == 512, "The edit is saved")
 
 step("Delete Emma, then change our mind with rollback()") {
     context.delete(Book.self, id: emma.id)
     context.rollback()
 }
-check(try context.fetch(Book.self, id: emma.id) != nil, "Emma is still there")
+check(context.fetch(Book.self, id: emma.id) != nil, "Emma is still there")
 
 //: ## 3. Finding
 
@@ -236,21 +236,21 @@ chapter("Predicates, sorting and counting, among 2,000 books")
 let shelf: [Book] = (0..<2_000).map { (number: Int) -> Book in Book(title: "Book \(number)", pages: number) }
 step("Insert 2,000 books in one call") { context.insert(shelf) }
 try step("Save them in one transaction") { try context.save() }
-let long: [Book] = try step("Fetch the 10 longest, sorted") {
-    try context.fetch(Book.self, where: #Predicate { $0.pages > 1_000 }, sortedBy: [SortDescriptor(\.pages, order: .reverse)], limit: 10)
+let long: [Book] = step("Fetch the 10 longest, sorted") {
+    context.fetch(Book.self, where: #Predicate { $0.pages > 1_000 }, sortedBy: [SortDescriptor(\.pages, order: .reverse)], limit: 10)
 }
 check(long.map(\.pages) == Array((1_990..<2_000).reversed()), "They are the 10 longest, in order")
-try step("The same again, which asks for an index") {
-    _ = try context.fetch(Book.self, where: #Predicate { $0.pages > 1_000 }, sortedBy: [SortDescriptor(\.pages, order: .reverse)], limit: 10)
+step("The same again, which asks for an index") {
+    _ = context.fetch(Book.self, where: #Predicate { $0.pages > 1_000 }, sortedBy: [SortDescriptor(\.pages, order: .reverse)], limit: 10)
 }
 try step("Save, which builds the index") {
     context.insert(Book(title: "One more", pages: 0))
     try context.save()
 }
-try step("The same through the index") {
-    _ = try context.fetch(Book.self, where: #Predicate { $0.pages > 1_000 }, sortedBy: [SortDescriptor(\.pages, order: .reverse)], limit: 10)
+step("The same through the index") {
+    _ = context.fetch(Book.self, where: #Predicate { $0.pages > 1_000 }, sortedBy: [SortDescriptor(\.pages, order: .reverse)], limit: 10)
 }
-let count: Int = try step("Count the books whose title has \"99\"") { try context.fetchCount(Book.self, where: #Predicate { $0.title.contains("99") }) }
+let count: Int = step("Count the books whose title has \"99\"") { context.fetchCount(Book.self, where: #Predicate { $0.title.contains("99") }) }
 check(count == shelf.filter { $0.title.contains("99") }.count, "Swift counts the same, \(count)")
 
 //: ## 4. Relationships
@@ -261,36 +261,36 @@ let fiction: Tag = Tag(id: "fiction")
 let classic: Tag = Tag(id: "classic")
 try step("Give Emma an author and two tags") {
     context.insert(jane)
-    try context.insert(jane, into: emma.author)
-    try context.insert(fiction, into: emma.tags)
-    try context.insert(classic, into: emma.tags)
+    context.insert(jane, into: emma.author)
+    context.insert(fiction, into: emma.tags)
+    context.insert(classic, into: emma.tags)
     try context.save()
 }
-check(try context.fetch(emma.author)?.name == "Jane", "Emma's author is Jane")
-check(try context.fetch(emma.tags).map(\.id) == ["fiction", "classic"], "Its tags are in the order they were added")
-check(try context.fetch(jane.books).map(\.title) == ["Emma"], "Jane's books are the same relationship from the other side")
-check(try context.fetchCount(emma.tags) == 2, "Counting them decodes none")
-let byJane: [Book] = try step("Find books by the author's name") { try context.fetch(Book.self, where: #Predicate { $0.author?.name == "Jane" }) }
+check(context.fetch(emma.author)?.name == "Jane", "Emma's author is Jane")
+check(context.fetch(emma.tags).map(\.id) == ["fiction", "classic"], "Its tags are in the order they were added")
+check(context.fetch(jane.books).map(\.title) == ["Emma"], "Jane's books are the same relationship from the other side")
+check(context.fetchCount(emma.tags) == 2, "Counting them decodes none")
+let byJane: [Book] = step("Find books by the author's name") { context.fetch(Book.self, where: #Predicate { $0.author?.name == "Jane" }) }
 check(byJane.map(\.title) == ["Emma"], "It finds Emma")
-let tagged: [Book] = try step("Find books with a tag") { try context.fetch(Book.self, where: #Predicate { $0.tags.contains(fiction) }) }
+let tagged: [Book] = step("Find books with a tag") { context.fetch(Book.self, where: #Predicate { $0.tags.contains(fiction) }) }
 check(tagged.map(\.title) == ["Emma"], "It finds Emma")
-let authors: [Book.ID: Author] = try step("Fetch the authors of many books together") { try context.fetch(\.author, of: [emma] + long) }
+let authors: [Book.ID: Author] = step("Fetch the authors of many books together") { context.fetch(\.author, of: [emma] + long) }
 check(authors.count == 1, "Only one of the 11 has an author")
 
 //: ## 5. Delete rules
 
 chapter("Delete rules")
 try step("Tag another book \"classic\"") {
-    try context.insert(classic, into: long[0].tags)
+    context.insert(classic, into: long[0].tags)
     try context.save()
 }
 try step("Delete Jane, whose books go with her: .cascade") {
     context.delete(Author.self, id: jane.id)
     try context.save()
 }
-check(try context.fetch(Book.self, id: emma.id) == nil, "Emma went with Jane")
-check(try context.fetch(Tag.self, id: "fiction") == nil, "The tag that only Emma had went too: .deleteOrphans")
-check(try context.fetch(Tag.self, id: "classic") != nil, "The tag that another book has stays")
+check(context.fetch(Book.self, id: emma.id) == nil, "Emma went with Jane")
+check(context.fetch(Tag.self, id: "fiction") == nil, "The tag that only Emma had went too: .deleteOrphans")
+check(context.fetch(Tag.self, id: "classic") != nil, "The tag that another book has stays")
 
 //: ## 6. Files
 
@@ -304,26 +304,26 @@ try step("Save a page with a photo and a drawing") {
     try context.save()
 }
 try FileManager.default.removeItem(at: photo)
-let saved: Page? = try context.fetch(Page.self, id: "cover")
+let saved: Page? = context.fetch(Page.self, id: "cover")
 check(saved?.photo == Data("a photo".utf8), "The database has its own copy of the photo")
 check(saved?.drawing?.rawValue == Data([1, 2]), "The drawing reads as its own type")
 print("   The file: \(saved?.$photo?.lastPathComponent ?? "none")")
-check(try context.fetch(Page.self, where: #Predicate { $0.$photo != nil }).count == 1, "A predicate finds the pages with a photo")
+check(context.fetch(Page.self, where: #Predicate { $0.$photo != nil }).count == 1, "A predicate finds the pages with a photo")
 
 page.title = "Front cover"
 try step("Save it again with a photo that is gone") {
     context.insert(page)
     try context.save()
 }
-check(try context.failure(of: Page.self, id: "cover") == .missingFile, "The page says missingFile, and the save did not throw")
-check(try context.fetch(Page.self, id: "cover")?.title == "Front cover", "The new title is saved")
-check(try context.fetch(Page.self, id: "cover")?.photo == Data("a photo".utf8), "The photo it had stays")
+check(context.failure(of: Page.self, id: "cover") == .missingFile, "The page says missingFile, and the save did not throw")
+check(context.fetch(Page.self, id: "cover")?.title == "Front cover", "The new title is saved")
+check(context.fetch(Page.self, id: "cover")?.photo == Data("a photo".utf8), "The photo it had stays")
 try step("Save it with another photo") {
     page.photo = Data("another photo".utf8)
     context.insert(page)
     try context.save()
 }
-check(try context.failures(of: Page.self).isEmpty, "The failure is gone")
+check(context.failures(of: Page.self).isEmpty, "The failure is gone")
 
 //: ## 7. Two contexts
 
@@ -333,7 +333,7 @@ context.insert(book)
 try context.save()
 let other: Database.Context = Database.Context(library)
 try step("One changes the title, the other the pages") {
-    var copy: Book = try other.fetch(Book.self, id: book.id)!
+    var copy: Book = other.fetch(Book.self, id: book.id)!
     copy.pages = 249
     other.insert(copy)
     book.title = "Persuasion, a novel"
@@ -341,7 +341,7 @@ try step("One changes the title, the other the pages") {
     try other.save()
     try context.save()
 }
-let merged: Book? = try context.fetch(Book.self, id: book.id)
+let merged: Book? = context.fetch(Book.self, id: book.id)
 check(merged?.title == "Persuasion, a novel" && merged?.pages == 249, "Both changes are there")
 step("One deletes it while the other edits it") {
     other.delete(Book.self, id: book.id)
@@ -360,13 +360,13 @@ do {
 //: ## 8. Launching again
 
 chapter("Closing and opening the file again")
-let before: Int = try context.fetchCount(Book.self)
+let before: Int = context.fetchCount(Book.self)
 try step("Close") { try library.close() }
 check(!library.isOpen, "The database is closed")
 library = try step("Open the same file") { try Database(at: url) }
 context = library.mainContext
-check(try context.fetchCount(Book.self) == before, "All \(before) books are there")
-check(try context.fetch(Page.self, id: "cover")?.photo == Data("another photo".utf8), "So is the photo")
+check(context.fetchCount(Book.self) == before, "All \(before) books are there")
+check(context.fetch(Page.self, id: "cover")?.photo == Data("another photo".utf8), "So is the photo")
 
 //: ## 9. Syncing
 
@@ -378,26 +378,26 @@ for device: Database in [phone, mac] { try device.register(Author.self, Book.sel
 
 /// Changes the page on `device`, as its app would.
 @MainActor func edit(_ device: Database, _ change: (inout Page) -> Void) throws {
-    var page: Page = try device.mainContext.fetch(Page.self, id: "plan")!
+    var page: Page = device.mainContext.fetch(Page.self, id: "plan")!
     change(&page)
     device.mainContext.insert(page)
     try device.mainContext.save()
 }
-@MainActor func plan(_ device: Database) throws -> Page? { try device.mainContext.fetch(Page.self, id: "plan") }
+@MainActor func plan(_ device: Database) -> Page? { device.mainContext.fetch(Page.self, id: "plan") }
 
 try step("The phone saves a page with a drawing, and a book with an author") {
     phone.mainContext.insert(Page(id: "plan", title: "Plan", drawing: Drawing(rawValue: Data([1]))))
     let book: Book = Book(title: "Middlemarch")
     phone.mainContext.insert(book)
-    try phone.mainContext.insert(Author(name: "George"), into: book.author)
+    phone.mainContext.insert(Author(name: "George"), into: book.author)
     try phone.mainContext.save()
 }
 try await sync(phone, "The phone")
 try await sync(mac, "The Mac")
-check(try plan(mac)?.title == "Plan", "The page is on the Mac")
-check(try plan(mac)?.drawing?.rawValue == Data([1]), "So is its file")
-let arrived: Book? = try mac.mainContext.fetch(Book.self).first
-check(try arrived.flatMap { (book: Book) throws -> Author? in try mac.mainContext.fetch(book.author) }?.name == "George", "So are the book and its author")
+check(plan(mac)?.title == "Plan", "The page is on the Mac")
+check(plan(mac)?.drawing?.rawValue == Data([1]), "So is its file")
+let arrived: Book? = mac.mainContext.fetch(Book.self).first
+check(arrived.flatMap { (book: Book) -> Author? in mac.mainContext.fetch(book.author) }?.name == "George", "So are the book and its author")
 
 try step("Both edit the page while apart: a title, likes and strokes") {
     try edit(phone) { (page: inout Page) -> Void in
@@ -414,7 +414,7 @@ try await sync(phone, "The phone")
 try await sync(mac, "The Mac")
 try await sync(phone, "The phone")
 for (name, device): (String, Database) in [("phone", phone), ("Mac", mac)] {
-    let page: Page? = try plan(device)
+    let page: Page? = plan(device)
     check(page?.title == "The plan" && page?.likes.rawValue == 3, "The \(name) has the title, and 3 likes")
     check(page?.drawing?.rawValue == Data([1, 3, 2]), "The \(name) has every stroke")
 }
@@ -431,15 +431,15 @@ do {
 server.state.withLock { $0.isOffline = false }
 try await sync(phone, "Back online, the phone")
 try await sync(mac, "The Mac")
-check(try plan(mac)?.title == "Made offline", "Nothing was lost")
+check(plan(mac)?.title == "Made offline", "Nothing was lost")
 
 server.state.withLock { $0.refused = "Far too long" }
 try edit(phone) { $0.title = "Far too long" }
 try await sync(phone, "The phone, with a page the server refuses,")
-check(try phone.mainContext.failure(of: Page.self, id: "plan") == .recordTooLarge, "The page says recordTooLarge, and the sync did not throw")
+check(phone.mainContext.failure(of: Page.self, id: "plan") == .recordTooLarge, "The page says recordTooLarge, and the sync did not throw")
 try edit(phone) { $0.title = "Short" }
 try await sync(phone, "The phone, with a shorter title,")
-check(try phone.mainContext.failures(of: Page.self).isEmpty, "The server took it")
+check(phone.mainContext.failures(of: Page.self).isEmpty, "The server took it")
 
 try step("The phone deletes the page while the Mac edits it") {
     phone.mainContext.delete(Page.self, id: "plan")
@@ -448,11 +448,11 @@ try step("The phone deletes the page while the Mac edits it") {
 }
 try await sync(phone, "The phone")
 try await sync(mac, "The Mac")
-check(try mac.mainContext.failure(of: Page.self, id: "plan") == .deletedOnServer, "The Mac's page says deletedOnServer, and waits for the app to choose")
+check(mac.mainContext.failure(of: Page.self, id: "plan") == .deletedOnServer, "The Mac's page says deletedOnServer, and waits for the app to choose")
 try step("The Mac's app keeps it, by saving it again") { try edit(mac) { $0.title = "Still needed" } }
 try await sync(mac, "The Mac")
 try await sync(phone, "The phone")
-check(try plan(phone)?.title == "Still needed", "The page is back on the phone")
+check(plan(phone)?.title == "Still needed", "The page is back on the phone")
 
 //: ## The end
 

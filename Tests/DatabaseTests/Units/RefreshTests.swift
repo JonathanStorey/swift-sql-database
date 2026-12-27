@@ -7,7 +7,7 @@ private extension Database.Context {
     /// The value with `id` once every draft is refreshed.
     func refresh<T: Codable & Identifiable & SendableMetatype>(_ type: T.Type, id: T.ID) throws -> T? where T.ID: Encodable {
         try refresh()
-        return try fetch(type, id: id)
+        return fetch(type, id: id)
     }
 }
 
@@ -28,14 +28,14 @@ private extension Database.Context {
         other.insert(Note(id: "n1", title: "Shopping", body: "Milk", likes: 3))
         try other.save()
         // A draft holds still until it is refreshed.
-        #expect(try context.fetch(Note.self, id: "n1")?.title == "Groceries")
+        #expect(context.fetch(Note.self, id: "n1")?.title == "Groceries")
 
         let merged: Note = Note(id: "n1", title: "Shopping", body: "Milk, eggs", likes: 3)
         #expect(try context.refresh(Note.self, id: "n1") == merged)
-        #expect(try context.fetch(Note.self) == [merged])
+        #expect(context.fetch(Note.self) == [merged])
         // Nothing reached the database, and the draft is made from what is saved now.
         #expect(context.hasChanges)
-        #expect(try other.fetch(Note.self, id: "n1")?.body == "Milk")
+        #expect(other.fetch(Note.self, id: "n1")?.body == "Milk")
         let draft: Database.Row = try #require(try context.drafts.fetch(id: .string("n1"), in: "Note"))
         #expect(try JSONBDecoder().decode(Note.self, from: try #require(draft.base)).title == "Shopping")
 
@@ -43,7 +43,7 @@ private extension Database.Context {
         try context.refresh()
         #expect(try context.drafts.fetch(id: .string("n1"), in: "Note") == draft)
         try context.save()
-        #expect(try other.fetch(Note.self, id: "n1") == merged)
+        #expect(other.fetch(Note.self, id: "n1") == merged)
         _ = database
     }
 
@@ -54,7 +54,7 @@ private extension Database.Context {
         try other.save()
         #expect(try context.refresh(Note.self, id: "n1")?.title == "Mine")
         try context.save()
-        #expect(try other.fetch(Note.self, id: "n1")?.title == "Mine")
+        #expect(other.fetch(Note.self, id: "n1")?.title == "Mine")
         _ = database
     }
 
@@ -69,7 +69,7 @@ private extension Database.Context {
         note.likes.rawValue += 1
         context.insert(note)
         try context.save()
-        #expect(try other.fetch(Note.self, id: "n1")?.likes.rawValue == 7)
+        #expect(other.fetch(Note.self, id: "n1")?.likes.rawValue == 7)
         _ = database
     }
 
@@ -80,9 +80,9 @@ private extension Database.Context {
         other.delete(Note.self, id: "n1")
         try other.save()
         #expect(try context.refresh(Note.self, id: "n1") == edited)
-        #expect(try context.failures(of: Note.self).isEmpty)
+        #expect(context.failures(of: Note.self).isEmpty)
         try context.save()
-        #expect(try other.fetch(Note.self, id: "n1") == edited)
+        #expect(other.fetch(Note.self, id: "n1") == edited)
         _ = database
     }
 
@@ -93,16 +93,16 @@ private extension Database.Context {
         other.insert(Note(id: "n1", title: "Edited", body: "Milk", likes: 3))
         try other.save()
         try context.refresh()
-        #expect(try context.fetch(Note.self, id: "n1") == nil)
-        #expect(try context.failures(of: Note.self) == ["n1": .localMergeConflict])
+        #expect(context.fetch(Note.self, id: "n1") == nil)
+        #expect(context.failures(of: Note.self) == ["n1": .localMergeConflict])
         #expect(throws: Database.Failure.localMergeConflict) { try context.save() }
 
         // Deleting again is the app's answer, and saves.
         context.delete(Note.self, id: "n1")
         try context.refresh()
-        #expect(try context.failures(of: Note.self).isEmpty)
+        #expect(context.failures(of: Note.self).isEmpty)
         try context.save()
-        #expect(try other.fetch(Note.self).map(\.id) == ["n2"])
+        #expect(other.fetch(Note.self).map(\.id) == ["n2"])
         _ = database
     }
 
@@ -112,12 +112,12 @@ private extension Database.Context {
         other.insert(Note(id: "n1", title: "Edited", body: "Milk", likes: 3))
         try other.save()
         try context.refresh()
-        #expect(try context.failure(of: Note.self, id: "n1") == .localMergeConflict)
+        #expect(context.failure(of: Note.self, id: "n1") == .localMergeConflict)
         other.delete(Note.self, id: "n1")
         try other.save()
         // Deleted on both sides now: nothing is left to save.
         try context.refresh()
-        #expect(try context.failures(of: Note.self).isEmpty)
+        #expect(context.failures(of: Note.self).isEmpty)
         #expect(!context.hasChanges)
         _ = database
     }
@@ -133,13 +133,13 @@ private extension Database.Context {
         // With no draft, the context follows each commit again.
         other.insert(Note(id: "n1", title: "Later", body: "Milk", likes: 3))
         try other.save()
-        #expect(try context.fetch(Note.self, id: "n1")?.title == "Later")
-        #expect(try context.fetch(Note.self).map(\.title) == ["Later"])
+        #expect(context.fetch(Note.self, id: "n1")?.title == "Later")
+        #expect(context.fetch(Note.self).map(\.title) == ["Later"])
         // And drafts work as before.
         context.insert(Note(id: "n1", title: "Last", body: "Milk", likes: 3))
         #expect(context.hasChanges)
         try context.save()
-        #expect(try other.fetch(Note.self, id: "n1")?.title == "Last")
+        #expect(other.fetch(Note.self, id: "n1")?.title == "Last")
         _ = database
     }
 
@@ -177,8 +177,8 @@ private extension Database.Context {
 
         try context.refresh()
         theirs.age = 99
-        #expect(try context.fetch(Person.self, id: person.id) == theirs)
-        #expect(try context.fetch(Note.self, id: "n1") == Note(id: "n1", title: "Shopping", body: "Mine", likes: 3))
+        #expect(context.fetch(Person.self, id: person.id) == theirs)
+        #expect(context.fetch(Note.self, id: "n1") == Note(id: "n1", title: "Shopping", body: "Mine", likes: 3))
         #expect(try context.drafts.fetch(id: .string("n9"), in: "Note") == received)
         _ = database
     }
@@ -227,12 +227,12 @@ private extension Database.Context {
             let context: Database.Context = isFirst ? first : second
             switch Int.random(in: 0..<6, using: &random) {
             case 0, 1:
-                var note: Note = try #require(try context.fetch(Note.self, id: "n1"))
+                var note: Note = try #require(context.fetch(Note.self, id: "n1"))
                 if isFirst { note.title = "Title \(step)" } else { note.body = "Body \(step)" }
                 context.insert(note)
                 if isFirst { expected.title = note.title } else { expected.body = note.body }
             case 2, 3:
-                var note: Note = try #require(try context.fetch(Note.self, id: "n1"))
+                var note: Note = try #require(context.fetch(Note.self, id: "n1"))
                 note.likes.rawValue += 1
                 context.insert(note)
                 expected.likes.rawValue += 1
@@ -240,13 +240,13 @@ private extension Database.Context {
                 let shown: Note? = try context.refresh(Note.self, id: "n1")
                 if Bool.random(using: &random) {
                     try context.save()
-                    #expect(try Database.Context(database).fetch(Note.self, id: "n1") == shown, "Seed \(seed), step \(step)")
+                    #expect(Database.Context(database).fetch(Note.self, id: "n1") == shown, "Seed \(seed), step \(step)")
                 }
             default: try context.save()
             }
         }
         try first.save()
         try second.save()
-        #expect(try first.fetch(Note.self, id: "n1") == expected, "Seed \(seed)")
+        #expect(first.fetch(Note.self, id: "n1") == expected, "Seed \(seed)")
     }
 }

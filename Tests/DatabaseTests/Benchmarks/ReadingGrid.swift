@@ -81,8 +81,8 @@ import Testing
         saving.insert(labels)
         saving.insert(notes)
         for (index, note): (Int, Note) in notes.enumerated() {
-            if index % 50 != 3 { try saving.insert(writers[index % writers.count], into: note.writer) }
-            try saving.insert((index % 4 == 0 ? [labels[0]] : []) + (index % 100 == 1 ? [labels[1]] : []) + (index % 50 == 7 ? [] : [labels[2 + index % 20]]), into: note.labels)
+            if index % 50 != 3 { saving.insert(writers[index % writers.count], into: note.writer) }
+            saving.insert((index % 4 == 0 ? [labels[0]] : []) + (index % 100 == 1 ? [labels[1]] : []) + (index % 50 == 7 ? [] : [labels[2 + index % 20]]), into: note.labels)
         }
         try saving.save()
 
@@ -125,7 +125,7 @@ import Testing
                     let context: Database.Context = Database.Context(database)
                     try Self.removeIndexes(from: database)
                     if indexes != .none {
-                        for _ in 0..<2 { _ = try context.fetchCount(Note.self, where: #Predicate { $0.size == 98 }) }
+                        for _ in 0..<2 { _ = context.fetchCount(Note.self, where: #Predicate { $0.size == 98 }) }
                         if indexes == .own { for _ in 0..<2 { try Self.read(shape, condition.predicate, in: context) } }
                         try database.commit()
                     }
@@ -180,11 +180,11 @@ import Testing
 
     static func read(_ shape: Shape, _ predicate: Predicate<Note>?, in context: Database.Context) throws {
         switch shape {
-        case .all: _ = try context.fetch(Note.self, where: predicate)
-        case .sorted: _ = try context.fetch(Note.self, where: predicate, sortedBy: [SortDescriptor(\.rank)])
-        case .count: _ = try context.fetchCount(Note.self, where: predicate)
-        case .page: _ = try context.fetch(Note.self, where: predicate, sortedBy: [SortDescriptor(\.rank)], limit: 50)
-        case .unsorted: _ = try context.fetch(Note.self, where: predicate, limit: 50)
+        case .all: _ = context.fetch(Note.self, where: predicate)
+        case .sorted: _ = context.fetch(Note.self, where: predicate, sortedBy: [SortDescriptor(\.rank)])
+        case .count: _ = context.fetchCount(Note.self, where: predicate)
+        case .page: _ = context.fetch(Note.self, where: predicate, sortedBy: [SortDescriptor(\.rank)], limit: 50)
+        case .unsorted: _ = context.fetch(Note.self, where: predicate, limit: 50)
         }
     }
 

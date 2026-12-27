@@ -86,12 +86,12 @@ extension Scenarios {
                 server.write(#"{"id":"#, id: "n2")
                 try await phone.sync()
                 #expect(try phone.notes().map(\.title) == ["Fine"])
-                #expect(try phone.app.failures(of: Note.self) == ["n2": .invalidData])
+                #expect(phone.app.failures(of: Note.self) == ["n2": .invalidData])
                 #expect(try await phone.session.token == TestServer.tag(2))
                 server.write(#"{"id":"n2","title":"Fixed","body":"","likes":0}"#, id: "n2")
                 try await phone.sync()
                 #expect(try phone.notes().map(\.title) == ["Fine", "Fixed"])
-                #expect(try phone.app.failures(of: Note.self).isEmpty)
+                #expect(phone.app.failures(of: Note.self).isEmpty)
             }
         }
     }

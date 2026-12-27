@@ -305,16 +305,12 @@ final class Origin: Sendable {
     }
 
     /// Where the property `property` of the value is, or the one property this is the origin of, and what the value's type says
-    /// of its relationships.
-    /// - Throws: A ``DatabaseError`` when no context has inserted or fetched the value, or a copy of it has another id.
-    func place(at property: String?) throws -> (place: Database.Place, relationships: Database.RelationshipProperties) {
+    /// of its relationships, or nil when no context has inserted or fetched the value. Traps when a copy of it was inserted under
+    /// another id, as the two share this and nothing tells which is meant.
+    func place(at property: String?) -> (place: Database.Place, relationships: Database.RelationshipProperties)? {
         let state: State = state.withLock { (state: inout State) -> State in state }
-        guard let value: Value = state.value, let name: String = property ?? state.property else {
-            throw DatabaseError(code: SQLITE_MISUSE, message: "The relationship belongs to a value this app has not inserted or fetched. Insert the value first.")
-        }
-        guard !state.isAmbiguous else {
-            throw DatabaseError(code: SQLITE_MISUSE, message: "The relationship belongs to a \(value.type) that was copied under another id. Fetch the value again.")
-        }
+        guard let value: Value = state.value, let name: String = property ?? state.property else { return nil }
+        precondition(!state.isAmbiguous, "The relationship belongs to a \(value.type) that was copied under another id. Fetch the value again.")
         return (place: (id: value.id, side: (type: value.type, property: name, isToOne: value.relationships[name]?.isToOne ?? false)), relationships: value.relationships)
     }
 }
@@ -350,18 +346,15 @@ final class Linking: @unchecked Sendable {
         declared = isLearning ? [] : nil
     }
 
-    /// The relationship `property` reads, such as `book.author`, and what the type of its value says of its relationships.
-    /// - Throws: What `property` throws, or a ``DatabaseError`` when it does not read exactly one relationship, or reads one of
-    ///   a value no context knows.
-    static func place<Value>(of property: () throws -> Value) throws -> (place: Database.Place, relationships: Database.RelationshipProperties) {
+    /// The relationship `property` reads, such as `book.author`, and what the type of its value says of its relationships, or nil
+    /// when no context has inserted or fetched that value. Traps when it does not read exactly one relationship.
+    static func place<Value>(of property: () -> Value) -> (place: Database.Place, relationships: Database.RelationshipProperties)? {
         let linking: Linking = Linking()
-        _ = try $current.withValue(linking) { () throws -> Value in try property() }
-        guard linking.read.count == 1 else {
-            throw DatabaseError(code: SQLITE_MISUSE, message: linking.read.isEmpty
-                ? "The \(Value.self) given is not a @Reference or @References property of a value, such as book.author."
-                : "The \(Value.self) given reads \(linking.read.count) relationships. Name one, such as book.author.")
-        }
-        return try linking.read[0].origin.place(at: linking.read[0].property)
+        _ = $current.withValue(linking) { () -> Value in property() }
+        precondition(linking.read.count == 1, linking.read.isEmpty
+            ? "The \(Value.self) given is not a @Reference or @References property of a value, such as book.author."
+            : "The \(Value.self) given reads \(linking.read.count) relationships. Name one, such as book.author.")
+        return linking.read[0].origin.place(at: linking.read[0].property)
     }
 }
 
