@@ -122,7 +122,7 @@ extension Database.Row {
     /// - Throws: ``Database/Failure/localMergeConflict``; ``Database/Failure/schemaMismatch`` when the result does
     ///   not decode as the app's type; or an error decoding or encoding the JSONB being merged.
     ///
-    /// `entry` is the draft's type, as the connection registered it: its schema guides the merge, and it decodes the
+    /// `entry` is the draft's type, as its context learned it: its schema guides the merge, and it decodes the
     /// result.
     func merging(_ draft: Database.Row, using entry: Database.Schema) throws -> Database.Row? {
         // A stored row whose server version names another record stays failed: an app's save neither clears that nor
@@ -270,7 +270,7 @@ extension Database.Row {
 
 extension Database.Row {
     /// Whether `model`, a value decoded from a row, is that row's own: its `id`, read through its type, so computed ids
-    /// and coding keys count, is the row's key `id`. A registered type that is not `Identifiable` has no id to check.
+    /// and coding keys count, is the row's key `id`. A type that is not `Identifiable` has no id to check.
     static func matches(_ model: Any, id: ID) -> Bool {
         guard let record: any Identifiable = model as? any Identifiable else { return true }
         guard let key: any Encodable = record.id as? any Encodable else { return false }
@@ -376,8 +376,8 @@ extension Database.Row {
     ///
     ///     try merge(using: entry)
     ///
-    /// Only ``resolve(as:using:)`` merges, as a download of a type not registered yet cannot: the merge waits for
-    /// the type. Each side's change is measured against `base`, the server's
+    /// Only ``resolve(as:using:)`` merges, as a download, which has no type, cannot: the merge waits for a
+    /// context that knows it. Each side's change is measured against `base`, the server's
     /// version `ours` was made from:
     ///
     /// | Here | On the server | Outcome |
@@ -428,8 +428,9 @@ extension Database.Row {
         // Ours only while it differs from the server's version; nothing of its own is in sync.
         ours = merged == theirs ? nil : (merged ?? Self.tombstone)
         self.base = nil
-        failure = nil
-        // The schema described the value before; a new one waits for registering or a save to validate it.
+        // A file that was gone when the app saved is still the app's to answer for.
+        if failure != .missingFile { failure = nil }
+        // The schema described the value before; a new one is checked when it is read or saved.
         if value != previous { schema = nil }
     }
 }

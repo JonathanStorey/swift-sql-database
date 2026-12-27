@@ -22,10 +22,10 @@
 ///     }
 ///
 ///     let database: Database = try Database(at: url, server: BookServer())
-///     try await database.sync()
+///     try await database.mainContext.sync()
 ///
 /// The server only moves values over the network. The database merges them, decides what to send and when to send it again,
-/// and calls one function here at a time. An error any of them throws ends that ``Database/sync()``, which throws it, and
+/// and calls one function here at a time. An error any of them throws ends that ``Database/Context/sync()``, which throws it, and
 /// loses nothing: whatever was not answered is sent again by the next one.
 public protocol SyncableServer: Sendable {
     /// What tells this server from any other, which the database keeps with its token. Opened with a server of another name, it
@@ -35,7 +35,7 @@ public protocol SyncableServer: Sendable {
     /// name for each, such as `"BookServer staging"`.
     var name: String { get }
 
-    /// Called once, when the database opens, and again by the next ``Database/sync()`` if it threw. Does nothing by default.
+    /// Called once, when the database opens, and again by the next ``Database/Context/sync()`` if it threw. Does nothing by default.
     ///
     /// A server that syncs by itself, such as one with a `CKSyncEngine`, keeps `session` and uses it at any time.
     func start(_ session: Database.Session) async throws

@@ -20,10 +20,10 @@ func streamingSaveMemory() async throws {
     let payload: Double = Double(count * body.utf8.count)
     try await Scenarios.onFile { (url: URL) async throws -> Void in
         let database: Database = try Database(at: url)
-        let inbox: Database.Context = Database.Context(database)
+        let inbox: Inbox = Inbox(database)
         for index in 0..<count {
             let json: String = #"{"id":"\#(index)","title":"ok","body":"\#(body)","likes":0}"#
-            try inbox.insert(json: json, id: .string(String(index)), tag: Data([1]), type: "Note")
+            inbox.insert(json: json, id: .string(String(index)), tag: Data([1]), type: "Note")
         }
         let staged: Double = try peakBytes()
         try inbox.save()

@@ -14,7 +14,7 @@ extension MergePreservationTests {
         }
 
         server.write(#"{"id":"n1","title":"T","body":"","likes":0,"color":"red"}"#, id: "n1")
-        try phone.register()
+        try phone.learn()
         try await phone.pull()
         let downloaded = try #require(try phone.row("n1"))
         #expect(try color(downloaded.theirs) == .string("red"))
@@ -39,7 +39,7 @@ extension MergePreservationTests {
         #expect(waiting.ours == pending.ours)
         #expect(try color(waiting.theirs) == .string("blue"))
 
-        try phone.register()
+        try phone.learn()
         let merged = try #require(try phone.row("n1"))
         #expect(merged.base == nil && merged.schema == nil)
         #expect(merged.theirs == waiting.theirs)

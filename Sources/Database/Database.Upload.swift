@@ -52,7 +52,7 @@ extension Database {
         /// What the server's answer is recorded against: the id of the row, and what it has in flight.
         let pending: (id: Row.ID, upload: Row.Upload)
 
-        /// What `row`, of the table `type`, has in flight, as ``Context/fetchPending(type:limit:)`` hands it out: what was sent,
+        /// What `row`, of the table `type`, has in flight, as ``Database/fetchPending(limit:excluding:)`` hands it out: what was sent,
         /// which the row's value may have moved past since, with its files in `assetsDirectory`. Nil when there is nothing to send.
         /// - Throws: `DecodingError` when what is stored is not valid.
         init?(type: String, row: Row, assetsDirectory: @autoclosure () -> URL? = nil) throws {

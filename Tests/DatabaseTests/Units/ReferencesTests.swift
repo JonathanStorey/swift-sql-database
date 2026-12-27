@@ -168,18 +168,19 @@ import Versioning
         typealias End = Database.Relationship.End
         let holder: End = End(type: Database.tableName(for: Book.self), id: book.id.uuidString)
         let kind: String = Database.tableName(for: Tag.self)
-        let server: Database.Context = Database.Context(database)
-        server.insert(Database.Relationship(source: holder, property: "tags", target: End(type: kind, id: tags[0].id)))
+        let other: Database.Context = Database.Context(database)
+        other.insert(Database.Relationship(source: holder, property: "tags", target: End(type: kind, id: tags[0].id)))
         // As a device that knew only `Tag.books` would have made it.
-        server.insert(Database.Relationship(source: End(type: kind, id: tags[0].id), property: "books", target: holder))
-        try server.save()
+        other.insert(Database.Relationship(source: End(type: kind, id: tags[0].id), property: "books", target: holder))
+        try other.save()
         #expect(context.fetch(book.tags) == [tags[0]])
         #expect(context.fetchCount(book.tags) == 1)
 
         let missing: Database.Relationship = Database.Relationship(source: holder, property: "tags", target: End(type: kind, id: "missing"))
         let json: String = String(decoding: try JSONEncoder().encode(missing), as: UTF8.self)
-        try server.insert(json: json, id: .string(missing.id.uuidString), tag: Data([1]), type: Database.Relationship.table)
-        try server.insert(json: json, id: .string("no UUID"), tag: Data([1]), type: Database.Relationship.table)
+        let server: Inbox = Inbox(database)
+        server.insert(json: json, id: .string(missing.id.uuidString), tag: Data([1]), type: Database.Relationship.table)
+        server.insert(json: json, id: .string("no UUID"), tag: Data([1]), type: Database.Relationship.table)
         try server.save()
         #expect(try Self.relationships(database).count > 2)
         #expect(context.fetch(book.tags) == [tags[0]])
@@ -205,6 +206,21 @@ import Versioning
         #expect(one.fetch(Tag.self, id: tags[0].id) == tags[0])
         #expect(one.fetch(book.tags) == [tags[0]])
         #expect(one.fetchCount(book.tags) == 1)
+    }
+
+    /// A value from one context brings what that one learned to another, which may save its relationships before it uses the type.
+    @Test func aValueBringsItsTypesToAnotherContext() throws {
+        let database: Database = try Database()
+        let (one, two): (Database.Context, Database.Context) = (Database.Context(database), Database.Context(database))
+        let book: Book = Book(title: "Emma")
+        one.insert(book)
+        one.insert(ann, into: book.author)
+        try one.save()
+        two.insert(bob, into: book.author)
+        try two.save()
+        // It refers to one, so the older relationship is gone.
+        #expect(try Self.relationships(database).count == 1)
+        #expect(one.fetch(book.author) == bob)
     }
 
     // MARK: One side

@@ -740,7 +740,7 @@ import Versioning
     }
 
     @Test func aMergeWaitingInTheContainerIsSettledInMemory() throws {
-        // A download that reached a launch which had not registered its type, over an edit made here: the row waits
+        // A download that reached a launch which had not used its type, over an edit made here: the row waits
         // to merge, 3 → 5 here and 3 → 4 there, which the type sums to 6.
         let sync: SyncTests = SyncTests()
         let database: Database = try sync.synced()
@@ -778,7 +778,7 @@ import Versioning
         #expect(context.fetch(SyncTests.Tally.self) == [merged])
 
         // The writer settles the pending merge exactly once when the type becomes known.
-        try database.register(SyncTests.Tally.self)
+        try database.learn(SyncTests.Tally.self)
         #expect(try sync.stored(in: database)?.needsMerge == false)
         #expect(context.fetch(SyncTests.Tally.self) == [merged])
     }

@@ -62,8 +62,7 @@ extension Database.Connection {
     /// keeps its value, or NULL for a deletion, in `temp."<table>.settled"`, where a list fetch reads it in place of
     /// the container's row. What was settled before is cleared first, as it may have merged since.
     ///
-    /// Another connection, such as an extension's that downloads with no type registered, can leave such rows at any
-    /// time. Usually this is one look through the rows waiting to merge, through their index, that finds none and
+    /// A server's changes can leave such rows at any time. Usually this is one look through the rows waiting to merge, through their index, that finds none and
     /// writes nothing. A missing table means none.
     mutating func settle(_ schema: Database.Schema) throws {
         let table: String = schema.table
@@ -76,10 +75,10 @@ extension Database.Connection {
             settled.remove(table)
         }
 
-        // Through the `waiting` index: failed rows wait for the app, and rows with no base merge nothing.
+        // Through the `waiting` index.
         let sql: String = #"""
             SELECT schema, modified, failure, ours, theirs, base, tag, upload, id FROM container."\#(table)"
-            WHERE ours IS NOT NULL AND base IS NOT NULL AND failure IS NULL
+            WHERE \#(Self.isWaiting)
             """#
         guard let waiting: OpaquePointer = try statement(ifTablesExist: sql) else { return }
         var rows: [Database.Row] = []
@@ -430,7 +429,7 @@ extension Database.Connection {
         var bound: Int? = order.isEmpty ? nil : limit
         var skipped: Int = 0
         var count: Int = 0
-        let decoder: JSONBDecoder = JSONBDecoder(assets: schemas[Database.tableName(for: type)]?.assets)
+        let decoder: JSONBDecoder = JSONBDecoder(assets: types[Database.tableName(for: type)]?.assets)
         // Told each row it reads, when the type has relationships.
         let scope: Database.Relationship.Scope? = Database.Relationship.Scope.current
         var way: Way = try self.way(through: table, where: predicate, orderedBy: order, limit: limit)
@@ -485,7 +484,7 @@ extension Database.Connection {
     /// One statement, bound and stepped once for each: faster than one query for all of them, which would keep their order and
     /// find each again by its id.
     mutating func forEachValue<T: Decodable & Identifiable>(of type: T.Type, ids: [String], in table: String, _ body: (Int, T?) -> Void) throws where T.ID: Encodable {
-        let decoder: JSONBDecoder = JSONBDecoder(assets: schemas[Database.tableName(for: type)]?.assets)
+        let decoder: JSONBDecoder = JSONBDecoder(assets: types[Database.tableName(for: type)]?.assets)
         let scope: Database.Relationship.Scope? = Database.Relationship.Scope.current
         try forEachRow(ids: ids, in: table, selecting: Database.Connection.document) { (index: Int, row: (key: Database.Row.ID, statement: OpaquePointer)?) -> Void in
             scope?.value?.id = ids[index]
@@ -572,13 +571,13 @@ extension Database.Connection {
     }
 }
 
-extension Database.Context {
+extension Database {
     // MARK: Reading for a server
 
     /// The rows to upload, in an order that a server with foreign keys can save them in, with the table each belongs to, each with its ``Database/Row/upload``:
     /// what to send, the key to send it under, and the tag the save must name.
     ///
-    ///     let pending: [(type: String, row: Database.Row)] = try context.fetchPending(limit: 400)
+    ///     let pending: [(type: String, row: Database.Row)] = try database.fetchPending(limit: 400)
     ///     for (type, row) in pending {
     ///         guard let upload: Database.Row.Upload = row.upload else { continue }
     ///         // Send `try upload.json`, or a deletion when it is nil, under `upload.key`, naming `upload.expected`.
@@ -588,36 +587,26 @@ extension Database.Context {
     /// as it was, before any new one: the server answers a key it already saved with the tag it saved it as, so a
     /// lost answer never saves a change twice, and a change made since waits for that answer to upload from it. Every
     /// other row with a change of its own gets a new upload of its value now, kept in the container until its answer
-    /// is received with ``insert(uploaded:tag:type:)``, ``insert(failure:uploaded:type:)`` or
-    /// ``insert(conflicted:type:)``. Until then, a server version that arrives for that row waits beside it, unmerged,
+    /// is saved by ``save(_:)``. Until then, a server version that arrives for that row waits beside it, unmerged,
     /// since only the answer says whether that version already holds what was sent.
     ///
-    /// `type` is a table name, as ``Database/tableName(for:)`` writes it, to fetch from one type; nil fetches from
-    /// every type. `limit` caps the rows read from each table, and the whole result; nil, or a negative limit, reads
+    /// `limit` caps the rows read from each table, and the whole result; nil, or a negative limit, reads
     /// them all. Rows in `excluded`, by type and id, are left out and get no upload while they have the tag it gives.
     ///
     /// Values made or edited come first, then relationships, deleted relationships and deleted values, each oldest change
     /// first, so a relationship never comes before a value it needs, nor a value's deletion before those of its relationships.
     ///
-    /// This skips failures and pending merges. If another connection downloads unregistered records, register their
-    /// types again before collecting uploads to settle that work. Making new uploads writes the container, so this
-    /// waits on its writer.
-    /// - Throws: A ``DatabaseError`` for a table name that is empty, holds a double quote, or begins with `sqlite_` or `_`,
-    ///   or a database error.
-    func fetchPending(type: String? = nil, limit: Int? = nil, excluding excluded: [String: [Database.Row.ID: Data?]] = [:]) throws -> [(type: String, row: Database.Row)] {
-        try requireOpen()
-        if let type { try validate(type) }
-        return try container.transaction { (connection: inout Database.Connection) throws -> [(type: String, row: Database.Row)] in
+    /// This skips failures, and merges that wait for a context that knows their type.
+    /// - Throws: A database error.
+    func fetchPending(limit: Int? = nil, excluding excluded: [String: [Database.Row.ID: Data?]] = [:]) throws -> [(type: String, row: Database.Row)] {
+        try transaction { (connection: inout Database.Connection) throws -> [(type: String, row: Database.Row)] in
             guard let handle: OpaquePointer = connection.handle else { throw DatabaseError.closed }
-            // One table, or every table the container has created.
-            let tables: [String] = try type.map { (type: String) -> [String] in [type] } ?? connection.tables()
-
             // Unanswered uploads, then rows with a change and none in flight, those made or edited apart from those deleted, so
             // a limit never leaves out one that goes before another: each through its partial index on `modified`.
             // Each group is filled in the order the server needs it: unanswered uploads, then new ones, each as values made or
             // edited, relationships, deleted relationships and deleted values. So only the dates within a group are compared.
             var groups: [[(type: String, row: Database.Row)]] = Array(repeating: [], count: 8)
-            for table: String in tables {
+            for table: String in try connection.tables() {
                 let isRelationship: Bool = table == Database.Relationship.table
                 let excluded: [Database.Row.ID: Data?] = excluded[table] ?? [:]
                 for condition: String in ["upload IS NOT NULL", "\(Database.Connection.isReady) AND ours <> x'00'", "\(Database.Connection.isReady) AND ours = x'00'"] {
@@ -656,19 +645,16 @@ extension Database.Context {
     }
 
     /// The token last saved, or nil when there is none, so a fetch of changes starts from the beginning.
-    /// Read from the container's last commit, as ``fetchPending(type:limit:)`` reads; a token waiting in this context
-    /// is not saved yet.
     ///
-    ///     let token: Data? = try context.fetchToken()
+    ///     let token: Data? = try database.fetchToken()
     ///
     /// A server hands back one token per batch rather than one per record: a `CKServerChangeToken`, or a REST
     /// server's "changes since" cursor.
     /// - Throws: A database error.
     func fetchToken() throws -> Data? {
-        try requireOpen()
-        return try drafts.connection.withLock { (drafts: inout Database.Connection) throws -> Data? in
-            guard let handle: OpaquePointer = drafts.handle else { throw DatabaseError.closed }
-            guard let statement: OpaquePointer = try drafts.statement(ifTablesExist: #"SELECT token FROM container."_server""#) else { return nil }
+        try connection.withLock { (connection: inout Connection) throws -> Data? in
+            guard let handle: OpaquePointer = connection.handle else { throw DatabaseError.closed }
+            guard let statement: OpaquePointer = try connection.statement(ifTablesExist: #"SELECT token FROM main."_server""#) else { return nil }
             defer { sqlite3_reset(statement) }
             let stepped: Int32 = sqlite3_step(statement)
             if stepped == SQLITE_DONE { return nil }

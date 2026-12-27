@@ -38,9 +38,10 @@ import Versioning
         let database: Database = try Database()
         let context: Database.Context = database.mainContext
         let table: String = Database.tableName(for: Tag.self)
-        try database.register(Tag.self)
-        try context.insert(json: #"{"name":"red","hue":0.5,"extra":true}"#, id: "red", tag: Data([1]), type: table)
-        try context.save()
+        try database.learn(Tag.self)
+        let inbox: Inbox = Inbox(database)
+        inbox.insert(json: #"{"name":"red","hue":0.5,"extra":true}"#, id: "red", tag: Data([1]), type: table)
+        try inbox.save()
         var tag: Tag = try #require(context.fetch(Tag.self, id: "red"))
         tag.hue = 0.75
         context.insert(tag)

@@ -97,14 +97,13 @@ import Versioning
 
     @Test func settlesADownloadInMemoryWithoutWriting() throws {
         try ReadingTests.onDisk { (database: Database) throws -> Void in
-            // Downloaded before Note was registered: stored with no schema.
-            let inbox: Database.Context = Database.Context(database)
-            try inbox.insert(json: #"{"id":"n1","title":"Title","body":"","likes":0}"#, id: .string("n1"), tag: TestServer.tag(1), type: TestServer.table)
+            // Stored as it arrives, with no schema.
+            let inbox: Inbox = Inbox(database)
+            inbox.insert(json: #"{"id":"n1","title":"Title","body":"","likes":0}"#, id: .string("n1"), tag: TestServer.tag(1), type: TestServer.table)
             try inbox.save()
             let context: Database.Context = Database.Context(database)
             #expect(context.fetch(Note.self, id: "n1") == Note(id: "n1", title: "Title"))
             #expect(try database.fetch(id: .string("n1"), in: TestServer.table)?.schema == nil)
-            #expect(database.connection.withLock { (connection: inout Database.Connection) -> Bool in connection.schemas.isEmpty })
         }
     }
 
@@ -118,8 +117,8 @@ import Versioning
         try database.close()
         try database.close()
         for context in [main, editor] {
-            #expect(throws: DatabaseError.self) { try context.fetchPending() }
-            #expect(throws: DatabaseError.self) { try context.fetchToken() }
+            #expect(throws: DatabaseError.self) { try context.container.fetchPending() }
+            #expect(throws: DatabaseError.self) { try context.container.fetchToken() }
             #expect(throws: DatabaseError.self) { try context.save() }
         }
     }
@@ -127,7 +126,7 @@ import Versioning
     @Test func readableLimitsAcrossDraftsAndTiedRows() async throws {
         let server = TestServer()
         let phone = try TestDevice(server)
-        try phone.register()
+        try phone.learn()
         for id in ["a", "b", "c"] {
             server.write(#"{"id":"\#(id)","title":"A","body":42,"likes":0}"#, id: id)
         }

@@ -43,7 +43,7 @@ extension Database {
 
         var id: ID
         /// A schema that fully describes ``value``: the app would write it back unchanged. Nil when unknown, as for a
-        /// row downloaded from a server, until registering its type or a save validates it.
+        /// row downloaded from a server, until a save of its type validates it.
         /// On an app draft this describes the checkout in ``base``, independent of later edits or downloads.
         var schema: UUID?
         /// When ``value`` last changed on this device.
@@ -107,7 +107,7 @@ extension Database {
         var needsUpload: Bool { ours != nil }
 
         /// Whether the server moved on under this device's change, so `ours` must merge with `theirs` before it
-        /// uploads. Registering the row's type makes the merge, as a save makes it for a type already registered.
+        /// uploads. The next save or sync of a context that knows the row's type makes the merge.
         /// While an upload is in flight the merge waits for its answer: its ancestor is what was sent if the server
         /// saved it, and `base` if not.
         var needsMerge: Bool { base != nil && upload == nil }
@@ -137,7 +137,7 @@ extension Database {
 }
 
 extension Database.Row {
-    /// One upload of a row, from when ``Database/Context/fetchPending(type:limit:)`` hands it out until the server's
+    /// One upload of a row, from when ``Database/fetchPending(limit:excluding:)`` hands it out until the server's
     /// answer is received: the same request every time it is handed out, so sending it again after an answer was
     /// lost is answered as the first send was.
     ///

@@ -83,65 +83,30 @@ import Versioning
 
     // MARK: Receiving from a server
 
-    @Test func receivedChangesAreDraftsUntilSaved() throws {
+    @Test func aLaterChangeToARecordFollowsTheEarlier() throws {
         let database: Database = try Database()
-        let context: Database.Context = Database.Context(database)
-        try context.insert(json: #"{"id":"n1","title":"Title","body":"","likes":0}"#, id: .string("n1"), tag: Data([1]), type: "Note")
-        context.insert(token: Data([9]))
-        // Written to the context's drafts as it arrived, and not to the database.
-        let draft: Database.Row = try #require(try context.drafts.fetch(id: .string("n1"), in: "Note"))
-        #expect(draft.tag == Data([1]))
-        #expect(draft.ours == nil && draft.base == nil)
-        #expect(try database.fetch(id: .string("n1"), in: "Note") == nil)
-
-        try context.save()
-        let stored: Database.Row = try #require(try database.fetch(id: .string("n1"), in: "Note"))
-        #expect(stored.tag == Data([1]))
-        #expect(stored.theirs == draft.theirs)
-        #expect(try context.fetchToken() == Data([9]))
-        #expect(database.changeCounts.withLock { (counts: inout [String: Int]) -> Int? in counts["Note"] } == 1)
-
-        // Saved drafts are cleared: saving again writes nothing.
-        #expect(try context.drafts.fetch(id: .string("n1"), in: "Note") == nil)
-        try context.save()
-        #expect(database.changeCounts.withLock { (counts: inout [String: Int]) -> Int? in counts["Note"] } == 1)
-    }
-
-    @Test func aLaterChangeToARecordReplacesTheDraft() throws {
-        let database: Database = try Database()
-        let context: Database.Context = Database.Context(database)
-        try context.insert(json: #"{"id":"n2","title":"Old","body":"","likes":0}"#, id: .string("n2"), tag: Data([1]), type: "Note")
-        try context.save()
-        try context.insert(json: #"{"id":"n1","title":"First","body":"","likes":0}"#, id: .string("n1"), tag: Data([1]), type: "Note")
-        try context.insert(json: #"{"id":"n1","title":"Second","body":"","likes":0}"#, id: .string("n1"), tag: Data([2]), type: "Note")
-        try context.delete(id: .string("n2"), tag: Data([3]), type: "Note")
-        try context.save()
+        let inbox: Inbox = Inbox(database)
+        inbox.insert(json: #"{"id":"n2","title":"Old","body":"","likes":0}"#, id: .string("n2"), tag: Data([1]), type: "Note")
+        try inbox.save()
+        inbox.insert(json: #"{"id":"n1","title":"First","body":"","likes":0}"#, id: .string("n1"), tag: Data([1]), type: "Note")
+        inbox.insert(json: #"{"id":"n1","title":"Second","body":"","likes":0}"#, id: .string("n1"), tag: Data([2]), type: "Note")
+        inbox.delete(id: .string("n2"), tag: Data([3]), type: "Note")
+        try inbox.save()
         let stored: Database.Row = try #require(try database.fetch(id: .string("n1"), in: "Note"))
         #expect(stored.tag == Data([2]))
         #expect(try JSONBDecoder().decode(Note.self, from: try #require(stored.value)).title == "Second")
         #expect(try database.fetch(id: .string("n2"), in: "Note") == nil)
     }
 
-    @Test func aRecordThatIsNotJSONThrowsAsItArrives() throws {
-        let database: Database = try Database()
-        let context: Database.Context = Database.Context(database)
-        try context.insert(json: #"{"id":"n1","title":"Title","body":"","likes":0}"#, id: .string("n1"), tag: Data([1]), type: "Note")
-        #expect(throws: (any Error).self) {
-            try context.insert(json: "not JSON", id: .string("n2"), tag: Data([2]), type: "Note")
-        }
-        #expect(try context.drafts.fetch(id: .string("n2"), in: "Note") == nil)
-        #expect(throws: DatabaseError.self) { try context.delete(id: .string("n3"), tag: Data([3]), type: "_server") }
-    }
-
-    @Test func confirmationsAndRefusalsAreDraftsUntilSaved() throws {
+    @Test func confirmationsAndRefusalsAreSavedOnTheirRows() throws {
         let database: Database = try Database()
         database.mainContext.insert(Note(id: "n1", title: "Title"))
         try database.mainContext.save()
-        let pending: Database.Row = try #require(try database.mainContext.fetchPending().first?.row)
+        let pending: Database.Row = try #require(try database.fetchPending().first?.row)
         #expect(try database.fetch(id: .string("n1"), in: "Note")?.upload == pending.upload)
 
-        let refusing: Database.Context = Database.Context(database)
-        try refusing.insert(failure: .recordTooLarge, uploaded: pending, type: "Note")
+        let refusing: Inbox = Inbox(database)
+        try refusing.insert(.recordTooLarge, for: pending, type: "Note")
         #expect(try database.fetch(id: .string("n1"), in: "Note")?.failure == nil)
         try refusing.save()
         #expect(try database.fetch(id: .string("n1"), in: "Note")?.failure == .recordTooLarge)
@@ -151,11 +116,10 @@ import Versioning
         database.mainContext.insert(Note(id: "n1", title: "Short"))
         try database.mainContext.save()
         #expect(database.mainContext.failure(of: Note.self, id: "n1") == nil)
-        let next: Database.Row = try #require(try database.mainContext.fetchPending().first?.row)
+        let next: Database.Row = try #require(try database.fetchPending().first?.row)
         #expect(next.upload?.key != pending.upload?.key)
-        let confirming: Database.Context = Database.Context(database)
-        try confirming.insert(uploaded: next, tag: Data([1]), type: "Note")
-        #expect(try confirming.drafts.fetch(id: .string("n1"), in: "Note")?.upload == next.upload)
+        let confirming: Inbox = Inbox(database)
+        try confirming.insert(.saved(tag: Data([1])), for: next, type: "Note")
         try confirming.save()
         let stored: Database.Row = try #require(try database.fetch(id: .string("n1"), in: "Note"))
         #expect(stored.ours == nil)
@@ -165,18 +129,16 @@ import Versioning
         #expect(stored.upload == nil)
     }
 
-    @Test func rollbackDropsEveryDraftAndToken() throws {
+    @Test func rollbackDropsEveryDraft() throws {
         let database: Database = try Database()
         let context: Database.Context = Database.Context(database)
-        try context.insert(json: #"{"id":"n1","title":"Title","body":"","likes":0}"#, id: .string("n1"), tag: Data([1]), type: "Note")
-        context.insert(token: Data([9]))
+        context.insert(Note(id: "n1", title: "Title"))
         context.rollback()
         #expect(try context.drafts.fetch(id: .string("n1"), in: "Note") == nil)
         try context.save()
         #expect(try database.fetch(id: .string("n1"), in: "Note") == nil)
-        #expect(try context.fetchToken() == nil)
-        // The context takes the next batch as if new.
-        try context.insert(json: #"{"id":"n2","title":"Next","body":"","likes":0}"#, id: .string("n2"), tag: Data([2]), type: "Note")
+        // The context takes the next change as if new.
+        context.insert(Note(id: "n2", title: "Next"))
         try context.save()
         #expect(try database.fetch(id: .string("n2"), in: "Note") != nil)
     }
@@ -245,7 +207,7 @@ import Versioning
 
     // MARK: Reading never writes
 
-    @Test func aReadSettlesInMemoryAndRegisteringStampsTheSchema() throws {
+    @Test func aReadSettlesInMemoryAndWritesNothing() throws {
         let database: Database = try Database()
         let person: Person = DatabaseTests.person
         // As a sync download writes it: no schema yet.
@@ -255,12 +217,9 @@ import Versioning
         #expect(database.mainContext.fetch(Person.self, id: person.id) == person)
         // The read wrote nothing.
         #expect(try database.fetch(id: row.id, in: "Person") == before)
-        // Registering settles the table: the type reads every key, so the app's schema describes the row.
-        try database.register(Person.self)
-        let stored: Database.Row? = try database.fetch(id: row.id, in: "Person")
-        #expect(stored?.schema == (try Database.schema(for: Person.self).id))
-        #expect(stored?.value == row.value)
-        #expect(stored?.failure == nil)
+        // Nor does a save of a context that knows the type by now, as nothing waits to merge.
+        try database.mainContext.save()
+        #expect(try database.fetch(id: row.id, in: "Person") == before)
     }
 
     @Test func readsNilForAMissingTableRowOrTombstone() throws {
@@ -278,7 +237,7 @@ import Versioning
         try database.insert(tombstone, into: "Person")
         #expect(context.fetch(Person.self, id: person.id) == nil)
         #expect(context.fetch(Person.self).isEmpty)
-        try database.register(Person.self)
+        try database.learn(Person.self)
         let stored: Database.Row? = try database.fetch(id: tombstone.id, in: "Person")
         #expect(stored?.failure == nil)
         #expect(stored?.schema == nil)
@@ -291,42 +250,33 @@ import Versioning
         for _ in 0..<2 {
             #expect(database.mainContext.fetch(Person.self, id: person.id) == person)
             // The app would drop the color, so its schema is never stamped, and saving carries the color forward.
-            try database.register(Person.self)
+            try database.learn(Person.self)
             let stored: Database.Row? = try database.fetch(id: JSONRepresentation(person.id), in: "Person")
             #expect(stored?.schema == nil)
             #expect(stored?.failure == nil)
         }
     }
 
-    @Test func registeringStampsARowThatDoesNotDecodeAndClearsItOnceItDoes() throws {
+    @Test func aRowThatDoesNotDecodeIsReportedUntilItDoes() throws {
         let database: Database = try Database()
         let person: Person = DatabaseTests.person
         let table: String = Database.tableName(for: Titled.self)
         let row: Database.Row = try Database.Row(person)
         try database.insert(row, into: table)
         let before: Database.Row? = try database.fetch(id: row.id, in: table)
-        // A read finds nothing it can show, and stamps nothing.
+        // A read finds nothing it can show, tells why, and stamps nothing.
         #expect(database.mainContext.fetch(Titled.self, id: person.id) == nil)
         #expect(database.mainContext.fetch(Titled.self).isEmpty)
+        #expect(database.mainContext.failure(of: Titled.self, id: person.id) == .schemaMismatch)
+        try database.mainContext.save()
         #expect(try database.fetch(id: row.id, in: table) == before)
-        try database.register(Titled.self)
-        let stamped: Database.Row? = try database.fetch(id: row.id, in: table)
-        #expect(stamped?.failure == .schemaMismatch)
-        // Only the failure changes: the schema, the value, and its time are kept.
-        #expect(stamped?.schema == nil)
-        #expect(stamped?.value == row.value)
-        #expect(stamped?.modified == before?.modified)
 
-        // A value that decodes, as after an app update, clears the stamp at the next launch's registration.
+        // A value that decodes, as after an app update, is no longer stuck, whatever an earlier version stamped.
         var fixed: Database.Row = try Database.Row(Titled(id: person.id, title: "Title"))
         fixed.failure = .schemaMismatch
         try database.insert(fixed, into: table)
         #expect(database.mainContext.fetch(Titled.self, id: person.id)?.title == "Title")
-        database.connection.withLock { (connection: inout Database.Connection) -> Void in connection.schemas = [:] }
-        try database.register(Titled.self)
-        let cleared: Database.Row? = try database.fetch(id: row.id, in: table)
-        #expect(cleared?.failure == nil)
-        #expect(cleared?.schema == (try Database.schema(for: Titled.self).id))
+        #expect(database.mainContext.failure(of: Titled.self, id: person.id) == nil)
     }
 
     @Test func aRowStampedWithTheAppsSchemaThatDoesNotDecodeReadsAsNothing() throws {
@@ -516,11 +466,6 @@ import Versioning
         #expect(context.hasChanges)
         context.rollback()
         #expect(!context.hasChanges)
-
-        context.insert(token: Data([1]))
-        #expect(context.hasChanges)
-        try context.save()
-        #expect(!context.hasChanges)
     }
 
     /// As one inserted alone is, each value inserted with others is the app's answer to a failure on its draft.
@@ -567,9 +512,9 @@ import Versioning
         #expect(context.failures(of: Note.self).isEmpty)
     }
 
-    /// Refused, unreadable, waiting to merge or deleted elsewhere, registered or not: the plural tells what the
+    /// Refused, unreadable, waiting to merge or deleted elsewhere, known before or not: the plural tells what the
     /// singular does of each id, and writes nothing.
-    @Test(arguments: [true, false]) func failuresAgreeWithFailureOfEachID(registered: Bool) throws {
+    @Test(arguments: [true, false]) func failuresAgreeWithFailureOfEachID(isKnown: Bool) throws {
         let database: Database = try Database()
         #expect(database.mainContext.failures(of: Note.self).isEmpty)
         func received(_ id: String, _ json: String) throws -> Database.Row {
@@ -587,7 +532,7 @@ import Versioning
         var refused: Database.Row = try Database.Row(Note(id: "refused", title: "Refused"))
         refused.failure = .recordTooLarge
         try database.insert(refused, into: "Note")
-        if registered { try database.register(Note.self) }
+        if isKnown { try database.learn(Note.self) }
 
         let context: Database.Context = database.mainContext
         let failures: [String: Database.Failure] = context.failures(of: Note.self)

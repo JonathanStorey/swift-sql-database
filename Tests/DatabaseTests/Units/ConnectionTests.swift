@@ -26,7 +26,7 @@ import Versioning
             let result = sqlite3_exec(connection.handle, sql, nil, nil, nil)
             #expect(result == SQLITE_OK)
             // A settled row should never reach the trigger.
-            try connection.reconcile(stored, over: stored, using: schema)
+            try connection.persist(stored.resolved(using: schema), over: stored, in: schema.table, using: nil)
         }
 
         let error = #expect(throws: DatabaseError.self) {
@@ -34,16 +34,17 @@ import Versioning
                 var candidate = stored
                 candidate.schema = nil
                 candidate.ours = try JSONBEncoder().encode(Note(id: "n1", title: "Changed"))
-                try connection.reconcile(candidate, over: stored, using: schema)
+                try connection.persist(candidate.resolved(using: schema), over: stored, in: schema.table, using: nil)
             }
         }
         #expect(error?.message.contains("reconciliation write rejected") == true)
         #expect(try database.fetch(id: key, in: schema.table) == stored)
     }
 
-    @Test func invalidStoredKeyFailsRegistrationAsADatabaseError() throws {
+    @Test func invalidStoredKeyFailsAMergeAsADatabaseError() throws {
         let database = try Database()
-        let row = try Database.Row(Note(id: "n1", title: "Stored"))
+        var row = try Database.Row(Note(id: "n1", title: "Stored"))
+        row.base = Database.Row.tombstone
         let table = Database.tableName(for: Note.self)
         try database.insert(row, into: table)
         try database.transaction { connection in
@@ -51,11 +52,11 @@ import Versioning
             let result = sqlite3_exec(connection.handle, sql, nil, nil, nil)
             #expect(result == SQLITE_OK)
         }
-        let error = #expect(throws: DatabaseError.self) { try database.register(Note.self) }
+        let error = #expect(throws: DatabaseError.self) { try database.learn(Note.self) }
         #expect(error?.code == SQLITE_CORRUPT)
     }
 
-    @Test func rowReadResolvesACopyAndRegistrationPersistsTheSameDecision() throws {
+    @Test func rowReadResolvesACopyAndLearningPersistsTheSameDecision() throws {
         let database = try Database()
         let sync = SyncTests()
         let schema = try Database.schema(for: SyncTests.Tally.self)
@@ -72,7 +73,7 @@ import Versioning
         #expect(try sync.stored(in: database) == row)
         let resolved = row.resolved(using: schema)
         #expect(resolved.base == nil && resolved.schema == schema.id)
-        try database.register(SyncTests.Tally.self)
+        try database.learn(SyncTests.Tally.self)
         #expect(try sync.stored(in: database) == resolved)
     }
 
@@ -218,7 +219,7 @@ import Versioning
         let database: Database = try Database(at: url)
         database.mainContext.insert(Note(id: "n1", title: "Title"))
         try database.mainContext.save()
-        #expect(try database.mainContext.fetchPending().map(\.type) == ["Note"])
+        #expect(try database.fetchPending().map(\.type) == ["Note"])
         func strings(_ sql: String) throws -> [String] {
             try database.connection.withLock { (connection: inout Database.Connection) throws -> [String] in
                 let statement: OpaquePointer = try connection.statement(sql)
@@ -319,7 +320,7 @@ import Versioning
         let context = reopened.mainContext
         let listed = context.fetch(UnsignedRecord.self, sortedBy: [SortDescriptor(\.value)])
         #expect(listed.map(\.id) == ids)
-        let pending = try context.fetchPending()
+        let pending = try context.container.fetchPending()
         #expect(pending.count == ids.count)
         for item in pending {
             let record = try item.row.decode(UnsignedRecord.self)

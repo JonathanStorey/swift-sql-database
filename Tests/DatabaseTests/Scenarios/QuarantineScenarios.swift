@@ -9,21 +9,21 @@ extension Scenarios {
     /// corrected version arrives.
     @Suite struct Quarantining {
         /// A record whose JSON names another id is kept, stamped `schemaMismatch`, and never shown, whether
-        /// the type was registered before it arrived or after.
+        /// the app used the type before it arrived or after.
         @Test(arguments: [true, false])
-        func aRecordNamingAnotherIDIsQuarantinedUntilCorrected(registeredFirst: Bool) async throws {
-            try await Scenarios.play(variant: registeredFirst ? "registered first" : "registered later") {
+        func aRecordNamingAnotherIDIsQuarantinedUntilCorrected(isKnownFirst: Bool) async throws {
+            try await Scenarios.play(variant: isKnownFirst ? "used first" : "used later") {
                 let server: TestServer = TestServer()
                 let phone: TestDevice = try TestDevice(server)
-                if registeredFirst { try phone.register() }
+                if isKnownFirst { try phone.learn() }
                 server.write(#"{"id":"other","title":"A","body":"","likes":0}"#, id: "n1")
                 server.write(#"{"id":"n2","title":"B","body":"","likes":0}"#, id: "n2")
                 try await phone.pull()
                 let raw: Data = try #require(try phone.row("n1")?.theirs)
                 #expect(try phone.notes(limit: 1).map(\.id) == ["n2"])
-                if !registeredFirst { try phone.register() }
+                if !isKnownFirst { try phone.learn() }
                 let quarantined: Database.Row = try #require(try phone.row("n1"))
-                #expect(quarantined.failure == .schemaMismatch)
+                #expect(phone.app.failure(of: Note.self, id: "n1") == .schemaMismatch)
                 #expect(quarantined.schema == nil)
                 #expect(quarantined.theirs == raw)
                 // The app cannot save over it until the server corrects it.
@@ -43,7 +43,7 @@ extension Scenarios {
             try await Scenarios.play {
                 let server: TestServer = TestServer()
                 let phone: TestDevice = try TestDevice(server)
-                try phone.register()
+                try phone.learn()
                 server.write(#"{"id":"n1","title":"A","body":"","likes":0}"#, id: "n1")
                 try await phone.pull()
                 try phone.edit(note: "n1") { $0.title = "Local" }
@@ -51,7 +51,7 @@ extension Scenarios {
                 server.write(#"{"id":"other","title":"A","body":"wrong","likes":0}"#, id: "n1")
                 try await phone.pull()
                 let after: Database.Row = try #require(try phone.row("n1"))
-                #expect(after.failure == .schemaMismatch)
+                #expect(phone.app.failure(of: Note.self, id: "n1") == .schemaMismatch)
                 #expect(after.ours == before.ours)
                 #expect(after.base == before.theirs)
                 #expect(try phone.note("n1")?.title == "Local")
@@ -65,7 +65,7 @@ extension Scenarios {
             try await Scenarios.play {
                 let server: TestServer = TestServer()
                 let phone: TestDevice = try TestDevice(server)
-                try phone.register()
+                try phone.learn()
                 server.write(#"{"id":"other","title":"Title","body":"","likes":0}"#, id: "n1")
                 try await phone.pull()
                 let note: Note? = try phone.note("n1")
@@ -78,7 +78,7 @@ extension Scenarios {
             try await Scenarios.play {
                 let server: TestServer = TestServer()
                 let phone: TestDevice = try TestDevice(server)
-                try phone.register()
+                try phone.learn()
                 server.write(#"{"id":"n1","title":"A","body":42,"likes":0}"#, id: "n1")
                 server.write(#"{"id":"n2","title":"B","body":"","likes":0}"#, id: "n2")
                 try await phone.pull()

@@ -126,7 +126,7 @@ extension Database.Upload {
     ///
     /// Any but the first two refuse it for good. The value stays as the app has it, with the ``Database/Failure`` of the same name
     /// for the app to show, and is sent again only once it changes. A server that cannot be reached refused nothing: throw that
-    /// error, and the upload is sent again by the next ``Database/sync()``.
+    /// error, and the upload is sent again by the next ``Database/Context/sync()``.
     public enum Answer: Hashable, Sendable {
         /// Saved, as the version `tag` names. Empty for a server that keeps none, or for a deletion that made none.
         case saved(tag: Data)

@@ -233,7 +233,7 @@ import Versioning
         #expect(context.fetch(book.author) == nil)
         try context.save()
         #expect(try Self.relationships(database).isEmpty)
-        #expect(try !Database.Context(database).fetchPending().contains { (type: String, _: Database.Row) -> Bool in type == Database.Relationship.table })
+        #expect(try !database.fetchPending().contains { (type: String, _: Database.Row) -> Bool in type == Database.Relationship.table })
     }
 
     @Test func rollbackDropsLinks() throws {

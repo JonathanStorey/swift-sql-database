@@ -14,7 +14,7 @@ import Testing
 
     @Test func anAppStoresReadsAndDeletes() throws {
         let database: Database = try Database()
-        try database.register(Task.self)
+        try database.learn(Task.self)
         let context: Database.Context = database.mainContext
         var task: Task = Task(title: "Groceries")
         context.insert(task)

@@ -4,12 +4,16 @@ import Synchronization
 import Testing
 import Versioning
 
-/// The writer: ``Database/Context/save()`` merges an app's drafts in one transaction, and every commit moves the
-/// change counts of the tables it wrote.
+/// The writer: ``Database/Context/save()`` merges an app's drafts in one transaction, and only a commit that wrote something
+/// is one to other connections.
 @Suite struct SaveTests {
-    /// The change count of `table`, zero before its first commit.
-    func count(_ table: String, in database: Database) -> Int {
-        database.changeCounts.withLock { (counts: inout [String: Int]) -> Int in counts[table] ?? 0 }
+    /// Whether `body` commits a change to `database`, as another connection sees it.
+    func isWritten(_ database: Database, by body: () throws -> Void) throws -> Bool {
+        let reader: Database.Context = Database.Context(database)
+        func version() throws -> Int64 { try reader.drafts.connection.withLock { (drafts: inout Database.Connection) throws -> Int64 in try drafts.dataVersion(of: "container") } }
+        let before: Int64 = try version()
+        try body()
+        return try version() != before
     }
 
     // MARK: Saving
@@ -26,7 +30,6 @@ import Versioning
         #expect(stored.theirs == nil)
         #expect(stored.base == nil)
         #expect(stored.schema == (try Database.schema(for: Note.self).id))
-        #expect(count("Note", in: database) == 1)
     }
 
     @Test func anEditFromAnOlderValueKeepsWhatChangedSince() throws {
@@ -75,7 +78,6 @@ import Versioning
 
         #expect(throws: Database.Failure.localMergeConflict) { try deleting.save() }
         #expect(try database.fetch(id: try Database.Row.ID(id: other.id), in: "Note") == nil)
-        #expect(count("Note", in: database) == 2)
         // Every draft is kept, and the one that failed says why.
         let failed: Database.Row? = try deleting.drafts.fetch(id: .string("n1"), in: "Note")
         #expect(failed?.failure == .localMergeConflict)
@@ -96,89 +98,45 @@ import Versioning
         context.insert(DatabaseTests.person)
         try context.save()
         #expect(try database.fetch(id: try Database.Row.ID(id: DatabaseTests.person.id), in: "Person") != nil)
-        #expect(count("Note", in: database) == 1)
-        #expect(count("Person", in: database) == 1)
+        #expect(try database.fetch(id: .string("n1"), in: "Note") != nil)
     }
 
     @Test func anEmptySaveDoesNothing() throws {
         let database: Database = try Database()
-        try Database.Context(database).save()
-        #expect(database.changeCounts.withLock { (counts: inout [String: Int]) -> Bool in counts.isEmpty })
-    }
-
-    // MARK: Change counts
-
-    @Test func aCountMovesOncePerCommitHoweverManyRowsItWrote() throws {
-        let database: Database = try Database()
         let context: Database.Context = Database.Context(database)
-        context.insert(Note(id: "n1", title: "One"))
-        context.insert(Note(id: "n2", title: "Two"))
+        #expect(try !isWritten(database) { try context.save() })
+        // Nor one of a context that knows a type, when nothing waits for it.
+        context.insert(Note(id: "n1", title: "Title"))
         try context.save()
-        #expect(count("Note", in: database) == 1)
-        context.insert(Note(id: "n3", title: "Three"))
-        try context.save()
-        #expect(count("Note", in: database) == 2)
+        #expect(try !isWritten(database) { try context.save() })
     }
 
-    @Test func eachTableCountsItsOwnCommits() throws {
-        let database: Database = try Database()
-        let context: Database.Context = Database.Context(database)
-        context.insert(Note(id: "n1", title: "One"))
-        try context.save()
-        context.insert(DatabaseTests.person)
-        try context.save()
-        #expect(count("Note", in: database) == 1)
-        #expect(count("Person", in: database) == 1)
-    }
-
-    @Test func aSaveThatChangesNothingMovesNoCount() throws {
+    @Test func aSaveThatChangesNothingWritesNothing() throws {
         let database: Database = try Database()
         let note: Note = Note(id: "n1", title: "Title")
         let context: Database.Context = Database.Context(database)
         context.insert(note)
-        try context.save()
-        let before: Database.Row? = try database.fetch(id: try Database.Row.ID(id: note.id), in: "Note")
+        #expect(try isWritten(database) { try context.save() })
+        let before: Database.Row? = try database.fetch(id: .string("n1"), in: "Note")
         context.insert(note)
-        try context.save()
-        #expect(try database.fetch(id: try Database.Row.ID(id: note.id), in: "Note") == before)
-        #expect(count("Note", in: database) == 1)
+        #expect(try !isWritten(database) { try context.save() })
+        #expect(try database.fetch(id: .string("n1"), in: "Note") == before)
     }
 
-    @Test func aRollbackMovesNoCount() throws {
-        struct Abort: Error {}
-        let database: Database = try Database()
-        #expect(throws: Abort.self) {
-            try database.transaction { (connection: inout Database.Connection) -> Void in
-                try connection.insert(try Database.Row(Note(id: "n1", title: "Title")), into: "Note")
-                throw Abort()
-            }
-        }
-        #expect(count("Note", in: database) == 0)
-        // Nothing from the rolled-back transaction is carried into the next commit.
-        let context: Database.Context = Database.Context(database)
-        context.insert(token: Data([1]))
-        try context.save()
-        #expect(count("Note", in: database) == 0)
-    }
-
-    @Test func aTransactionThatOnlyReadsMovesNoCount() throws {
+    /// A save writes the merges that a server left for the types its context knows, and no others.
+    @Test func aSaveWritesTheMergesThatWaited() throws {
         let database: Database = try Database()
         let context: Database.Context = Database.Context(database)
-        context.insert(Note(id: "n1", title: "Title"))
+        context.insert(Note(id: "n1", title: "Here"))
         try context.save()
-        _ = try database.transaction { (connection: inout Database.Connection) throws -> Database.Row? in try connection.fetch(id: .string("n1"), in: "Note") }
-        #expect(count("Note", in: database) == 1)
-    }
-
-    @Test func downloadsAndRemovalsMoveTheCountToo() throws {
-        let database: Database = try Database()
-        let context: Database.Context = Database.Context(database)
-        try context.insert(json: #"{"id":"n1","title":"Title","body":"","likes":0}"#, id: .string("n1"), tag: Data([1]), type: "Note")
-        try context.save()
-        #expect(count("Note", in: database) == 1)
-        try context.delete(id: .string("n1"), tag: Data([2]), type: "Note")
-        try context.save()
-        #expect(try database.fetch(id: .string("n1"), in: "Note") == nil)
-        #expect(count("Note", in: database) == 2)
+        var batch: Database.Batch = Database.Batch()
+        batch.insert(json: #"{"id":"n1","title":"There","body":"There","likes":0}"#, type: "Note", id: "n1", tag: Data([1]))
+        try database.save(batch)
+        #expect(try database.fetch(id: .string("n1"), in: "Note")?.needsMerge == true)
+        #expect(try !isWritten(database) { try Database.Context(database).save() })
+        #expect(try isWritten(database) { try context.save() })
+        let merged: Database.Row = try #require(try database.fetch(id: .string("n1"), in: "Note"))
+        #expect(!merged.needsMerge && merged.needsUpload)
+        #expect(try merged.decode(Note.self).title == "Here")
     }
 }

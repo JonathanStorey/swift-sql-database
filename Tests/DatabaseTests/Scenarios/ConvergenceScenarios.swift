@@ -58,7 +58,7 @@ extension Scenarios {
             case holdAnswers
             /// Delivers every answer held in flight, sometimes in reverse order.
             case deliverAnswers
-            /// Ends the app's process and launches it again, registering ``Note``: drafts and answers in flight are lost.
+            /// Ends the app's process and launches it again, using ``Note``: drafts and answers in flight are lost.
             case relaunch
             /// Merges what was saved into the app's drafts, as the main context does after a save.
             case refresh
@@ -169,11 +169,11 @@ extension Scenarios {
                     trace.append("\(step): device \(index) receives \(inFlight[index].count) held answers\(reversed ? " in reverse" : "")")
                     inFlight[index] = []
                 case .relaunch:
-                    // An app registers its types at launch, so merges that wait for the type settle.
+                    // The app uses the type at launch, so merges that wait for it settle.
                     try device.relaunch()
-                    try device.register()
+                    try device.learn()
                     inFlight[index] = []
-                    trace.append("\(step): device \(index) relaunches and registers, losing its drafts and held answers")
+                    trace.append("\(step): device \(index) relaunches, losing its drafts and held answers")
                 case .refresh:
                     try device.app.refresh()
                     trace.append("\(step): device \(index) merges what was saved into its drafts")
@@ -444,7 +444,7 @@ extension Scenarios {
                     case 6: try await device.pull()
                     case 7:
                         try device.relaunch()
-                        try device.register()
+                        try device.learn()
                     default: try await device.sync()
                     }
                 }
@@ -501,7 +501,7 @@ extension Scenarios {
                         case 5:
                             try await liker.confirm(inFlight)
                             try liker.relaunch()
-                            try liker.register()
+                            try liker.learn()
                             inFlight = []
                         default:
                             try await readers[Int.random(in: 0..<readers.count, using: &random)].sync()

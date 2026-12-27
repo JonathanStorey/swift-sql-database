@@ -1,256 +1,231 @@
-#if canImport(SQLite3)
-import SQLite3
-#else
-import CSQLite
-#endif
 import Foundation
 import Synchronization
 import Versioning
 
 extension Database {
-    /// Merges `context`'s drafts and token into the database in one transaction, then clears them: the writer
-    /// behind ``Context/save()``. Saving nothing does nothing.
+    /// Merges `context`'s drafts into the database in one transaction, then clears them: the writer behind ``Context/save()``.
     ///
-    /// An app's draft, `ours` with no `tag`, is the app's edit, made from `base`: its type is registered first, then
-    /// it is merged over the stored row by ``Connection/merge(_:over:into:using:)``, as every app write is. A
-    /// ``Failure`` rolls the whole save back, is stamped on that draft, and is thrown.
+    /// The types the context knows are borrowed for the call, and the database keeps none of it. First each merge that a
+    /// server's change left waiting for one of those types is written, by ``Connection/reconcile(_:)``. Then each draft is merged
+    /// over the stored row, from the version it was made from, by ``Connection/merge(_:over:into:using:)``.
     ///
-    /// Every other draft is the server's latest word on one record: its version in `theirs`, nil for a deletion,
-    /// with its `tag`; or its answer to an upload, holding that ``Row/upload``. A draft of a type registered on the
-    /// database merges here, by the type's own rules, through the connection. A draft of any other type is stored as
-    /// the server sent it, with an edit made here waiting in `ours` and the version it was made from in `base`, and
-    /// the same reconcile merges it when its type is registered. Server data never needs a registered type.
-    ///
-    /// | Stored row | Outcome |
-    /// |---|---|
-    /// | None | The server's version, validated and stamped once its type is registered; nothing for a deletion. |
-    /// | In sync, or deleted here and on the server | The server's version, in sync. |
-    /// | Edited here | Merged with the server's version from the version the edit was made from, now or once the type is registered, even when the two are equal, as both may have added one like; a merge that fails is stamped and waits for the app. |
-    /// | Edited here, its upload in flight | Kept beside the edit, unmerged, until the answer: only that says whether the server's version holds what was sent. |
-    ///
-    /// An answer matches the row's upload in flight by its key, and one to an upload no longer in flight changes
-    /// nothing, so an answer repeated after sending again, or arriving late, is harmless. A save makes what was sent
-    /// the server's version, and never changes what the app sees: in sync, unless the app changed the row again while
-    /// the upload ran, and then that change, made from what was sent, waits to upload, a deletion included. A version
-    /// that arrived while it was in flight came after what was sent, so a change made since merges with it from what
-    /// was sent. A conflict leaves such a version to merge from the version before it, as the server never took what
-    /// was sent. A refusal is stamped only while the row still holds what was refused; a new server version clears
-    /// any failure. A row left with neither `ours` nor `theirs` is removed.
-    ///
-    /// The token is kept in this database's own `_server` table, which no type's table can be named, in the same
-    /// transaction as the changes it ends; a nil token forgets it.
-    ///
-    /// All or nothing: on any error nothing is written, the drafts stay, and the error is thrown.
-    /// - Returns: Whether any table was written.
-    func save(_ context: Context) throws -> Bool {
+    /// All or nothing: on any error nothing is written, the drafts stay, and the error is thrown. A ``Failure`` is stamped on the
+    /// draft that has it too.
+    func save(_ context: Context) throws {
         // The context's lock first, then the database's, as every save takes them.
-        try context.drafts.connection.withLock { (drafts: inout Connection) throws -> Bool in
+        try context.drafts.connection.withLock { (drafts: inout Connection) throws -> Void in
             guard drafts.handle != nil else { throw DatabaseError.closed }
-            // Each table that holds drafts, with the type the app's drafts in it were made from; nil for a table of the
-            // server's changes alone, which saves under the type the container registered, if any.
-            var received: [(table: String, local: Schema?)] = []
-            for table: String in drafts.changed {
-                var local: Schema? = drafts.schemas.values.first { (schema: Schema) -> Bool in schema.table == table }
-                // Only an app's edit needs the type its context knows: a table of downloads alone saves under the type
-                // the container registered.
-                if local != nil, try !drafts.hasRow(in: table, where: Connection.localDraft) { local = nil }
-                received.append((table: table, local: local))
-            }
-            let token: Data?? = context.token.withLock { (token: inout Data??) -> Data?? in token }
-            guard !received.isEmpty || token != nil else { return false }
-
-            var isWritten: Bool = false
-            // The app's draft that failed to merge, to stamp once the save has rolled back.
+            // The draft that failed to merge, to stamp once the save has rolled back.
             var failed: (table: String, id: Row.ID)? = nil
             do {
-                isWritten = try transaction { (connection: inout Connection) throws -> Bool in
+                try transaction { (connection: inout Connection) throws -> Void in
+                    for schema: Schema in drafts.types.values { try connection.reconcile(schema) }
+                    guard !drafts.changed.isEmpty else { return }
                     // What the relationships must follow once every value has merged.
-                    var deleted: [(table: String, id: Row.ID, isLocal: Bool)] = []
-                    var contested: [(table: String, id: Row.ID)] = []
-                    var removed: [(value: Data, isLocal: Bool)] = []
-                    var added: [(id: Row.ID, isLocal: Bool)] = []
-                    for (table, local): (String, Schema?) in received {
-                        // Relationships are this database's own type, which no app registers, so the first to arrive does.
-                        let schema: Schema? = local ?? connection.schemas.values.first { (schema: Schema) -> Bool in schema.table == table }
-                            ?? (table == Relationship.table ? connection.schema(for: Relationship.self) : nil)
-                        if let schema { try connection.register(schema) }
-                        // A type not registered yet may have files too.
-                        let assets: Assets? = if let schema { schema.assets } else { connection.assets }
-                        let received: [Row.ID: [String: URL]] = drafts.received[table] ?? [:]
+                    var deleted: [(table: String, id: Row.ID)] = []
+                    var removed: [Data] = []
+                    var added: [Row.ID] = []
+                    for table: String in drafts.changed {
+                        guard let schema: Schema = drafts.types[table] else { preconditionFailure("A context learns the type of each draft.") }
                         try drafts.forEachRow(in: table) { (draft: Row) throws -> Void in
                             let stored: Row? = try connection.fetch(id: draft.id, in: table)
-                            if draft.upload == nil {
-                                let isLocal: Bool = draft.tag == nil
-                                if table == Relationship.table {
-                                    if draft.value != nil { added.append((id: draft.id, isLocal: isLocal)) }
-                                    else if let value: Data = stored?.value { removed.append((value: value, isLocal: isLocal)) }
-                                } else if draft.value == nil {
-                                    // One made and deleted here before any save may have given others an owner.
-                                    if stored != nil || isLocal { deleted.append((table: table, id: draft.id, isLocal: isLocal)) }
-                                } else if !isLocal, let stored, stored.value == nil {
-                                    contested.append((table: table, id: draft.id))
-                                }
+                            if table == Relationship.table {
+                                if draft.value != nil { added.append(draft.id) } else if let value: Data = stored?.value { removed.append(value) }
+                            } else if draft.value == nil {
+                                // One made and deleted here before any save may have given others an owner.
+                                deleted.append((table: table, id: draft.id))
                             }
-                            if draft.tag == nil, draft.ours != nil {
-                                // The app's edit, merged over the stored row from the version it was made from, `base`.
-                                guard let schema else { preconditionFailure("The app's drafts register their type before saving.") }
-                                failed = (table: table, id: draft.id)
-                                try connection.merge(draft, over: stored, into: table, using: schema)
-                                failed = nil
-                                return
-                            }
-                            if let upload: Row.Upload = draft.upload {
-                                // The server's answer to an upload. One to an upload no longer in flight, such as the
-                                // answer to a send repeated after a lost one, was already received.
-                                guard var row: Row = stored, row.upload?.key == upload.key else { return }
-                                // A deletion that arrived meanwhile waited for this answer, and may now take the value.
-                                if table != Relationship.table, row.tag != upload.tag, row.theirs == nil { deleted.append((table: table, id: draft.id, isLocal: false)) }
-                                row.upload = nil
-                                let visible: Data = row.value ?? Row.tombstone
-                                var refusal: Failure? = nil
-                                if let tag: Data = draft.tag {
-                                    if row.tag == upload.tag {
-                                        // Saved, and nothing arrived since it was sent: what was sent is the server's
-                                        // version now. What the app sees never changes: a change made while the upload
-                                        // ran, an undo or a deletion included, was made from what was sent, so it
-                                        // waits to upload with nothing to merge.
-                                        row.ours = visible == upload.sent ? nil : visible
-                                        let (base, theirs): (Data?, Data?) = (row.base, row.theirs)
-                                        row.theirs = upload.sent == Row.tombstone ? nil : upload.sent
-                                        row.base = nil
-                                        if row.ours != nil, let base, let theirs, let sent: Data = row.theirs {
-                                            // A change made meanwhile waits to merge with a file the server had before, which what was
-                                            // sent names too: see `Row.merging(_:using:)`.
-                                            let (old, new): ([String: String], [String: String]) = (Row.assetPaths(in: base), Row.assetPaths(in: theirs))
-                                            row.base = try Row.replacing(Set(new.keys.filter { (name: String) -> Bool in old[name] != new[name] }), of: sent, with: base)
-                                        }
-                                        row.tag = tag
-                                        // The app still has to hear of a file that was gone when it saved again meanwhile.
-                                        if row.failure != .missingFile { row.failure = nil }
-                                    } else if visible == upload.sent {
-                                        // Saved, and a newer server version arrived while it was in flight, made from
-                                        // what was sent, with nothing changed here since: that version is the value.
-                                        row.ours = nil
-                                        row.base = nil
-                                    } else {
-                                        // Saved, and a newer version arrived, made from what was sent, as was the
-                                        // change made here since: they merge from what was sent.
-                                        row.base = (row.theirs ?? Row.tombstone) == upload.sent ? nil : upload.sent
-                                    }
-                                } else if let failure: Failure = draft.failure, visible == upload.sent {
-                                    // Refused, and the row still holds what was refused: it stops uploading until the
-                                    // app resolves it. A change made since was not refused, and uploads next.
-                                    refusal = failure
-                                }
-                                // A conflict keeps everything as it is: a version that arrived meanwhile merges now
-                                // from `base`, the version before it, and otherwise the next pull brings one.
-                                // A value that changed, such as a newer version taken whole, is not yet validated.
-                                if row.value != stored?.value { row.schema = nil }
-                                // A version left to merge, or a value no longer validated, is settled by the type
-                                // now; any other answer writes as it is.
-                                if let schema, row.needsMerge || (row.value != nil && row.schema != schema.id) {
-                                    try connection.reconcile(row, over: stored, using: schema, refusal: refusal)
-                                } else {
-                                    if let refusal { row.failure = refusal }
-                                    if let schema { assert(row.stampHolds(using: schema), "A schema was stamped on \(row.id) without validating it.") }
-                                    try connection.persist(row, over: stored, in: table, using: assets)
-                                }
-                                return
-                            }
-                            guard let tag: Data = draft.tag else { return }
-                            if let failure: Failure = draft.failure {
-                                // A version that cannot be read: only its tag is taken, so what the app saves next replaces
-                                // it. Any upload in flight came before it.
-                                var row: Row = stored ?? draft
-                                row.theirs = row.theirs ?? draft.theirs
-                                row.tag = tag
-                                row.upload = nil
-                                row.failure = failure
-                                return try connection.persist(row, over: stored, in: table, using: assets)
-                            }
-                            // The server's version, or its deletion.
-                            var theirs: Data? = draft.theirs
-                            // Asked before this version's files arrive: with all others here, the one missing is one the app saved, and
-                            // only the app answers for it.
-                            let isAppsFile: Bool = if let stored, stored.failure == .missingFile, stored.base == nil, let assets {
-                                stored.missingAssets(in: assets.directory).isEmpty
-                            } else {
-                                false
-                            }
-                            let files: [String: URL] = received[draft.id] ?? [:]
-                            if let document: Data = theirs, !files.isEmpty { theirs = try connection.adopt(files, for: document, of: draft.id, in: table) }
-                            var written: Row? = nil
-                            if var row: Row = stored {
-                                if theirs != row.theirs || row.failure == .invalidData || row.failure == .missingFile { row.failure = nil }
-                                if row.upload != nil {
-                                    // An upload is in flight, and only its answer says whether this version already
-                                    // holds what was sent: it waits beside the app's value, unmerged, from the version
-                                    // before it, as if the server had not saved the upload. A save's answer moves that
-                                    // ancestor to what was sent.
-                                    if theirs != row.theirs || tag != row.tag {
-                                        if row.ours == nil { row.ours = row.theirs ?? Row.tombstone }
-                                        if row.base == nil { row.base = row.theirs ?? Row.tombstone }
-                                    }
-                                } else if row.ours == nil || (row.value == nil && theirs == nil) {
-                                    // Nothing waiting here, or deleted on both sides: the server's version is the
-                                    // value. An equal edit made here is not taken for this one, as it may be another
-                                    // device's equal change, such as one more like; it merges below.
-                                    row.ours = nil
-                                    row.base = nil
-                                } else if let base: Data = row.base {
-                                    // Already waiting to merge from `base`: only the server's side moves, unless it
-                                    // went back to `base`.
-                                    if theirs == (base == Row.tombstone ? nil : base) { row.base = nil }
-                                } else if theirs != row.theirs {
-                                    // An edit waits here, made from the server version before this one, or from
-                                    // nothing: the merge's ancestor.
-                                    row.base = row.theirs ?? Row.tombstone
-                                }
-                                row.theirs = theirs
-                                row.tag = tag
-                                if row.value != stored?.value { row.schema = nil }
-                                written = row
-                            } else if let theirs {
-                                written = Row(id: draft.id, schema: nil, modified: Date(), theirs: theirs, tag: tag)
-                            }
-                            guard let row: Row = written else { return }
-                            if let schema {
-                                try connection.reconcile(row, over: stored, using: schema, refusal: isAppsFile ? .missingFile : nil)
-                            } else {
-                                var stamped: Row = row
-                                if isAppsFile { stamped.failure = .missingFile }
-                                // A type not registered yet: stored as the server sent it, merged once it is.
-                                try connection.persist(stamped, over: stored, in: table, using: assets)
-                            }
+                            failed = (table: table, id: draft.id)
+                            try connection.merge(draft, over: stored, into: table, using: schema)
+                            failed = nil
                         }
                     }
-
-                    if !deleted.isEmpty || !contested.isEmpty || !removed.isEmpty || !added.isEmpty {
-                        var known: [String: RelationshipProperties] = drafts.related
-                        for schema: Schema in drafts.schemas.values { known[schema.table] = schema.relationships }
-                        try connection.settleRelationships(deleted: deleted, contested: contested, removed: removed, added: added, knowing: known, history: drafts.history)
+                    if !deleted.isEmpty || !removed.isEmpty || !added.isEmpty {
+                        try connection.settleRelationships(deleted: deleted, removed: removed, added: added, using: drafts.types, history: drafts.history)
                     }
-
-                    // The token, with the changes it ends.
-                    if let token { try connection.setServer("token", to: token) }
-                    return !connection.changed.isEmpty
                 }
             } catch let failure as Failure {
-                // Rolled back, every draft kept; the app's draft that failed says why.
+                // Rolled back, every draft kept; the one that failed says why.
                 if let failed, var draft: Row = try drafts.fetch(id: failed.id, in: failed.table) {
                     draft.failure = failure
                     try drafts.insert(draft, into: failed.table)
                 }
                 throw failure
             }
-
-            // Saved: the drafts are done with. A token received on another thread while this saved waits for the
-            // next save, as only the token read above was saved.
             drafts.removeAll()
-            context.token.withLock { (pending: inout Data??) -> Void in
-                if pending == token { pending = nil }
+        }
+    }
+
+    /// Saves what a server gave `batch`, in order and with its token, in one transaction: the writer behind
+    /// ``Session/transaction(_:)``.
+    ///
+    /// No type is needed, nor asked for. A version is stored as the server sent it, as there is no use in checking what must be
+    /// accepted: the app reads it as its type later. Where only one side changed a value, that side is the value. Where both did,
+    /// the row keeps the change in `ours`, the server's version in `theirs`, and what both were made from in `base`, for the
+    /// next save or sync of a context that knows the type to merge. Relationships are the library's own type, so they merge here.
+    ///
+    /// | Stored row | Outcome |
+    /// |---|---|
+    /// | None | The server's version, or nothing for a deletion. |
+    /// | In sync, or deleted here and on the server | The server's version, in sync. |
+    /// | Edited here | Both, with the version the edit was made from, even when the two are equal, as both may have added one like. |
+    /// | Edited here, its upload in flight | Both, until the answer: only that says whether the server's version holds what was sent. |
+    ///
+    /// An answer matches the row's upload in flight by its key, and one to an upload no longer in flight changes
+    /// nothing, so an answer repeated after sending again, or arriving late, is harmless. A saved one makes what was sent
+    /// the server's version, and never changes what the app sees: in sync, unless the app changed the row again while
+    /// the upload ran, and then that change, made from what was sent, waits to upload, a deletion included. A version
+    /// that arrived while it was in flight came after what was sent, so a change made since merges with it from what
+    /// was sent. A conflict leaves such a version to merge from the version before it, as the server never took what
+    /// was sent. A refusal is stamped only while the row still holds what was refused; a new server version clears
+    /// any failure. A row left with neither `ours` nor `theirs` is removed.
+    /// - Returns: The relationships it wrote. Where one shares a property that refers to one value with another, only a context that
+    ///   knows the types can tell which goes: see ``Context/reconcile(arrived:)``.
+    /// - Throws: A ``DatabaseError``, also for a type whose name no table can have. What is wrong with one record is a ``Failure``
+    ///   on its row.
+    @discardableResult
+    func save(_ batch: Batch) throws -> [Row.ID] {
+        guard !batch.changes.isEmpty || batch.token != nil else { return [] }
+        return try transaction { (connection: inout Connection) throws -> [Row.ID] in
+            // What the relationships must follow once every value is written.
+            var deleted: [(table: String, id: Row.ID)] = []
+            var contested: [(table: String, id: Row.ID)] = []
+            var removed: [Data] = []
+            var arrived: [Row.ID] = []
+
+            /// Writes `row`, `stored` as a server's change left it, with the `refusal` the change came with, if any.
+            func write(_ row: Row, over stored: Row?, in table: String, refusal: Failure? = nil) throws {
+                var row: Row = row
+                if row.needsMerge, let base: Data = row.base {
+                    // Where one side changed nothing, or both deleted the value, there is nothing to merge, whatever the type.
+                    let ancestor: Data? = base == Row.tombstone ? nil : base
+                    if row.value == ancestor || (row.value == nil && row.theirs == nil) {
+                        row.ours = nil
+                        row.base = nil
+                    } else if row.theirs == ancestor {
+                        row.base = nil
+                    }
+                }
+                // The schema described the value before.
+                if row.value != stored?.value { row.schema = nil }
+                if table == Relationship.table { row = row.resolved(using: Relationship.schema) }
+                // A file the app has not answered for stays in doubt, but says less than a merge that failed.
+                if let refusal, refusal != .missingFile || row.failure == nil { row.failure = refusal }
+                try connection.persist(row, over: stored, in: table, using: connection.assets)
             }
-            return isWritten
+
+            /// Saves `version`, the server's of the value with `id`, nil for its deletion, or why it cannot be read.
+            func receive(_ version: Result<Data?, Failure>, id: Row.ID, in table: String, tag: Data, assets files: [String: URL] = [:]) throws {
+                let stored: Row? = try connection.fetch(id: id, in: table)
+                guard case .success(var theirs) = version else {
+                    // Only its tag is taken, so what the app saves next replaces it. Any upload in flight came before it.
+                    var row: Row = stored ?? Row(id: id, schema: nil, modified: Date())
+                    row.theirs = row.theirs ?? Row.unreadable
+                    row.tag = tag
+                    row.upload = nil
+                    if case .failure(let failure) = version { row.failure = failure }
+                    return try connection.persist(row, over: stored, in: table, using: connection.assets)
+                }
+                if table == Relationship.table {
+                    if theirs != nil { arrived.append(id) } else if let value: Data = stored?.value { removed.append(value) }
+                } else if theirs == nil {
+                    if stored != nil { deleted.append((table: table, id: id)) }
+                } else if let stored, stored.value == nil {
+                    contested.append((table: table, id: id))
+                }
+                // Asked before this version's files arrive: with all others here, the one missing is one the app saved, and
+                // only the app answers for it.
+                let isAppsFile: Bool = if let stored, stored.failure == .missingFile, let assets: Assets = connection.assets {
+                    stored.missingAssets(in: assets.directory).isEmpty
+                } else {
+                    false
+                }
+                if let document: Data = theirs, !files.isEmpty { theirs = try connection.adopt(files, for: document, of: id, in: table) }
+                guard var row: Row = stored ?? theirs.map({ (_: Data) -> Row in Row(id: id, schema: nil, modified: Date()) }) else { return }
+                if theirs != row.theirs || row.failure == .invalidData || row.failure == .missingFile { row.failure = nil }
+                if row.upload != nil {
+                    // Only the answer to the upload in flight says whether this version already holds what was sent: it waits
+                    // beside the app's value, unmerged, from the version before it, as if the server had not saved the upload.
+                    // A saved answer moves that ancestor to what was sent.
+                    if theirs != row.theirs || tag != row.tag {
+                        if row.ours == nil { row.ours = row.theirs ?? Row.tombstone }
+                        if row.base == nil { row.base = row.theirs ?? Row.tombstone }
+                    }
+                } else if row.ours != nil, row.base == nil, theirs != row.theirs {
+                    // An edit waits here, made from the server version before this one, or from nothing: the merge's ancestor.
+                    row.base = row.theirs ?? Row.tombstone
+                }
+                row.theirs = theirs
+                row.tag = tag
+                try write(row, over: stored, in: table, refusal: isAppsFile ? .missingFile : nil)
+            }
+
+            for change: Batch.Change in batch.changes {
+                switch change {
+                case .download(let version, let type, let text, let tag, let files):
+                    try Self.validate(type)
+                    try receive(version, id: connection.id(text, of: (try? version.get()) ?? nil, in: type), in: type, tag: tag, assets: files)
+
+                case .replacement(let targets, let property, let source, let added, let tag):
+                    for (id, theirs): (Row.ID, Data?) in try connection.replacing(property, of: source, with: targets, added: added) {
+                        try receive(.success(theirs), id: id, in: Relationship.table, tag: tag)
+                    }
+
+                case .answer(let answer, let upload):
+                    let (id, sent): (Row.ID, Row.Upload) = upload.pending
+                    guard let stored: Row = try connection.fetch(id: id, in: upload.type), stored.upload?.key == sent.key else { continue }
+                    var row: Row = stored
+                    // A deletion that arrived meanwhile waited for this answer, and may now take the value.
+                    if upload.type != Relationship.table, row.tag != sent.tag, row.theirs == nil { deleted.append((table: upload.type, id: id)) }
+                    row.upload = nil
+                    let visible: Data = row.value ?? Row.tombstone
+                    var refusal: Failure? = nil
+                    if case .saved(let tag) = answer {
+                        if row.tag == sent.tag {
+                            // Nothing arrived since it was sent: what was sent is the server's version now. What the app sees never
+                            // changes: a change made while the upload ran, an undo or a deletion included, was made from what was
+                            // sent, so it waits to upload with nothing to merge.
+                            row.ours = visible == sent.sent ? nil : visible
+                            let (base, theirs): (Data?, Data?) = (row.base, row.theirs)
+                            row.theirs = sent.sent == Row.tombstone ? nil : sent.sent
+                            row.base = nil
+                            if row.ours != nil, let base, let theirs, let sent: Data = row.theirs {
+                                // A change made meanwhile waits to merge with a file the server had before, which what was
+                                // sent names too: see `Row.merging(_:using:)`.
+                                let (old, new): ([String: String], [String: String]) = (Row.assetPaths(in: base), Row.assetPaths(in: theirs))
+                                row.base = try Row.replacing(Set(new.keys.filter { (name: String) -> Bool in old[name] != new[name] }), of: sent, with: base)
+                            }
+                            row.tag = tag
+                            // The app still has to hear of a file that was gone when it saved again meanwhile.
+                            if row.failure != .missingFile { row.failure = nil }
+                        } else if visible == sent.sent {
+                            // A newer server version arrived while it was in flight, made from what was sent, with nothing
+                            // changed here since: that version is the value.
+                            row.ours = nil
+                            row.base = nil
+                        } else {
+                            // A newer version arrived, made from what was sent, as was the change made here since: they merge
+                            // from what was sent.
+                            row.base = (row.theirs ?? Row.tombstone) == sent.sent ? nil : sent.sent
+                        }
+                    } else if let failure: Failure = answer.failure, visible == sent.sent {
+                        // The row still holds what was refused: it stops uploading until the app resolves it. A change made
+                        // since was not refused, and uploads next.
+                        refusal = failure
+                    }
+                    // A conflict keeps everything as it is: a version that arrived meanwhile merges from `base`, the version
+                    // before it, and otherwise the next fetch brings one.
+                    try write(row, over: stored, in: upload.type, refusal: refusal)
+
+                case .removal(let value):
+                    if let value { try Self.validate(value.type) }
+                    try connection.removeTags(of: value.map { (value: (type: String, id: String)) throws -> (type: String, id: Row.ID) in (type: value.type, id: try connection.id(value.id, in: value.type)) })
+                }
+            }
+            arrived += try connection.settleRelationships(deleted: deleted, contested: contested, removed: removed)
+            // The token, with the changes it ends.
+            if let token: Data? = batch.token { try connection.setServer("token", to: token) }
+            return arrived
         }
     }
 }

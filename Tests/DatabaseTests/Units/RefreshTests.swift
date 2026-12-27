@@ -158,7 +158,7 @@ private extension Database.Context {
         _ = (database, other)
     }
 
-    @Test func refreshingEveryTypeAndLeavingTheServersChanges() throws {
+    @Test func refreshingEveryType() throws {
         let (database, context, other): (Database, Database.Context, Database.Context) = try saved()
         let person: Person = DatabaseTests.person
         other.insert(person)
@@ -167,8 +167,6 @@ private extension Database.Context {
         mine.age = 99
         context.insert(mine)
         context.insert(Note(id: "n1", title: "Groceries", body: "Mine", likes: 3))
-        try context.insert(json: #"{"id":"n9","title":"Received","body":"","likes":0}"#, id: .string("n9"), tag: Data([1]), type: "Note")
-        let received: Database.Row? = try context.drafts.fetch(id: .string("n9"), in: "Note")
         var theirs: Person = person
         theirs.lastName = "Renamed"
         other.insert(theirs)
@@ -179,7 +177,6 @@ private extension Database.Context {
         theirs.age = 99
         #expect(context.fetch(Person.self, id: person.id) == theirs)
         #expect(context.fetch(Note.self, id: "n1") == Note(id: "n1", title: "Shopping", body: "Mine", likes: 3))
-        #expect(try context.drafts.fetch(id: .string("n9"), in: "Note") == received)
         _ = database
     }
 
@@ -188,15 +185,15 @@ private extension Database.Context {
     @Test func aFieldTheTypeDoesNotReadSurvivesARefreshedDraft() throws {
         for isDeleted: Bool in [false, true] {
             let database: Database = try Database()
-            let (context, other): (Database.Context, Database.Context) = (Database.Context(database), Database.Context(database))
-            try other.insert(json: #"{"id":"n1","title":"Title","body":"","likes":0}"#, id: .string("n1"), tag: Data([0]), type: "Note")
+            let (context, other): (Database.Context, Inbox) = (Database.Context(database), Inbox(database))
+            other.insert(json: #"{"id":"n1","title":"Title","body":"","likes":0}"#, id: .string("n1"), tag: Data([0]), type: "Note")
             try other.save()
             context.insert(Note(id: "n1", title: "Edited"))
-            try other.insert(json: #"{"id":"n1","title":"Title","body":"","likes":0,"color":"red"}"#, id: .string("n1"), tag: Data([1]), type: "Note")
+            other.insert(json: #"{"id":"n1","title":"Title","body":"","likes":0,"color":"red"}"#, id: .string("n1"), tag: Data([1]), type: "Note")
             try other.save()
             try context.refresh()
             if isDeleted {
-                try other.delete(id: .string("n1"), tag: Data([2]), type: "Note")
+                other.delete(id: .string("n1"), tag: Data([2]), type: "Note")
                 try other.save()
                 try context.refresh()
             }

@@ -70,7 +70,7 @@ BENCHMARK=1 BENCHMARK_BASELINE=/tmp/base.json swift test -c release -Xswiftc -en
 - `integerArray`: `Int64` array encode and decode, per integer.
 - `person`, `order`, `everything`, `profile`: `JSONBEncoder` and `JSONBDecoder` on four sample types, from a flat record to a large nested profile.
 - `syncPerson`: Per row: server JSON to JSONB, a download received, a download saved, fetching pending uploads.
-- `registerPerson`: A download of a new or the same version, with and without the type registered; a full reconcile and a launch with every row settled, per row.
+- `learnPerson`: On 10,000 rows, what a context that knows the type does in every save and sync: looking for merges that wait, and writing them, per row. And a download of a new or the same version, one transaction each.
 - `syncNotes`: Each step of a sync, per note: open a database, first use of a type, insert, ask for the uploads, server save, confirm, download, first read, fetch every row.
 - `savePerson`: Context insert (first touch with and without a stored row, again with the draft kept), fetch through a draft and from the container, save new, save edits, insert and save one at a time, a save that changes nothing. Each in memory and on a file.
 - `listPerson`: On a 10,000-row file: translating a predicate, filtering and sorting per row (with and without 50 drafts), the first page of 50 (also after a commit and with drafts), a page by name scanning and through its index, its second fetch and the commit that builds its index, a lookup by name, an indexed count, and a single-row save with and without the page's index.
@@ -99,8 +99,8 @@ app version, refuse a save, act in the middle of a sync (`whileFetching`, `while
 (`files`), and fails a scenario when a value names a file it was never sent. `ColumnServer` keeps the same service's relationships as columns.
 
 A device holds a `Database` in memory or on a file, opened with that server, and the context the app edits in. Its operations are
-what an app does: `insert`, `edit`, `delete`, the drafting forms `draft`, `draftEdit`, `save`, and `sync`, `register` and
-`relaunch` (a file is closed and opened again). `sync` is `Database.sync()`. A scenario can also take one step of it at a time,
+what an app does: `insert`, `edit`, `delete`, the drafting forms `draft`, `draftEdit`, `save`, and `sync`, `learn` and
+`relaunch` (a file is closed and opened again). `sync` is `Database.Context.sync()`. A scenario can also take one step of it at a time,
 through the device's `Database.Session`: `pull`, `push`, `upload` and `confirm`. `waiting()` reads what the next sync would send
 without handing anything out.
 
@@ -160,7 +160,6 @@ base branch as `Scenario <name>`. A test with arguments keeps one entry per argu
 - `aRepeatedAnswerKeepsALaterEdit`
 - `theServersVersionOfAnUploadKeepsALaterEdit`
 - `anAnswerLostBeforeARelaunchSettlesWithoutResending`: on a file.
-- `aDownloadReadBeforeItsSaveIsStillADownload`
 - `aDeletionDuringTheFirstUploadStaysDeleted`
 - `anUndoDuringAnUploadIsSentNext`
 - `aLateAnswerDoesNotUndoANewerPull`
@@ -181,7 +180,7 @@ base branch as `Scenario <name>`. A test with arguments keeps one entry per argu
 - `aFieldAddedWhileADraftWasHeldSurvivesTwoSaves`
 
 ### Launching
-- `aMergeThatArrivedBeforeTheTypeWasRegisteredSettlesAtLaunch`
+- `aMergeThatArrivedBeforeTheTypeWasUsedSettlesAtLaunch`
 - `aLaunchWithNothingChangedFindsEveryNoteSettled`
 - `aRelaunchFromTheFileKeepsWhatWasSavedAndDropsDrafts`
 - `aRecordThatIsNotJSONHoldsUpNothing`
@@ -249,7 +248,7 @@ base branch as `Scenario <name>`. A test with arguments keeps one entry per argu
 - `anAppThatNeverWaitsForItsSyncsLosesNothing`: an app that edits without a pause while its syncs run.
 
 ### Quarantining (a record whose JSON names another id, or cannot be read)
-- `aRecordNamingAnotherIDIsQuarantinedUntilCorrected(registeredFirst:)`
+- `aRecordNamingAnotherIDIsQuarantinedUntilCorrected(isKnownFirst:)`
 - `aRecordNamingAnotherIDNeverMergesIntoAnEditHere`
 - `aRecordNamingAnotherIDIsNeverReadUnderTheWrongID`
 - `anUnreadableRecordDoesNotStarveAPage`
@@ -307,7 +306,7 @@ base branch as `Scenario <name>`. A test with arguments keeps one entry per argu
 ### At volume (1,000 values, on files)
 - `aThousandNotesReachASecondDeviceOnFiles`: one save, upload and download of 1,000 notes.
 - `aThousandLinkedFilmsReachASecondDeviceOnFiles`: 1,000 films with 3,000 relationships, inserted in one call.
-- `theFirstPageAfterAThousandWaitingMergesShowsThemMerged`: 1,000 merges waiting on an unregistered type, settled in memory by the first page and on disk by registration.
+- `theFirstPageAfterAThousandWaitingMergesShowsThemMerged`: 1,000 merges waiting on a type not used yet, settled in memory by the first page and on disk by the next save or sync.
 
 ### Converging (seeded random operations, then settling until quiet)
 Random operations on two or three devices (insert, edit, delete, sync, pull, push, drafts, held answers delivered
@@ -341,7 +340,7 @@ later or in reverse, relaunch, a newer app saving a field this one lacks), then 
 - `PredicateTests`, `PredicateParityTests`, `ValueTypePredicateTests`: Predicates and sorts run by SQLite, each checked against Swift.
 - `PreservationOptimizationTests`: Reordered keys and identities do not count as edits.
 - `ReadingTests`: A context's read-only view of the last commit.
-- `RegistrationTests`: Registering a type, and its recovery after a failed commit.
+- `LearningTests`: What a context learned of a type, applied to the merges that waited for it, also after a failed commit.
 - `MainContextTests`: What a save from any context does to the main one: its drafts merge, and its observers are told.
 - `ViewTests`: On macOS, SwiftUI views and a property wrapper that read the main context from the environment.
 - `DeleteRuleTests`: `deleteRule:`: each rule, what keeps a value, moves within a save, rings, values never saved, types a launch has not used, relationships older than `from:`, what `.cascade` needs, values deleted and inserted again before a save, and random changes against a model.
@@ -350,12 +349,12 @@ later or in reverse, relaunch, a newer app saving a field this one lacks), then 
 - `RelatedPredicateTests`: predicates that read through `@Reference` and `@References`, each against the same test in Swift over the context's own fetches: ids of every kind, both sides, several relationships deep, drafts, waiting merges, pages read in either direction, the indexes they ask for, and what is refused.
 - `RefreshTests`: `Context.refresh()`, the merge behind it: each of its rules, held copies, and random refreshes.
 - `RowTests`: `Row` built from a value, its id, and its sync states.
-- `SaveTests`: `Context.save()`: merging drafts in one transaction, tombstones and change counts.
-- `SchemasTests`: Inferring a type's schema and registering it.
+- `SaveTests`: `Context.save()`: merging drafts in one transaction, tombstones, waiting merges, and saves that write nothing.
+- `SchemasTests`: Inferring a type's schema, and what a context keeps of it.
 - `SnapshotRecoveryTests`: A failed snapshot can be retried.
-- `StreamingSaveTests`: A save streamed in pages: rollback and retry, concurrent contexts, tokens.
+- `StreamingSaveTests`: A server's batch that fails and is saved again, with its token, and many contexts saving at once.
 - `UsageTests`: The public surface alone, through a plain `import Database`, as an app uses it.
-- `SyncTests`: Downloads, merges waiting on a type, uploads and confirmations through a context.
+- `SyncTests`: Downloads, merges waiting on a type, uploads and confirmations, in a server's batches.
 - `UploadTests`: The changes a server is given to save, of values and relationships.
 - `ServerScenarios`, in `Scenarios`: Databases syncing through a `SyncableServer`, one that keeps relationships as records and one
   that keeps them as columns, written with the public surface alone, one story at a time and at random over a network that fails.

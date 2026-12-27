@@ -44,7 +44,7 @@ import Versioning
             try editor.save()
             #expect(peer.fetch(Note.self, id: "n1") == expected)
             #expect(editor.fetch(Note.self) == [expected])
-            #expect(try peer.fetchPending().map { try $0.row.decode(Note.self) } == [expected])
+            #expect(try peer.container.fetchPending().map { try $0.row.decode(Note.self) } == [expected])
         }
         if onDisk { try ReadingTests.onDisk(exercise) }
         else { try exercise(Database()) }

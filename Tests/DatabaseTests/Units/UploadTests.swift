@@ -19,17 +19,17 @@ import Versioning
 
     let database: Database
     let app: Database.Context
-    let inbox: Database.Context
+    let inbox: Inbox
 
     init() throws {
         database = try Database()
         app = Database.Context(database)
-        inbox = Database.Context(database)
+        inbox = Inbox(database)
     }
 
     /// Every upload waiting, as a server gets them.
     private func pending() throws -> [Database.Upload] {
-        try inbox.fetchPending().map { (pending: (type: String, row: Database.Row)) throws -> Database.Upload in
+        try inbox.database.fetchPending().map { (pending: (type: String, row: Database.Row)) throws -> Database.Upload in
             try #require(try Database.Upload(type: pending.type, row: pending.row))
         }
     }
@@ -43,7 +43,7 @@ import Versioning
     private func upload(as tag: String) throws -> [Database.Upload] {
         let uploads: [Database.Upload] = try pending()
         for upload: Database.Upload in uploads {
-            try inbox.insert(uploaded: row(of: upload), tag: Data(tag.utf8), type: upload.type)
+            try inbox.insert(.saved(tag: Data(tag.utf8)), for: row(of: upload), type: upload.type)
         }
         try inbox.save()
         return uploads
@@ -87,7 +87,7 @@ import Versioning
         let first: Database.Upload = try #require(try pending().first)
         app.insert(Author(id: 7, name: "Third"))
         try app.save()
-        try inbox.insert(json: #"{"id":7,"name":"Elsewhere"}"#, id: .number("7"), tag: Data("2".utf8), type: "UploadTests.Author")
+        inbox.insert(json: #"{"id":7,"name":"Elsewhere"}"#, id: .number("7"), tag: Data("2".utf8), type: "UploadTests.Author")
         try inbox.save()
         let again: Database.Upload = try #require(try pending().first)
         #expect(again.key == first.key)
@@ -111,12 +111,12 @@ import Versioning
         app.delete(Author.self, id: 7)
         try app.save()
         if isRefused {
-            try inbox.insert(failure: .serverMergeConflict, uploaded: row(of: upload), type: upload.type)
+            try inbox.insert(.serverRejected, for: row(of: upload), type: upload.type)
         } else {
-            try inbox.insert(conflicted: row(of: upload), type: upload.type)
+            try inbox.insert(.conflict, for: row(of: upload), type: upload.type)
         }
         try inbox.save()
-        #expect(try inbox.fetchPending().isEmpty)
+        #expect(try inbox.database.fetchPending().isEmpty)
         #expect(app.fetch(Author.self, id: 7) == nil)
     }
 
@@ -160,7 +160,7 @@ import Versioning
         try app.save()
         for isDeletedElsewhere: Bool in [false, true] {
             if isDeletedElsewhere {
-                try inbox.delete(id: upload.pending.id, tag: Data("2".utf8), type: upload.type)
+                inbox.delete(id: upload.pending.id, tag: Data("2".utf8), type: upload.type)
                 try inbox.save()
             }
             let deletion: Database.Upload = try #require(try pending().first)
@@ -178,7 +178,7 @@ import Versioning
         let again: Database.Relationship = Database.Relationship(source: relationship.source, property: "author", target: relationship.target, added: .distantPast)
         #expect(relationship.id == again.id)
         try inbox.insert(json: JSONRepresentation(book).description, id: .string(book.id.uuidString), tag: tag, type: "UploadTests.Book")
-        try inbox.insert(json: #"{"id":7,"name":"Jane"}"#, id: .number("7"), tag: tag, type: "UploadTests.Author")
+        inbox.insert(json: #"{"id":7,"name":"Jane"}"#, id: .number("7"), tag: tag, type: "UploadTests.Author")
         try inbox.insert(json: JSONRepresentation(relationship).description, id: .string(relationship.id.uuidString), tag: tag, type: Database.Relationship.table)
         try inbox.save()
         let fetched: Book = try #require(app.fetch(Book.self, id: book.id))

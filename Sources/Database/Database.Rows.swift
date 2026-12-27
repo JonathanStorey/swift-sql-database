@@ -24,23 +24,36 @@ extension Database {
     /// Each name made so far, as Swift takes about a microsecond to write one, and a fetch asks for a few.
     private static let tableNames: Mutex<[ObjectIdentifier: String]> = Mutex([:])
 
+    /// Throws unless `table` is safe to write between double quotes in SQL and is not one SQLite or this database
+    /// reserves (`sqlite_…` and `_…`), for a name that comes from outside the app, such as from a server.
+    static func validate(_ table: String) throws {
+        // Byte by byte, as this runs for every record a server sends.
+        let bytes: String.UTF8View = table.utf8
+        // "sqlite_" in any case: each letter matches itself or, with the 0x20 bit cleared, its capital.
+        let reserved: Bool = bytes.count >= 7 && zip(bytes, "sqlite_".utf8).allSatisfy { (pair: (byte: UInt8, lower: UInt8)) -> Bool in
+            pair.byte == pair.lower || (pair.lower >= 0x61 && pair.byte == pair.lower & ~0x20)
+        }
+        guard let first: UInt8 = bytes.first, first != 0x5F, !reserved, !bytes.contains(0x22), !bytes.contains(0) else {
+            throw DatabaseError(code: SQLITE_MISUSE, message: "\"\(table)\" is not a valid table name.")
+        }
+    }
+
     /// Runs `body` inside one SQLite transaction, in one hold of the lock: BEGIN before it and COMMIT
     /// after it. If `body` throws, or the commit fails, the transaction rolls back and the error is rethrown.
     ///
-    /// Every operation on a ``Connection`` plays by the same rules, so registering, a context's save, and a
+    /// Every operation on a ``Connection`` plays by the same rules, so a context's save and a
     /// server's batch of changes are all transactions alike:
     /// - An operation finishes, or throws having written nothing. Letting the error escape `body` rolls the whole
     ///   transaction back; catching it, as a sync might for one bad record, keeps the rest.
     /// - An operation throws only when it cannot do what it was asked: a database error, invalid input such as a
     ///   table name or text that is not JSON, or a write made here that would lose data, a ``Database/Failure``.
-    /// - A fact from the server never throws for one row's sake. Downloads, confirmations and registering store what they
+    /// - A fact from the server never throws for one row's sake. Downloads and confirmations store what they
     ///   were given and stamp any ``Database/Failure`` on its row, so one record cannot block the rest.
     ///
     /// A stamp written in a transaction that then rolls back is rolled back with it; the operation that wrote it writes
     /// it again.
     ///
-    /// After the commit, the ``changeCounts`` of every table the transaction wrote move by one, still inside the lock,
-    /// so counts move in the order transactions commit.
+    /// After a commit that wrote a row, and once the lock is free, the main context hears of it: see ``signal()``.
     ///
     /// The transaction is deferred, SQLite's default: it takes no lock until it first reads, and SQLite's write lock
     /// only when it first writes, so a transaction that only reads never blocks another connection's writer. One
@@ -48,7 +61,7 @@ extension Database {
     /// same file, such as an app extension, can: then the first write throws SQLITE_BUSY and the transaction rolls
     /// back, like any other error. `R` is `Sendable` because `Mutex.withLock(_:)` sends its result out of the lock.
     func transaction<R: Sendable>(_ body: (inout Connection) throws -> R) throws -> R {
-        try connection.withLock { (connection: inout Connection) throws -> R in
+        let (result, isWritten): (R, Bool) = try connection.withLock { (connection: inout Connection) throws -> (R, Bool) in
             guard let handle: OpaquePointer = connection.handle else { throw DatabaseError.closed }
             // Prepared once and kept, as every other statement is, so neither is parsed again per transaction.
             let begin: OpaquePointer = try connection.statement("BEGIN")
@@ -56,10 +69,6 @@ extension Database {
             let beginError: DatabaseError? = began == SQLITE_DONE ? nil : DatabaseError(code: began, handle: handle)
             sqlite3_reset(begin)
             if let beginError { throw beginError }
-            // What registering learns is undone with the rows, as a failed commit rolls back too. Copies share
-            // storage until the transaction changes them.
-            let schemas: [String: Database.Schema] = connection.schemas
-            let versions: [String: Int64] = connection.reconciledVersions
             do {
                 let result: R = try body(&connection)
                 let commit: OpaquePointer = try connection.statement("COMMIT")
@@ -67,15 +76,10 @@ extension Database {
                 let commitError: DatabaseError? = committed == SQLITE_DONE ? nil : DatabaseError(code: committed, handle: handle)
                 sqlite3_reset(commit)
                 if let commitError { throw commitError }
-                if !connection.changed.isEmpty {
-                    let changed: Set<String> = connection.changed
-                    connection.changed.removeAll(keepingCapacity: true)
-                    changeCounts.withLock { (counts: inout [String: Int]) -> Void in
-                        for table: String in changed { counts[table, default: 0] += 1 }
-                    }
-                }
+                let isWritten: Bool = !connection.changed.isEmpty
+                connection.changed.removeAll(keepingCapacity: true)
                 buildWantedIndexes(&connection)
-                return result
+                return (result, isWritten)
             } catch {
                 // A failed COMMIT leaves the transaction open, so it rolls back too.
                 sqlite3_exec(handle, "ROLLBACK", nil, nil, nil)
@@ -84,15 +88,14 @@ extension Database {
                 // statement is dropped and compiled again on next use.
                 for statement: OpaquePointer in connection.statements.values { sqlite3_finalize(statement) }
                 connection.statements = [:]
-                connection.schemas = schemas
-                connection.reconciledVersions = versions
                 // Nothing was written after all.
                 connection.changed.removeAll(keepingCapacity: true)
                 throw error
             }
         }
+        if isWritten { signal() }
+        return result
     }
-
 }
 
 extension Database.Connection {
@@ -152,7 +155,7 @@ extension Database.Connection {
                     CREATE INDEX main."\#(table).ready" ON "\#(table)" (modified)
                         WHERE ours IS NOT NULL AND base IS NULL AND failure IS NULL;
                     CREATE INDEX main."\#(table).waiting" ON "\#(table)" (id)
-                        WHERE ours IS NOT NULL AND base IS NOT NULL AND failure IS NULL;
+                        WHERE \#(Self.isWaiting);
                     CREATE INDEX main."\#(table).sending" ON "\#(table)" (modified) WHERE upload IS NOT NULL;
                     """#
             }
@@ -219,7 +222,7 @@ extension Database.Connection {
     }
 
     /// Writes `upload` over the row with `id` in `table`, and nothing else: how
-    /// ``Database/Context/fetchPending(type:limit:)`` keeps an upload in flight.
+    /// ``Database/fetchPending(limit:excluding:)`` keeps an upload in flight.
     mutating func update(upload: Database.Row.Upload, id: Database.Row.ID, in table: String) throws {
         guard let handle: OpaquePointer = handle else { throw DatabaseError.closed }
         let statement: OpaquePointer = try self.statement(#"UPDATE main."\#(table)" SET upload = ?2 WHERE id = ?1"#)
@@ -229,7 +232,7 @@ extension Database.Connection {
         guard code == SQLITE_OK else { throw DatabaseError(code: code, handle: handle) }
         let stepped: Int32 = sqlite3_step(statement)
         guard stepped == SQLITE_DONE else { throw DatabaseError(code: stepped, handle: handle) }
-        changed.insert(table)
+        // Nothing the app reads changed, so no one is told.
     }
 
     /// Removes the row with `id` from `table`, if there is one. A missing table means no rows rather than an error.
@@ -247,14 +250,10 @@ extension Database.Connection {
         if sqlite3_changes(handle) > 0 { changed.insert(table) }
     }
 
-    /// The SQL condition that selects an app's drafts, changes with no `tag`: a context's drafts hold the app's edits
-    /// and the server's changes alike, and only an app's edit has the version it was made from.
-    static let localDraft: String = "tag IS NULL AND ours IS NOT NULL"
-
-    /// Whether `table` holds a row, or one `condition` selects. The table must exist.
+    /// Whether `table` holds a row, or one `condition` selects. A missing table holds none.
     mutating func hasRow(in table: String, where condition: String? = nil) throws -> Bool {
         guard let handle: OpaquePointer = handle else { throw DatabaseError.closed }
-        let query: OpaquePointer = try statement(#"SELECT 1 FROM main."\#(table)""# + (condition.map { (condition: String) -> String in " WHERE \(condition)" } ?? "") + " LIMIT 1")
+        guard let query: OpaquePointer = try statement(ifTablesExist: #"SELECT 1 FROM main."\#(table)""# + (condition.map { (condition: String) -> String in " WHERE \(condition)" } ?? "") + " LIMIT 1") else { return false }
         defer { sqlite3_reset(query) }
         let code: Int32 = sqlite3_step(query)
         guard code == SQLITE_ROW || code == SQLITE_DONE else { throw DatabaseError(code: code, handle: handle) }
@@ -280,47 +279,30 @@ extension Database.Connection {
         guard code == SQLITE_DONE else { throw DatabaseError(code: code, handle: handle) }
     }
 
-    /// The SQL condition that selects the rows that may not be settled for `schema`, those
-    /// ``Database/Row/resolved(using:)`` looks into: stamped with another schema or none, waiting to merge, or failed.
-    static func unsettled(_ schema: Database.Schema) -> String {
-        "schema IS NOT x'\(schema.id.uuidString.filter { (character: Character) -> Bool in character != "-" })' OR base IS NOT NULL OR failure IS NOT NULL"
-    }
-
-    /// Settles every row of `schema`'s table that may not be: stamped with another schema or none, waiting to merge,
-    /// or with a failure. Each is resolved by ``Database/Row/resolve(as:using:)`` and written when that changed
-    /// it. A partial index cannot name the schema, so this reads the whole table, but decodes only the rows it finds:
-    /// none, unless the type or its rows changed since the last launch.
-    mutating func reconcile(_ schema: Database.Schema) throws(DatabaseError) {
-        // Read first, then write, so no write happens while the statement is stepping.
-        var unsettled: [Database.Row] = []
-        do {
-            try forEachRow(in: schema.table, where: Self.unsettled(schema)) { (row: Database.Row) -> Void in unsettled.append(row) }
-        } catch let error as DatabaseError {
-            throw error
-        } catch {
-            // A failure reading a value is stamped on its row, but a key that cannot be read leaves no row to stamp.
-            throw DatabaseError(code: SQLITE_CORRUPT, message: "Invalid stored key in \(schema.table): \(error)")
+    /// Writes what a server's changes to the type of `schema` left to wait until a context knew it: every merge with an edit made here.
+    /// A merge that fails is stamped on its row, but for one this version of the type cannot read, which goes on waiting for one
+    /// that can.
+    ///
+    /// The merges are found through the `waiting` index, so this costs next to nothing when there are none.
+    mutating func reconcile(_ schema: Database.Schema) throws {
+        // A server spells an id as text, and a type that computes its own may have been taken for one with numbers: see `id(_:of:in:)`.
+        // SQLite orders numbers before all text, so the primary key finds them.
+        if schema.identity.isText == true, try hasRow(in: schema.table, where: "id < ''"), let statement: OpaquePointer = try statement(ifTablesExist: #"UPDATE OR IGNORE main."\#(schema.table)" SET id = CAST(id AS TEXT) WHERE id < ''"#) {
+            defer { sqlite3_reset(statement) }
+            guard let handle: OpaquePointer = handle else { throw DatabaseError.closed }
+            let stepped: Int32 = sqlite3_step(statement)
+            guard stepped == SQLITE_DONE else { throw DatabaseError(code: stepped, handle: handle) }
+            if sqlite3_changes(handle) > 0 { changed.insert(schema.table) }
         }
-        for stored: Database.Row in unsettled {
-            try reconcile(stored, over: stored, using: schema)
+        // Read first, then written, so no write happens while the statement is stepping.
+        var waiting: [Database.Row] = []
+        try forEachRow(in: schema.table, where: "\(Self.isWaiting) AND upload IS NULL") { (row: Database.Row) -> Void in waiting.append(row) }
+        if schema.assets != nil, !waiting.isEmpty { try lockForWriting() }
+        for stored: Database.Row in waiting {
+            let row: Database.Row = stored.resolved(using: schema)
+            assert(row.stampHolds(using: schema), "A schema was stamped on \(row.id) without validating it.")
+            if row.failure != .schemaMismatch { try persist(row, over: stored, in: schema.table, using: schema.assets) }
         }
-    }
-
-    /// Settles `candidate`, a stored row or one a server's change made from it, as `schema`'s type reads it, and
-    /// writes it over `stored`, the row read in this transaction, with `refusal` stamped when given. A merge that
-    /// fails, or a value the type cannot read, is stamped on the row: only a database error is thrown.
-    mutating func reconcile(
-        _ candidate: Database.Row, over stored: Database.Row?, using schema: Database.Schema,
-        refusal: Database.Failure? = nil
-    ) throws(DatabaseError) {
-        if schema.assets != nil, candidate.needsMerge {
-            do { try lockForWriting() } catch let error as DatabaseError { throw error } catch { preconditionFailure("Only the database fails to lock: \(error)") }
-        }
-        var row: Database.Row = candidate.resolved(using: schema)
-        assert(row.stampHolds(using: schema), "A schema was stamped on \(row.id) without validating it.")
-        // A file the app has not answered for stays in doubt, but says less than a merge that failed.
-        if let refusal, refusal != .missingFile || row.failure == nil { row.failure = refusal }
-        try persist(row, over: stored, in: schema.table, using: schema.assets)
     }
 
     /// Writes `row` over `stored` when it differs: a row with neither `ours` nor `theirs`, deleted on both sides, is
@@ -365,13 +347,14 @@ extension Database.Connection {
     /// - Throws: A ``Database/Failure`` before anything is written, such as a delete of a row edited since, or a
     ///   database error, or an error copying a file.
     mutating func merge(_ draft: Database.Row, over stored: Database.Row?, into table: String, using schema: Database.Schema) throws {
-        // A missing row merges as a deletion: a draft that changed nothing follows it, and an edit restores the value.
-        let current: Database.Row = stored ?? Database.Row(id: draft.id, schema: nil, modified: draft.modified)
+        if schema.assets != nil { try lockForWriting() }
+        // A missing row merges as a deletion: a draft that changed nothing follows it, and an edit restores the value. One a server
+        // wrote is settled as the draft's own copy of it was.
+        let current: Database.Row = stored?.resolved(using: schema) ?? Database.Row(id: draft.id, schema: nil, modified: draft.modified)
         guard let assets: Database.Assets = schema.assets else {
             if let written: Database.Row = try current.merging(draft, using: schema) { try write(written, over: stored, into: table, using: schema) }
             return
         }
-        try lockForWriting()
         var draft: Database.Row = draft
         var answered: Database.Row = current
         var isMissing: Bool = false
@@ -389,7 +372,7 @@ extension Database.Connection {
         // Any save of the value is the app's answer to a file that was missing. A merge that waits for one is settled by `merging`.
         if current.failure == .missingFile, current.base == nil { answered.failure = nil }
         let merged: Database.Row? = try answered.merging(draft, using: schema)
-        guard var written: Database.Row = merged ?? (stored != nil && (isMissing || answered != stored) ? answered : nil) else { return }
+        guard var written: Database.Row = merged ?? (stored != nil && (isMissing || answered != current) ? answered : nil) else { return }
         // One that waited for a file may not need to anymore, and one that must now says so.
         if written.needsMerge { written = written.resolved(using: schema) }
         if isMissing, !written.isDeleted { written.failure = .missingFile }
@@ -428,7 +411,6 @@ extension Database.Connection {
             }
         }
         changed.removeAll()
-        received = [:]
         history = Database.History()
     }
 
@@ -605,7 +587,11 @@ extension Database.Connection {
         // A UUID's 16 bytes, read back as `uuidString` spells it.
         if bytes.count == 16 { return try Database.Row.ID(id: UUID(uuid: bytes.loadUnaligned(as: uuid_t.self))) }
         if bytes.count == 9, bytes.first == 0xFF { return .number(String(UInt64(bigEndian: bytes.loadUnaligned(fromByteOffset: 1, as: UInt64.self)))) }
-        return try JSONBDecoder().decode(Database.Row.ID.self, from: Data(bytes))
+        do {
+            return try JSONBDecoder().decode(Database.Row.ID.self, from: Data(bytes))
+        } catch {
+            throw DatabaseError(code: SQLITE_CORRUPT, message: "Invalid stored key: \(error)")
+        }
     }
 
     /// The blob in `column` of the current result row, or nil for NULL.

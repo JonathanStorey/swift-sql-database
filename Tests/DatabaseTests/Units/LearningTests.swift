@@ -9,8 +9,9 @@ import Synchronization
 import Testing
 import Versioning
 
-@Suite struct RegistrationTests {
-    /// The writer has already registered the type when a second, unregistered writer
+/// What a context learned of a type, applied to what a server's changes left waiting for it.
+@Suite struct LearningTests {
+    /// The app's context already knows the type when another connection, which knows none,
     /// brings in a new server version. The pending sum should become 3 + 2 + 1 = 6.
     private func withPendingMerge(_ exercise: (Database, SyncTests) throws -> Void) throws {
         let url = FileManager.default.temporaryDirectory.appending(path: "\(UUID()).sqlite")
@@ -33,30 +34,25 @@ import Versioning
         try exercise(writer, sync)
     }
 
-    @Test func failedCommitRestoresPriorRegistrationsAndRetriesExternalWork() throws {
+    @Test func aMergeThatFailsToCommitIsMadeAgain() throws {
         try withPendingMerge { writer, sync in
             writer.connection.withLock { connection in
                 _ = sqlite3_commit_hook(connection.handle, { _ in 1 }, nil)
             }
-            #expect(throws: DatabaseError.self) { try writer.register(Person.self, SyncTests.Tally.self) }
+            #expect(throws: DatabaseError.self) { try writer.learn(Person.self, SyncTests.Tally.self) }
             writer.connection.withLock { connection in
                 _ = sqlite3_commit_hook(connection.handle, nil, nil)
-                #expect(connection.schemas[Database.tableName(for: Person.self)] == nil)
-                #expect(connection.schemas[Database.tableName(for: SyncTests.Tally.self)] != nil)
             }
             #expect(try sync.stored(in: writer)?.needsMerge == true)
-            try writer.register(SyncTests.Tally.self)
+            try writer.learn(SyncTests.Tally.self)
             let settled = try #require(try sync.stored(in: writer))
             #expect(!settled.needsMerge)
             #expect(try settled.decode(SyncTests.Tally.self).views.rawValue == 6)
-            let changes = writer.changeCounts.withLock { $0[sync.table] }
-            try writer.register(SyncTests.Tally.self)
-            #expect(writer.changeCounts.withLock { $0[sync.table] } == changes)
         }
     }
 
     @Test(arguments: [false, true])
-    func savingAnotherRecordRefreshesTheRegisteredTable(download: Bool) throws {
+    func savingAnotherRecordWritesTheMerge(download: Bool) throws {
         try withPendingMerge { writer, sync in
             var other = sync.original
             other.id = 2
@@ -73,13 +69,11 @@ import Versioning
     }
 }
 
-// MARK: Registration
-
-extension RegistrationTests {
-    /// A save that fails and rolls back keeps the types registered before it.
-    @Test func registrationSurvivesUnrelatedSaveFailure() async throws {
+extension LearningTests {
+    /// A save that fails and rolls back leaves other contexts what they learned.
+    @Test func anotherContextsFailureForgetsNothing() async throws {
         let (_, phone, mac): (TestServer, TestDevice, TestDevice) = try await Scenarios.Editing.synced()
-        try phone.register()
+        try phone.learn()
         let stale: Database.Context = Database.Context(phone.database)
         stale.delete(Note.self, id: "n1")
         try phone.edit(note: "n1") { $0.title = "mine" }

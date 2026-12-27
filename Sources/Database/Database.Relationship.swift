@@ -10,7 +10,7 @@ public import Versioning
 extension Database {
     /// What a type says of its relationships: by property, the table of the type each refers to, whether it refers to one
     /// value or to many, the property there it names with `from:`, if any, and what deleting a value does to those it refers to.
-    /// The type each refers to is known by its table alone, whose schema ``Database/schema(for:assetsDirectory:)`` infers with
+    /// The type each refers to is known by its table alone, whose schema ``Database/schema(for:assetsDirectory:in:)`` infers with
     /// that of the type that refers to it.
     typealias RelationshipProperties = [String: (target: String, isToOne: Bool, inverse: String?, deleteRule: DeleteRule)]
 
@@ -23,7 +23,7 @@ extension Database {
 
     /// A placeholder of `type`, and what each relationship property of it declares.
     static func declarations<T: Decodable>(of type: T.Type) throws -> (value: T, properties: [String: Declaration]) {
-        let scope: Database.Relationship.Scope = Database.Relationship.Scope(value: (type: tableName(for: type), id: "", relationships: [:]), isDecoding: true, isLearning: true)
+        let scope: Database.Relationship.Scope = Database.Relationship.Scope(value: (type: tableName(for: type), id: "", types: [:]), isDecoding: true, isLearning: true)
         // Swift runs every default, in the order declared, before it decodes, in the order of the coding keys.
         let value: T = try Database.Relationship.Scope.$current.withValue(scope) { () throws -> T in try JSONSchema.placeholder(for: type).value }
         var declared: [Declaration] = scope.declared ?? []
@@ -286,8 +286,9 @@ extension Database.Row.ID {
 extension Database.Relationship {
     /// Which value a relationship belongs to, shared by every copy of that value: empty until a context inserts or fetches it.
     final class Owner: Sendable {
-        /// A value as its relationships know it: its table, its id as text, and what its type says of its relationships.
-        typealias Value = (type: String, id: String, relationships: Database.RelationshipProperties)
+        /// A value as its relationships know it: its table, its id as text, and the types the context that read it knew, as another
+        /// context may be asked for what it refers to.
+        typealias Value = (type: String, id: String, types: [String: Database.Schema])
 
         private typealias State = (value: Value?, property: String?, isAmbiguous: Bool)
 
@@ -315,14 +316,14 @@ extension Database.Relationship {
             }
         }
 
-        /// Where the property `property` of the value is, or the one property this is the owner of, and what the value's type says
-        /// of its relationships, or nil when no context has inserted or fetched the value. Traps when a copy of it was inserted under
+        /// Where the property `property` of the value is, or the one property this is the owner of, and the types the value
+        /// brings, or nil when no context has inserted or fetched the value. Traps when a copy of it was inserted under
         /// another id, as the two share this and nothing tells which is meant.
-        func place(at property: String?) -> (place: Database.Place, relationships: Database.RelationshipProperties)? {
+        func place(at property: String?) -> (place: Database.Place, types: [String: Database.Schema])? {
             let state: State = state.withLock { (state: inout State) -> State in state }
             guard let value: Value = state.value, let name: String = property ?? state.property else { return nil }
             precondition(!state.isAmbiguous, "The relationship belongs to a \(value.type) that was copied under another id. Fetch the value again.")
-            return (place: (id: value.id, side: (type: value.type, property: name, isToOne: value.relationships[name]?.isToOne ?? false)), relationships: value.relationships)
+            return (place: (id: value.id, side: (type: value.type, property: name, isToOne: value.types[value.type]?.relationships[name]?.isToOne ?? false)), types: value.types)
         }
     }
 
@@ -362,9 +363,9 @@ extension Database.Relationship {
             read.append((owner: owner, property: property))
         }
 
-        /// The relationship `property` reads, such as `book.author`, and what the type of its value says of its relationships, or nil
+        /// The relationship `property` reads, such as `book.author`, and the types its value brings, or nil
         /// when no context has inserted or fetched that value. Traps when it does not read exactly one relationship.
-        static func place<Value>(of property: () -> Value) -> (place: Database.Place, relationships: Database.RelationshipProperties)? {
+        static func place<Value>(of property: () -> Value) -> (place: Database.Place, types: [String: Database.Schema])? {
             let scope: Scope = Scope()
             _ = $current.withValue(scope) { () -> Value in property() }
             precondition(scope.read.count == 1, scope.read.isEmpty
@@ -392,6 +393,19 @@ extension Database {
 }
 
 extension Database.Connection {
+    /// The other side of `side`, on a context's drafts, which learn of `known` types that a value from another context brings.
+    mutating func inverse(of side: Database.Side, learning known: [String: Database.Schema] = [:]) -> Database.Side? {
+        if types[side.type] == nil {
+            for (table, schema): (String, Database.Schema) in known where types[table] == nil {
+                types[table] = schema
+                // The other context may be of another database.
+                if let assets: Database.Assets = schema.assets, let assetsDirectory { types[table]?.assets = Database.Assets(directory: assetsDirectory, properties: assets.properties) }
+            }
+        }
+        guard let relationships: Database.RelationshipProperties = types[side.type]?.relationships, let target: String = relationships[side.property]?.target else { return nil }
+        return Database.inverse(of: side, in: relationships, answeredBy: types[target]?.relationships ?? [:])
+    }
+
     /// The relationships a property holds, newest first, or only those with the value whose id is `other`.
     ///
     ///     let newest: String? = try drafts.relationships(of: place, inverse: (type: "Passport", property: "owner", isToOne: true)).first?.other
@@ -483,42 +497,88 @@ extension Database.Connection {
         return try count(in: table, where: PredicateSQL(condition: "id IN (\(found))", arguments: arguments))
     }
 
-    /// Keeps relationships true to the values, in the transaction of a save, once every value has merged, and runs delete rules.
+    /// Keeps relationships true to the values, in the transaction of a server's changes, once every value is written.
     ///
-    /// - Each relationship of a value in `deleted` is deleted with it, and when the deletion was made here, the property's
-    ///   ``DeleteRule`` says what becomes of the value at the other end.
-    /// - Each value a `.deleteOrphans` property let go of here, whose relationship is among those `removed`, is deleted if nothing
-    ///   else refers to it.
-    /// - Of those `added`, one made by this save whose value was deleted before it is dropped, and where any shares a property
-    ///   that refers to one value, only the newest stays.
+    /// - Each relationship of a value in `deleted` is deleted with it, one another device has not heard of yet too, and those
+    ///   deletions upload as any does. No delete rule runs, as the device that made the deletion ran them.
     /// - Relationships that ended with a value's deletion come back when that deletion is in doubt, so that the value has them if
-    ///   the app keeps it: when another device deleted a value edited here, or edited one deleted here, which is `contested`.
+    ///   the app keeps it: when another device deleted a value edited here, whose relationships are among those `removed`, or edited
+    ///   one deleted here, which is `contested`.
+    ///
+    /// Where two devices gave a `@Reference` different values, both relationships stay, and reads show the newest: only the types say
+    /// that a property refers to one value, so a context that knows them deletes the older.
+    /// - Returns: The relationships that came back, which then compete as any that arrive do.
+    mutating func settleRelationships(deleted: [(table: String, id: Database.Row.ID)], contested: [(table: String, id: Database.Row.ID)], removed: [Data]) throws -> [Database.Row.ID] {
+        let table: String = Database.Relationship.table
+        var returned: [Database.Row.ID] = []
+        guard !deleted.isEmpty || !contested.isEmpty || !removed.isEmpty, try statement(ifTablesExist: Database.Relationship.touching) != nil else { return returned }
+        for (type, id): (String, Database.Row.ID) in contested {
+            // Edited elsewhere and deleted here: the app has yet to say which it is.
+            guard let value: Database.Row = try fetch(id: id, in: type), value.value == nil, value.needsMerge else { continue }
+            let text: String = id.text
+            // Deleted with the value or after it, as one the app removed before did not end with it.
+            let ended: [Database.Relationship.Undated] = try relationships(Database.Relationship.deleted) { (statement: OpaquePointer) -> Int32 in
+                var code: Int32 = sqlite3_bind_text(statement, 1, text, Int32(text.utf8.count), Self.transient)
+                if code == SQLITE_OK { code = sqlite3_bind_text(statement, 2, type, Int32(type.utf8.count), Self.transient) }
+                return code == SQLITE_OK ? sqlite3_bind_int64(statement, 3, Int64((value.modified.timeIntervalSince1970 * 1000).rounded())) : code
+            }
+            for relationship: Database.Relationship.Undated in ended {
+                guard let stored: Database.Row = try fetch(id: .string(relationship.id.text), in: table) else { continue }
+                var kept: Database.Row = stored
+                kept.ours = nil
+                kept.base = nil
+                kept.schema = nil
+                try persist(kept.resolved(using: Database.Relationship.schema), over: stored, in: table, using: nil)
+                returned.append(stored.id)
+            }
+        }
+        for value: Data in removed {
+            guard let relationship: Database.Relationship = try? JSONBDecoder().decode(Database.Relationship.self, from: value) else { continue }
+            // Deleted elsewhere, and edited here: the app has yet to say which it is.
+            let values: [Database.Row] = try [relationship.source, relationship.target].compactMap { (end: Database.Relationship.End) throws -> Database.Row? in
+                for id: Database.Row.ID in Database.Row.ID.reading(end.id) {
+                    if let row: Database.Row = try fetch(id: id, in: end.type), row.value != nil { return row }
+                }
+                return nil
+            }
+            guard values.count == 2, values.contains(where: { (row: Database.Row) -> Bool in row.theirs == nil && row.needsMerge }) else { continue }
+            let id: Database.Row.ID = .string(relationship.id.text)
+            try merge(Database.Row(id: id, schema: nil, modified: Date(), ours: JSONBEncoder().encode(relationship)), over: fetch(id: id, in: table), into: table, using: Database.Relationship.schema)
+            returned.append(id)
+        }
+        // An edit made here since keeps a value the server deleted.
+        for (type, id): (String, Database.Row.ID) in deleted where try hasValue(id: id, in: type) != true {
+            for relationship: Database.Relationship.Undated in try relationships(touching: Database.Relationship.End(type: type, id: id.text)) {
+                guard let stored: Database.Row = try fetch(id: .string(relationship.id.text), in: table), let value: Data = stored.value else { continue }
+                try merge(Database.Row(id: stored.id, schema: nil, modified: Date(), ours: Database.Row.tombstone, base: value), over: stored, into: table, using: Database.Relationship.schema)
+            }
+        }
+        return returned
+    }
+
+    /// Keeps relationships true to the values, in the transaction of a context's save, once every draft has merged, and runs delete rules.
+    /// A sync calls it too, for those that `arrived` from the server.
+    ///
+    /// - Each relationship of a value in `deleted` is deleted with it, and the property's ``DeleteRule`` says what becomes of the
+    ///   value at the other end.
+    /// - Each value a `.deleteOrphans` property let go of, whose relationship is among those `removed`, is deleted if nothing
+    ///   else refers to it.
+    /// - Of those `added` here, one whose value was deleted before it is dropped. One that `arrived` may come before its values do.
+    /// - Where any of either shares a property that refers to one value, only the newest stays.
     ///
     /// No rule deletes a value the app inserted or related after the deletion or removal that set it off, as `history` tells: with a save
     /// between, it would be a new one.
     ///
-    /// A deletion that arrives from the server runs no rules, as the device that made it ran them. It ends relationships as one
-    /// made here does, so one another device has not heard of yet goes too, and the deletions upload as any deletion does.
-    ///
-    /// `known` is what the context knows of each type's relationships, by table. A server's relationship of a type no one has
-    /// used here since launch is left as it is: reads show the newest, and a device that knows the type deletes the others.
-    mutating func settleRelationships(deleted: [(table: String, id: Database.Row.ID, isLocal: Bool)], contested: [(table: String, id: Database.Row.ID)], removed: [(value: Data, isLocal: Bool)], added: [(id: Database.Row.ID, isLocal: Bool)], knowing known: [String: Database.RelationshipProperties], history: Database.History) throws {
+    /// `types` are those the context knows, by table.
+    mutating func settleRelationships(deleted: [(table: String, id: Database.Row.ID)] = [], removed: [Data] = [], added: [Database.Row.ID] = [], arrived: [Database.Row.ID] = [], using types: [String: Database.Schema], history: Database.History = Database.History()) throws {
         typealias End = Database.Relationship.End
         let table: String = Database.Relationship.table
         guard try statement(ifTablesExist: Database.Relationship.touching) != nil else { return }
-        let relationshipSchema: Database.Schema = schema(for: Database.Relationship.self)
-        var types: [String: Database.RelationshipProperties] = known
-        for schema: Database.Schema in schemas.values { types[schema.table] = schema.relationships }
-        /// What the type of `table` says of its relationships, as its schema, inferred with any type that refers to it, says.
-        func properties(of table: String) -> Database.RelationshipProperties {
-            if let properties: Database.RelationshipProperties = types[table] { return properties }
-            let properties: Database.RelationshipProperties = schema(table: table)?.relationships ?? [:]
-            types[table] = properties
-            return properties
-        }
+        /// What the type of `table` says of its relationships.
+        func properties(of table: String) -> Database.RelationshipProperties { types[table]?.relationships ?? [:] }
         /// Every one at an end of `relationship` that refers to one value, newest first, after leaving out `gone`'s own end.
         func competing(with relationship: Database.Relationship.Undated, leaving gone: End? = nil) throws -> [[Database.Relationship.Found]] {
-            guard let relationships: Database.RelationshipProperties = types[relationship.source.type], let declared: Database.RelationshipProperties.Value = relationships[relationship.property] else { return [] }
+            guard let relationships: Database.RelationshipProperties = types[relationship.source.type]?.relationships, let declared: Database.RelationshipProperties.Value = relationships[relationship.property] else { return [] }
             let source: Database.Side = (type: relationship.source.type, property: relationship.property, isToOne: declared.isToOne)
             let target: Database.Side? = Database.inverse(of: source, in: relationships, answeredBy: properties(of: declared.target))
             var competing: [[Database.Relationship.Found]] = []
@@ -528,7 +588,7 @@ extension Database.Connection {
         }
         /// The value that the property of `holder` in `relationship` refers to, and the property's rule.
         func held(by holder: End, in relationship: Database.Relationship.Undated) -> (end: End, rule: DeleteRule)? {
-            guard let declared: Database.RelationshipProperties.Value = types[relationship.source.type]?[relationship.property] else { return nil }
+            guard let declared: Database.RelationshipProperties.Value = types[relationship.source.type]?.relationships[relationship.property] else { return nil }
             if holder == relationship.source { return (end: relationship.target, rule: declared.deleteRule) }
             // One made before the app had both sides starts at the side that has a `from:` now.
             guard let inverse: String = declared.inverse, let answer: Database.RelationshipProperties.Value = properties(of: declared.target)[inverse] else { return nil }
@@ -551,72 +611,36 @@ extension Database.Connection {
         /// Deletes the relationships that `ended`.
         func deleteEnded() throws {
             guard !ended.isEmpty else { return }
-            try register(relationshipSchema)
             for id: UUID in ended {
-                if let stored: Database.Row = try fetch(id: .string(id.text), in: table) { try delete(stored, using: relationshipSchema) }
+                if let stored: Database.Row = try fetch(id: .string(id.text), in: table) { try delete(stored, using: Database.Relationship.schema) }
             }
             ended.removeAll()
         }
 
-        // First those that come back, which then compete as any added does.
-        var added: [(id: Database.Row.ID, isLocal: Bool)] = added
-        for (type, id): (String, Database.Row.ID) in contested {
-            // Edited elsewhere and deleted here: the app has yet to say which it is.
-            guard let value: Database.Row = try fetch(id: id, in: type), value.value == nil, value.needsMerge else { continue }
-            let text: String = id.text
-            // Deleted with the value or after it, as one the app removed before did not end with it.
-            let deleted: [Database.Relationship.Undated] = try relationships(Database.Relationship.deleted) { (statement: OpaquePointer) -> Int32 in
-                var code: Int32 = sqlite3_bind_text(statement, 1, text, Int32(text.utf8.count), Self.transient)
-                if code == SQLITE_OK { code = sqlite3_bind_text(statement, 2, type, Int32(type.utf8.count), Self.transient) }
-                return code == SQLITE_OK ? sqlite3_bind_int64(statement, 3, Int64((value.modified.timeIntervalSince1970 * 1000).rounded())) : code
-            }
-            if !deleted.isEmpty { try register(relationshipSchema) }
-            for relationship: Database.Relationship.Undated in deleted {
-                guard let stored: Database.Row = try fetch(id: .string(relationship.id.text), in: table) else { continue }
-                var kept: Database.Row = stored
-                kept.ours = nil
-                kept.base = nil
-                kept.schema = nil
-                try reconcile(kept, over: stored, using: relationshipSchema)
-                added.append((id: stored.id, isLocal: false))
-            }
-        }
-        let hasOrphans: Bool = types.values.contains { (properties: Database.RelationshipProperties) -> Bool in properties.values.contains { $0.deleteRule == .deleteOrphans } }
+        let hasOrphans: Bool = types.values.contains { (schema: Database.Schema) -> Bool in schema.relationships.values.contains { $0.deleteRule == .deleteOrphans } }
         // Values that may be orphans, each of which nothing refers to unless it is found to.
         var released: [End: Int] = [:]
-        for (value, isLocal): (Data, Bool) in removed where hasOrphans || !isLocal {
+        for value: Data in removed where hasOrphans {
             guard let relationship: Database.Relationship = try? JSONBDecoder().decode(Database.Relationship.self, from: value) else { continue }
-            let ends: [End] = [relationship.source, relationship.target]
-            if isLocal {
-                let order: Int = history.changes[table]?[relationship.id.text]?.order ?? .max
-                for end: End in ends {
-                    if let held: (end: End, rule: DeleteRule) = held(by: end, in: (id: relationship.id, source: relationship.source, property: relationship.property, target: relationship.target)), held.rule == .deleteOrphans,
-                       !history.isInserted(held.end, after: order) {
-                        released[held.end] = max(order, released[held.end] ?? 0)
-                    }
+            let order: Int = history.changes[table]?[relationship.id.text]?.order ?? .max
+            for end: End in [relationship.source, relationship.target] {
+                if let held: (end: End, rule: DeleteRule) = held(by: end, in: (id: relationship.id, source: relationship.source, property: relationship.property, target: relationship.target)), held.rule == .deleteOrphans,
+                   !history.isInserted(held.end, after: order) {
+                    released[held.end] = max(order, released[held.end] ?? 0)
                 }
-                continue
             }
-            // Deleted elsewhere, and edited here: the app has yet to say which it is.
-            let values: [Database.Row] = try ends.compactMap { (end: End) throws -> Database.Row? in try row(of: end) { (row: Database.Row) -> Bool in row.value != nil } }
-            guard values.count == 2, values.contains(where: { (row: Database.Row) -> Bool in row.theirs == nil && row.needsMerge }) else { continue }
-            try register(relationshipSchema)
-            let id: Database.Row.ID = .string(relationship.id.text)
-            try merge(Database.Row(id: id, schema: nil, modified: Date(), ours: JSONBEncoder().encode(relationship)), over: fetch(id: id, in: table), into: table, using: relationshipSchema)
-            added.append((id: id, isLocal: false))
         }
 
         // Whether each end is a value here, asked once, as many relationships often share one, such as an author or a tag.
-        var arrived: [End: Bool] = [:]
-        for (id, isLocal): (Database.Row.ID, Bool) in added {
+        var isHere: [End: Bool] = [:]
+        for (index, id): (Int, Database.Row.ID) in (added + arrived).enumerated() {
             // One deleted here, or that a server wrote and does not read as a relationship, is none.
             guard let relationship: Database.Relationship.Undated = try relationships(Database.Relationship.identified, bind: { (statement: OpaquePointer) throws -> Int32 in try Self.bind(id, to: statement, at: 1) }).first else { continue }
-            // One from the server may arrive before its values do.
-            let isWhole: Bool = try !isLocal || [relationship.source, relationship.target].allSatisfy { (end: End) throws -> Bool in
-                if let hasArrived: Bool = arrived[end] { return hasArrived }
-                let hasArrived: Bool = try Database.Row.ID.reading(end.id).contains { (key: Database.Row.ID) throws -> Bool in try hasValue(id: key, in: end.type) == true }
-                arrived[end] = hasArrived
-                return hasArrived
+            let isWhole: Bool = try index >= added.count || [relationship.source, relationship.target].allSatisfy { (end: End) throws -> Bool in
+                if let isKnown: Bool = isHere[end] { return isKnown }
+                let isValue: Bool = try Database.Row.ID.reading(end.id).contains { (key: Database.Row.ID) throws -> Bool in try hasValue(id: key, in: end.type) == true }
+                isHere[end] = isValue
+                return isValue
             }
             guard isWhole else {
                 ended.insert(relationship.id)
@@ -626,33 +650,31 @@ extension Database.Connection {
         }
 
         // Every value deleted, in the order found, each followed by those its rules delete.
-        var gone: [(end: End, isLocal: Bool, order: Int)] = []
-        for (type, id, isLocal): (String, Database.Row.ID, Bool) in deleted where try hasValue(id: id, in: type) != true {
-            // An edit made here since keeps a value the server deleted.
-            gone.append((end: End(type: type, id: id.text), isLocal: isLocal, order: history.changes[type]?[id.text]?.order ?? .max))
+        var gone: [(end: End, order: Int)] = []
+        for (type, id): (String, Database.Row.ID) in deleted where try hasValue(id: id, in: type) != true {
+            gone.append((end: End(type: type, id: id.text), order: history.changes[type]?[id.text]?.order ?? .max))
         }
         /// Deletes the value at `end` for a rule set off at `order`, so that its own rules run next.
         func delete(_ end: End, at order: Int) throws {
             // Inferred with the type whose rule this is.
-            guard let schema: Database.Schema = schema(table: end.type) else { return }
-            try register(schema)
+            guard let schema: Database.Schema = types[end.type] else { return }
             guard let stored: Database.Row = try row(of: end, where: { (row: Database.Row) -> Bool in row.value != nil }) else { return }
             // One a server sent under another record's name cannot be deleted. It stays, waiting for the app, rather than fail the save.
             do { try delete(stored, using: schema) } catch is Database.Failure { return }
-            gone.append((end: end, isLocal: true, order: order))
+            gone.append((end: end, order: order))
         }
         // Values let go of that something still refers to, unless that is deleted next.
         var kept: [End: Int] = [:]
         var next: Int = 0
         while next < gone.count || !released.isEmpty {
             while next < gone.count {
-                let (end, isLocal, order): (End, Bool, Int) = gone[next]
+                let (end, order): (End, Int) = gone[next]
                 next += 1
                 for relationship: Database.Relationship.Undated in try relationships(touching: end) {
                     ended.insert(relationship.id)
                     let other: End = relationship.source == end ? relationship.target : relationship.source
                     if let order: Int = kept.removeValue(forKey: other) { released[other] = order }
-                    let held: (end: End, rule: DeleteRule)? = isLocal ? held(by: end, in: relationship) : nil
+                    let held: (end: End, rule: DeleteRule)? = held(by: end, in: relationship)
                     // An older one another device made of the same property would show in its place.
                     var isShown: Bool = true
                     for found: [Database.Relationship.Found] in try competing(with: relationship, leaving: held?.rule == .cascade ? nil : end) {
