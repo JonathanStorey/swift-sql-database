@@ -333,8 +333,8 @@ extension Database.Context {
         do {
             guard !schema.relationships.isEmpty else { return (id: id, ours: try JSONBEncoder(assets: schema.assets).encode(value)) }
             // Encoding tells each relationship which value it belongs to.
-            let linking: Linking = Linking(value: (type: schema.table, id: id.text, relationships: schema.relationships))
-            let ours: Data = try Linking.$current.withValue(linking) { () throws -> Data in try JSONBEncoder(assets: schema.assets).encode(value) }
+            let scope: Database.Relationship.Scope = Database.Relationship.Scope(value: (type: schema.table, id: id.text, relationships: schema.relationships))
+            let ours: Data = try Database.Relationship.Scope.$current.withValue(scope) { () throws -> Data in try JSONBEncoder(assets: schema.assets).encode(value) }
             return (id: id, ours: ours)
         } catch {
             preconditionFailure("A \(T.self) cannot be stored: \(error)")
@@ -392,7 +392,7 @@ extension Database.Context {
             return value
         }
         // Decoded here from the row's bytes alone, so nothing else holds it, which the compiler cannot see through a closure.
-        nonisolated(unsafe) let value: T? = Linking.$current.withValue(Linking(value: (type: schema.table, id: key.text, relationships: schema.relationships), isDecoding: true)) { () -> T? in
+        nonisolated(unsafe) let value: T? = Database.Relationship.Scope.$current.withValue(Database.Relationship.Scope(value: (type: schema.table, id: key.text, relationships: schema.relationships), isDecoding: true)) { () -> T? in
             draft == nil ? row.read(type, using: schema) : try? row.decode(type, assets: schema.assets)
         }
         return value
@@ -527,10 +527,10 @@ extension Database.Context {
                 try drafts.snapshot { (drafts: inout Database.Connection) throws -> ([T], Bool) in
                     let schema: Database.Schema = try update(type, drafts: &drafts)
                     for (related, _): (any Codable.Type, [String]) in condition?.related ?? [] { _ = try update(related, drafts: &drafts) }
-                    let linking: Linking? = schema.relationships.isEmpty ? nil : Linking(value: (type: schema.table, id: "", relationships: schema.relationships), isDecoding: true)
+                    let scope: Database.Relationship.Scope? = schema.relationships.isEmpty ? nil : Database.Relationship.Scope(value: (type: schema.table, id: "", relationships: schema.relationships), isDecoding: true)
                     // Nothing else holds the values, as in `value(of:key:drafts:)`.
                     nonisolated(unsafe) var values: [T] = []
-                    let isFar: Bool = try Linking.$current.withValue(linking) { () throws -> Bool in
+                    let isFar: Bool = try Database.Relationship.Scope.$current.withValue(scope) { () throws -> Bool in
                         try drafts.forEachValue(of: type, in: schema.table, where: condition, orderedBy: order, limit: limit) { (_: Database.Row.ID, value: T) -> Void in values.append(value) }
                     }
                     return (values, isFar)

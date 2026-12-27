@@ -636,10 +636,10 @@ extension PredicateSQL {
             // Reading the property of a placeholder names it, as an autoclosure given to a context does.
             let (placeholder, declared): (T, [String: Database.Declaration]) = try Database.declarations(of: type)
             guard !declared.isEmpty else { return .other }
-            let linking: Linking = Linking()
-            _ = Linking.$current.withValue(linking) { () -> Any in placeholder[keyPath: keyPath] }
+            let relationshipScope: Database.Relationship.Scope = Database.Relationship.Scope()
+            _ = Database.Relationship.Scope.$current.withValue(relationshipScope) { () -> Any in placeholder[keyPath: keyPath] }
             let relationships: Database.RelationshipProperties = try Database.relationships(of: type)
-            guard linking.read.count == 1, let property: String = linking.read[0].property, let relationship: Database.RelationshipProperties.Value = relationships[property],
+            guard relationshipScope.read.count == 1, let property: String = relationshipScope.read[0].property, let relationship: Database.RelationshipProperties.Value = relationships[property],
                   let target: any Codable.Type = declared[property]?.type,
                   // The `first` of many reads the property too.
                   relationship.isToOne == value is any OptionalType.Type else { return .other }

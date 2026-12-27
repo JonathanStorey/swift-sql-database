@@ -23,18 +23,18 @@ extension Database {
 
     /// A placeholder of `type`, and what each relationship property of it declares.
     static func declarations<T: Decodable>(of type: T.Type) throws -> (value: T, properties: [String: Declaration]) {
-        let linking: Linking = Linking(value: (type: tableName(for: type), id: "", relationships: [:]), isDecoding: true, isLearning: true)
+        let scope: Database.Relationship.Scope = Database.Relationship.Scope(value: (type: tableName(for: type), id: "", relationships: [:]), isDecoding: true, isLearning: true)
         // Swift runs every default, in the order declared, before it decodes, in the order of the coding keys.
-        let value: T = try Linking.$current.withValue(linking) { () throws -> T in try JSONSchema.placeholder(for: type).value }
-        var declared: [Declaration] = linking.declared ?? []
-        let held: [any RelationshipProperty] = Mirror(reflecting: value).children.compactMap { (child: Mirror.Child) -> (any RelationshipProperty)? in child.value as? any RelationshipProperty }
+        let value: T = try Database.Relationship.Scope.$current.withValue(scope) { () throws -> T in try JSONSchema.placeholder(for: type).value }
+        var declared: [Declaration] = scope.declared ?? []
+        let held: [any Database.Relationship.Wrapper] = Mirror(reflecting: value).children.compactMap { (child: Mirror.Child) -> (any Database.Relationship.Wrapper)? in child.value as? any Database.Relationship.Wrapper }
         var properties: [String: Declaration] = [:]
         if !declared.contains(where: { $0.inverse != nil || $0.deleteRule != .nullify }) {
             // None has an argument, so each is what its wrapper says, wherever a nested one was heard.
-            declared = held.map { (relationship: any RelationshipProperty) -> Declaration in relationship.declaration }
+            declared = held.map { (relationship: any Database.Relationship.Wrapper) -> Declaration in relationship.declaration }
         }
         // Any heard after these are of structs nested in the value, whose relationships no context knows.
-        for (index, relationship): (Int, any RelationshipProperty) in held.enumerated() {
+        for (index, relationship): (Int, any Database.Relationship.Wrapper) in held.enumerated() {
             guard let property: String = relationship.property, index < declared.count, declared[index].target == relationship.declaration.target, declared[index].isToOne == relationship.declaration.isToOne else {
                 throw DatabaseError(code: SQLITE_MISUSE, message: "\(type) must declare its relationships before any property whose default value has one.")
             }
@@ -283,88 +283,95 @@ extension Database.Row.ID {
     }
 }
 
-/// Which value a relationship belongs to, shared by every copy of that value: empty until a context inserts or fetches it.
-final class Origin: Sendable {
-    /// A value as its relationships know it: its table, its id as text, and what its type says of its relationships.
-    typealias Value = (type: String, id: String, relationships: Database.RelationshipProperties)
+extension Database.Relationship {
+    /// Which value a relationship belongs to, shared by every copy of that value: empty until a context inserts or fetches it.
+    final class Owner: Sendable {
+        /// A value as its relationships know it: its table, its id as text, and what its type says of its relationships.
+        typealias Value = (type: String, id: String, relationships: Database.RelationshipProperties)
 
-    private typealias State = (value: Value?, property: String?, isAmbiguous: Bool)
+        private typealias State = (value: Value?, property: String?, isAmbiguous: Bool)
 
-    private let state: Mutex<State>
+        private let state: Mutex<State>
 
-    init() {
-        state = Mutex((value: nil, property: nil, isAmbiguous: false))
-    }
+        init() {
+            state = Mutex((value: nil, property: nil, isAmbiguous: false))
+        }
 
-    /// The origin of every relationship of a value read from the database.
-    init(_ value: Value) {
-        state = Mutex((value: value, property: nil, isAmbiguous: false))
-    }
+        /// The owner of every relationship of a value read from the database.
+        init(_ value: Value) {
+            state = Mutex((value: value, property: nil, isAmbiguous: false))
+        }
 
-    /// Takes `value` as the one this belongs to, as its property `property` when this is the origin of one alone.
-    /// A copy inserted under another id makes it ambiguous, as the original shares it.
-    func adopt(_ value: Value, property: String?) {
-        state.withLock { (state: inout State) -> Void in
-            if let known: Value = state.value {
-                if known.type != value.type || known.id != value.id { state.isAmbiguous = true }
-                return
+        /// Takes `value` as the one this belongs to, as its property `property` when this is the owner of one alone.
+        /// A copy inserted under another id makes it ambiguous, as the original shares it.
+        func adopt(_ value: Value, property: String?) {
+            state.withLock { (state: inout State) -> Void in
+                if let known: Value = state.value {
+                    if known.type != value.type || known.id != value.id { state.isAmbiguous = true }
+                    return
+                }
+                state.value = value
+                state.property = property
             }
-            state.value = value
-            state.property = property
+        }
+
+        /// Where the property `property` of the value is, or the one property this is the owner of, and what the value's type says
+        /// of its relationships, or nil when no context has inserted or fetched the value. Traps when a copy of it was inserted under
+        /// another id, as the two share this and nothing tells which is meant.
+        func place(at property: String?) -> (place: Database.Place, relationships: Database.RelationshipProperties)? {
+            let state: State = state.withLock { (state: inout State) -> State in state }
+            guard let value: Value = state.value, let name: String = property ?? state.property else { return nil }
+            precondition(!state.isAmbiguous, "The relationship belongs to a \(value.type) that was copied under another id. Fetch the value again.")
+            return (place: (id: value.id, side: (type: value.type, property: name, isToOne: value.relationships[name]?.isToOne ?? false)), relationships: value.relationships)
         }
     }
 
-    /// Where the property `property` of the value is, or the one property this is the origin of, and what the value's type says
-    /// of its relationships, or nil when no context has inserted or fetched the value. Traps when a copy of it was inserted under
-    /// another id, as the two share this and nothing tells which is meant.
-    func place(at property: String?) -> (place: Database.Place, relationships: Database.RelationshipProperties)? {
-        let state: State = state.withLock { (state: inout State) -> State in state }
-        guard let value: Value = state.value, let name: String = property ?? state.property else { return nil }
-        precondition(!state.isAmbiguous, "The relationship belongs to a \(value.type) that was copied under another id. Fetch the value again.")
-        return (place: (id: value.id, side: (type: value.type, property: name, isToOne: value.relationships[name]?.isToOne ?? false)), relationships: value.relationships)
-    }
-}
+    /// What a context and the relationships of a value tell each other while the context encodes, decodes or names it.
+    ///
+    /// A wrapper cannot see the value it is in, nor a `Codable` container the context, so the context leaves this where both
+    /// find it for the length of one synchronous call, as `withObservationTracking` learns what its closure reads.
+    final class Scope: @unchecked Sendable {
+        @TaskLocal static var current: Scope?
 
-/// What a context and the relationships of a value tell each other while the context encodes, decodes or names it.
-///
-/// A wrapper cannot see the value it is in, nor a `Codable` container the context, so the context leaves this where both
-/// find it for the length of one synchronous call, as `withObservationTracking` learns what its closure reads.
-final class Linking: @unchecked Sendable {
-    @TaskLocal static var current: Linking?
+        /// The value being inserted or read.
+        var value: Owner.Value? {
+            didSet { shared = nil }
+        }
+        /// The owner the relationships of the value being read share, made for the first of them.
+        var owner: Owner? {
+            if shared == nil { shared = value.map { (value: Owner.Value) -> Owner in Owner(value) } }
+            return shared
+        }
+        private var shared: Owner? = nil
+        /// While a value is decoded, the owner of each default that a decoded relationship then replaces.
+        let unused: Owner?
+        /// What those defaults declare, in the order of the properties, or nil when the type is known already.
+        var declared: [Database.Declaration]?
+        /// The relationships an autoclosure read.
+        var read: [(owner: Owner, property: String?)] = []
 
-    /// The value being inserted or read.
-    var value: Origin.Value? {
-        didSet { shared = nil }
-    }
-    /// The origin the relationships of the value being read share, made for the first of them.
-    var origin: Origin? {
-        if shared == nil { shared = value.map { (value: Origin.Value) -> Origin in Origin(value) } }
-        return shared
-    }
-    private var shared: Origin? = nil
-    /// While a value is decoded, the origin of each default that a decoded relationship then replaces.
-    let unused: Origin?
-    /// What those defaults declare, in the order of the properties, or nil when the type is known already.
-    var declared: [Database.Declaration]?
-    /// The relationships an autoclosure read.
-    var read: [(origin: Origin, property: String?)] = []
+        /// For inserting `value`, for reading it when `isDecoding`, or for learning what a type declares when `isLearning` too.
+        init(value: Owner.Value? = nil, isDecoding: Bool = false, isLearning: Bool = false) {
+            self.value = value
+            unused = isDecoding ? Owner() : nil
+            declared = isLearning ? [] : nil
+        }
 
-    /// For inserting `value`, for reading it when `isDecoding`, or for learning what a type declares when `isLearning` too.
-    init(value: Origin.Value? = nil, isDecoding: Bool = false, isLearning: Bool = false) {
-        self.value = value
-        unused = isDecoding ? Origin() : nil
-        declared = isLearning ? [] : nil
-    }
+        /// Notes that the relationship `property` of the value `owner` belongs to was read.
+        func read(_ owner: Owner, _ property: String?) {
+            read.append((owner: owner, property: property))
+        }
 
-    /// The relationship `property` reads, such as `book.author`, and what the type of its value says of its relationships, or nil
-    /// when no context has inserted or fetched that value. Traps when it does not read exactly one relationship.
-    static func place<Value>(of property: () -> Value) -> (place: Database.Place, relationships: Database.RelationshipProperties)? {
-        let linking: Linking = Linking()
-        _ = $current.withValue(linking) { () -> Value in property() }
-        precondition(linking.read.count == 1, linking.read.isEmpty
-            ? "The \(Value.self) given is not a @Reference or @References property of a value, such as book.author."
-            : "The \(Value.self) given reads \(linking.read.count) relationships. Name one, such as book.author.")
-        return linking.read[0].origin.place(at: linking.read[0].property)
+        /// The relationship `property` reads, such as `book.author`, and what the type of its value says of its relationships, or nil
+        /// when no context has inserted or fetched that value. Traps when it does not read exactly one relationship.
+        static func place<Value>(of property: () -> Value) -> (place: Database.Place, relationships: Database.RelationshipProperties)? {
+            let scope: Scope = Scope()
+            _ = $current.withValue(scope) { () -> Value in property() }
+            precondition(scope.read.count == 1, scope.read.isEmpty
+                ? "The \(Value.self) given is not a @Reference or @References property of a value, such as book.author."
+                : "The \(Value.self) given reads \(scope.read.count) relationships. Name one, such as book.author.")
+            return scope.read[0].owner.place(at: scope.read[0].property)
+        }
     }
 }
 

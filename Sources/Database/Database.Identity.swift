@@ -42,8 +42,8 @@ extension Database {
         init<T: Codable>(for type: T.Type) {
             isIdentifiable = type is any Identifiable.Type
             // Decoded as the schema is, so relationships are heard and kept out of the way.
-            let linking: Linking = Linking(isDecoding: true, isLearning: true)
-            Linking.$current.withValue(linking) { () -> Void in
+            let scope: Database.Relationship.Scope = Database.Relationship.Scope(isDecoding: true, isLearning: true)
+            Database.Relationship.Scope.$current.withValue(scope) { () -> Void in
                 guard let recorded = try? JSONSchema.placeholder(for: type),
                       let found: [JSONBEncoding.Identified] = try? JSONBEncoder().identified(in: recorded.value),
                       !found.isEmpty,

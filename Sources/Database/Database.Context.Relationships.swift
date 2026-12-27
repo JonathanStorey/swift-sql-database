@@ -16,7 +16,7 @@ extension Database.Context {
     /// value was inserted under another id: until each is fetched again, nothing tells the two apart.
     public func fetch<Target: Codable & Identifiable>(_ reference: @autoclosure () -> Target?) -> Target? where Target.ID: Codable {
         read { () throws -> Target? in
-            guard let (place, relationships): (Database.Place, Database.RelationshipProperties) = Linking.place(of: reference) else { return nil }
+            guard let (place, relationships): (Database.Place, Database.RelationshipProperties) = Database.Relationship.Scope.place(of: reference) else { return nil }
             return try drafts.connection.withLock { (drafts: inout Database.Connection) throws -> sending Target? in
                 let inverse: Database.Side? = Database.inverse(of: place.side, in: relationships, answeredBy: drafts.draftSchema(for: Target.self).relationships)
                 guard let id: String = try drafts.targets(of: place, inverse: inverse).first else { return nil }
@@ -36,7 +36,7 @@ extension Database.Context {
     public func fetch<Target: Codable & Identifiable>(_ references: @autoclosure () -> [Target]) -> [Target] where Target.ID: Codable {
         // Told of the next save even when it refers to none, as the value may be inserted by then.
         saved
-        guard let (place, relationships): (Database.Place, Database.RelationshipProperties) = Linking.place(of: references) else { return [] }
+        guard let (place, relationships): (Database.Place, Database.RelationshipProperties) = Database.Relationship.Scope.place(of: references) else { return [] }
         return fetch(Target.self, of: [place], in: relationships)[0]
     }
 
@@ -47,7 +47,7 @@ extension Database.Context {
     /// It traps as ``fetch(_:)`` does.
     public func fetchCount<Target: Codable & Identifiable>(_ references: @autoclosure () -> [Target]) -> Int where Target.ID: Codable {
         read { () throws -> Int in
-            guard let (place, relationships): (Database.Place, Database.RelationshipProperties) = Linking.place(of: references) else { return 0 }
+            guard let (place, relationships): (Database.Place, Database.RelationshipProperties) = Database.Relationship.Scope.place(of: references) else { return 0 }
             return try drafts.connection.withLock { (drafts: inout Database.Connection) throws -> Int in
                 try drafts.snapshot { (drafts: inout Database.Connection) throws -> Int in
                     let schema: Database.Schema = try update(Target.self, drafts: &drafts)
@@ -90,7 +90,7 @@ extension Database.Context {
     ///
     /// It traps as ``insert(_:)`` and ``fetch(_:)`` do, and when the value `reference` belongs to was not inserted or fetched first.
     public func insert<Target: Codable & Identifiable>(_ target: Target, into reference: @autoclosure () -> Target?) where Target.ID: Codable {
-        relate([target], at: Linking.place(of: reference))
+        relate([target], at: Database.Relationship.Scope.place(of: reference))
     }
 
     /// Adds `target` to the values `references` refers to, after the others, as a draft until ``save()``. One it refers to
@@ -100,7 +100,7 @@ extension Database.Context {
     ///
     /// Otherwise as ``insert(_:into:)`` into a `@Reference`: `target` refers back, and is inserted as given.
     public func insert<Target: Codable & Identifiable>(_ target: Target, into references: @autoclosure () -> [Target]) where Target.ID: Codable {
-        relate([target], at: Linking.place(of: references))
+        relate([target], at: Database.Relationship.Scope.place(of: references))
     }
 
     /// Adds each of `targets` to the values `references` refers to, in order and after the others, as a draft until ``save()``.
@@ -110,7 +110,7 @@ extension Database.Context {
     /// Otherwise as ``insert(_:into:)`` of each, but all are written together. Of several with one id, the first
     /// gives the place and the last the value.
     public func insert<Target: Codable & Identifiable>(_ targets: [Target], into references: @autoclosure () -> [Target]) where Target.ID: Codable {
-        relate(targets, at: Linking.place(of: references))
+        relate(targets, at: Database.Relationship.Scope.place(of: references))
     }
 
     /// Makes `reference` refer to nothing, as a draft until ``save()``, if it refers to `target` now. Neither value is
@@ -118,7 +118,7 @@ extension Database.Context {
     ///
     ///     context.remove(ann, from: book.author)
     public func remove<Target: Codable & Identifiable>(_ target: Target, from reference: @autoclosure () -> Target?) where Target.ID: Codable {
-        unrelate([target], at: Linking.place(of: reference))
+        unrelate([target], at: Database.Relationship.Scope.place(of: reference))
     }
 
     /// Takes `target` out of the values `references` refers to, as a draft until ``save()``, if it is one now. Neither value
@@ -126,7 +126,7 @@ extension Database.Context {
     ///
     ///     context.remove(fiction, from: book.tags)
     public func remove<Target: Codable & Identifiable>(_ target: Target, from references: @autoclosure () -> [Target]) where Target.ID: Codable {
-        unrelate([target], at: Linking.place(of: references))
+        unrelate([target], at: Database.Relationship.Scope.place(of: references))
     }
 
     /// Takes each of `targets` out of the values `references` refers to, as a draft until ``save()``, if it is one now.
@@ -135,7 +135,7 @@ extension Database.Context {
     ///
     /// Otherwise as ``remove(_:from:)`` of each, but all are written together.
     public func remove<Target: Codable & Identifiable>(_ targets: [Target], from references: @autoclosure () -> [Target]) where Target.ID: Codable {
-        unrelate(targets, at: Linking.place(of: references))
+        unrelate(targets, at: Database.Relationship.Scope.place(of: references))
     }
 
     /// Makes `references` refer to no values, as a draft until ``save()``, without fetching them. None of them is deleted, unless
@@ -143,7 +143,7 @@ extension Database.Context {
     ///
     ///     context.removeAll(from: book.tags)
     public func removeAll<Target: Codable & Identifiable>(from references: @autoclosure () -> [Target]) where Target.ID: Codable {
-        unrelate(nil as [Target]?, at: Linking.place(of: references))
+        unrelate(nil as [Target]?, at: Database.Relationship.Scope.place(of: references))
     }
 
     /// Inserts each of `targets`, and relates the value and property at `source`, of a type with these relationships, to it, as
@@ -295,7 +295,7 @@ extension Database.Context {
         var places: [Database.Place] = []
         var relationships: Database.RelationshipProperties = [:]
         for value: Source in values {
-            guard let source: (place: Database.Place, relationships: Database.RelationshipProperties) = Linking.place(of: { () -> Value in property(value) }) else { found[value.id] = []; continue }
+            guard let source: (place: Database.Place, relationships: Database.RelationshipProperties) = Database.Relationship.Scope.place(of: { () -> Value in property(value) }) else { found[value.id] = []; continue }
             ids.append(value.id)
             places.append(source.place)
             relationships = source.relationships
@@ -314,7 +314,7 @@ extension Database.Context {
                     let schema: Database.Schema = try update(type, drafts: &drafts)
                     let inverse: Database.Side? = Database.inverse(of: sources[0].side, in: relationships, answeredBy: schema.relationships)
                     let targets: [[String]] = try sources.map { (source: Database.Place) throws -> [String] in try drafts.targets(of: source, inverse: inverse) }
-                    let linking: Linking? = schema.relationships.isEmpty ? nil : Linking(value: (type: schema.table, id: "", relationships: schema.relationships), isDecoding: true)
+                    let scope: Database.Relationship.Scope? = schema.relationships.isEmpty ? nil : Database.Relationship.Scope(value: (type: schema.table, id: "", relationships: schema.relationships), isDecoding: true)
                     // A value several refer to is read once.
                     var places: [String: Int] = [:]
                     var ids: [String] = targets[0]
@@ -327,7 +327,7 @@ extension Database.Context {
                     }
                     var values: [Target?] = []
                     values.reserveCapacity(ids.count)
-                    try Linking.$current.withValue(linking) { () throws -> Void in
+                    try Database.Relationship.Scope.$current.withValue(scope) { () throws -> Void in
                         try drafts.forEachValue(of: type, ids: ids, in: schema.table) { (_: Int, value: Target?) -> Void in values.append(value) }
                     }
                     // Nothing else holds the values, as in `value(of:key:drafts:)`.

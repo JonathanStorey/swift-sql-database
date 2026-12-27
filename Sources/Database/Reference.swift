@@ -43,14 +43,14 @@
 @propertyWrapper
 public struct Reference<Target: Codable & Identifiable> where Target.ID: Codable {
     /// The value this belongs to, once a context has inserted or fetched it. A fetched value's relationships share one.
-    let origin: Origin
-    /// The property's name in the value's JSON, or nil in a value made in code, whose `origin` learns it.
+    let owner: Database.Relationship.Owner
+    /// The property's name in the value's JSON, or nil in a value made in code, whose `owner` learns it.
     let property: String?
 
     /// A relationship to no value yet, which Swift gives a property on its own.
     public init() {
         // Swift finds it only here, not in an extension.
-        self.init(origin: Self.origin(), property: nil)
+        self.init(owner: Self.declare())
     }
 
     /// A relationship whose value `deleteRule` may delete when the value holding it is deleted.
@@ -59,7 +59,7 @@ public struct Reference<Target: Codable & Identifiable> where Target.ID: Codable
     ///
     /// Of two sides that name each other, the one without `from:` has the rule.
     public init(deleteRule: DeleteRule) {
-        self.init(origin: Self.origin(deleteRule: deleteRule), property: nil)
+        self.init(owner: Self.declare(deleteRule: deleteRule))
     }
 
     /// The other side of `inverse`, the property of `Target` that refers to the type this is in.
@@ -68,8 +68,8 @@ public struct Reference<Target: Codable & Identifiable> where Target.ID: Codable
     ///
     /// Only one of the two sides names the other. The first use of the type traps when `inverse` is not a relationship, refers
     /// to another type, names another side itself, or is named twice.
-    public init<Source: Codable & Identifiable>(from inverse: KeyPath<Target, Source?>) where Source.ID: Codable {
-        self.init(origin: Self.origin(inverse: { () throws -> Database.Inverse in try Self.inverse(inverse) }), property: nil)
+    public init<Owner: Codable & Identifiable>(from inverse: KeyPath<Target, Owner?>) where Owner.ID: Codable {
+        self.init(owner: Self.declare(from: inverse))
     }
 
     /// The other side of `inverse`, the property of `Target` that refers to many of the type this is in.
@@ -77,23 +77,23 @@ public struct Reference<Target: Codable & Identifiable> where Target.ID: Codable
     ///     @Reference(from: \Author.books) var author: Author?
     ///
     /// Otherwise as ``init(from:)`` with a property that refers to one.
-    public init<Source: Codable & Identifiable>(from inverse: KeyPath<Target, [Source]>) where Source.ID: Codable {
-        self.init(origin: Self.origin(inverse: { () throws -> Database.Inverse in try Self.inverse(inverse) }), property: nil)
+    public init<Owner: Codable & Identifiable>(from inverse: KeyPath<Target, [Owner]>) where Owner.ID: Codable {
+        self.init(owner: Self.declare(from: inverse))
     }
 
-    init(origin: Origin, property: String?) {
-        self.origin = origin
+    init(owner: Database.Relationship.Owner, property: String? = nil) {
+        self.owner = owner
         self.property = property
     }
 
     /// Always nil: ``Database/Context/fetch(_:)`` reads the value this refers to.
     public var wrappedValue: Target? {
-        Linking.current?.read.append((origin: origin, property: property))
+        Database.Relationship.Scope.current?.read(owner, property)
         return nil
     }
 }
 
-extension Reference: RelationshipProperty {
+extension Reference: Database.Relationship.Wrapper {
     static var isToOne: Bool { true }
 }
 
@@ -108,7 +108,7 @@ extension Reference: Hashable {
 /// Synthesized `Codable` leaves a reference out of a value's JSON through the keyed containers below. Anywhere else, such
 /// as in an array, it is null.
 extension Reference: Codable {
-    public init(from decoder: any Decoder) throws { self.init(origin: Origin(), property: nil) }
+    public init(from decoder: any Decoder) throws { self.init(owner: Database.Relationship.Owner()) }
 
     public func encode(to encoder: any Encoder) throws {
         var container: any SingleValueEncodingContainer = encoder.singleValueContainer()

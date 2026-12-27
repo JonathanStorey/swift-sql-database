@@ -26,9 +26,9 @@ extension Database {
     static func schema<T: Codable>(for type: T.Type, assetsDirectory: @autoclosure () -> URL? = nil) throws -> Schema {
         let table: String = tableName(for: type)
         // Inferring it decodes the type, so its relationships are heard as they are when it is read.
-        let linking: Linking = Linking(isDecoding: true, isLearning: true)
-        let schema: JSONSchema = try Linking.$current.withValue(linking) { () throws -> JSONSchema in try JSONSchema(for: type) }
-        let related: (relationships: RelationshipProperties, targets: [any Codable.Type]) = linking.declared?.isEmpty ?? true ? (relationships: [:], targets: []) : try relationshipsAndTargets(of: type)
+        let scope: Database.Relationship.Scope = Database.Relationship.Scope(isDecoding: true, isLearning: true)
+        let schema: JSONSchema = try Database.Relationship.Scope.$current.withValue(scope) { () throws -> JSONSchema in try JSONSchema(for: type) }
+        let related: (relationships: RelationshipProperties, targets: [any Codable.Type]) = scope.declared?.isEmpty ?? true ? (relationships: [:], targets: []) : try relationshipsAndTargets(of: type)
         let entry: Schema = (id: schema.id, table: table, schema: schema, merge: DefaultMerge(favoring: .ours, for: type), relationships: related.relationships, assets: try Assets(schema, directory: assetsDirectory()), identity: Identity(for: type))
         // Kept before those it refers to are inferred, so that one that refers back finds it.
         inferred.withLock { (inferred: inout [String: Schema]) -> Void in inferred[table] = entry }

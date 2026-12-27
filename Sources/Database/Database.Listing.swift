@@ -432,7 +432,7 @@ extension Database.Connection {
         var count: Int = 0
         let decoder: JSONBDecoder = JSONBDecoder(assets: schemas[Database.tableName(for: type)]?.assets)
         // Told each row it reads, when the type has relationships.
-        let linking: Linking? = Linking.current
+        let scope: Database.Relationship.Scope? = Database.Relationship.Scope.current
         var way: Way = try self.way(through: table, where: predicate, orderedBy: order, limit: limit)
         var isFar: Bool = false
         reading: while let statement: OpaquePointer = try list(table, by: way, orderedBy: order, limit: bound, selecting: Database.Connection.document + ", id") {
@@ -451,7 +451,7 @@ extension Database.Connection {
                 if read > skipped, let bytes: UnsafeRawPointer = UnsafeRawPointer(bitPattern: address) {
                     let document: UnsafeRawBufferPointer = UnsafeRawBufferPointer(start: bytes, count: Int(sqlite3_column_bytes(statement, 0)))
                     let id: Database.Row.ID = try Self.rowID(statement, 1)
-                    linking?.value?.id = id.text
+                    scope?.value?.id = id.text
                     // Another record's value, whose id is not the row's, is skipped too.
                     if let value: T = try? decoder.decode(type, from: document), try Database.Row.ID(id: value.id) == id {
                         body(id, value)
@@ -486,9 +486,9 @@ extension Database.Connection {
     /// find each again by its id.
     mutating func forEachValue<T: Decodable & Identifiable>(of type: T.Type, ids: [String], in table: String, _ body: (Int, T?) -> Void) throws where T.ID: Encodable {
         let decoder: JSONBDecoder = JSONBDecoder(assets: schemas[Database.tableName(for: type)]?.assets)
-        let linking: Linking? = Linking.current
+        let scope: Database.Relationship.Scope? = Database.Relationship.Scope.current
         try forEachRow(ids: ids, in: table, selecting: Database.Connection.document) { (index: Int, row: (key: Database.Row.ID, statement: OpaquePointer)?) -> Void in
-            linking?.value?.id = ids[index]
+            scope?.value?.id = ids[index]
             // As in `forEachValue(of:in:where:orderedBy:limit:_:)`.
             guard let row, let bytes: UnsafeRawPointer = UnsafeRawPointer(bitPattern: Int(bitPattern: sqlite3_column_blob(row.statement, 0))),
                   let value: T = try? decoder.decode(type, from: UnsafeRawBufferPointer(start: bytes, count: Int(sqlite3_column_bytes(row.statement, 0)))),
