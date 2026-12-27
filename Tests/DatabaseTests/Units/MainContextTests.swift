@@ -59,13 +59,13 @@ import Versioning
         let database: Database = try Database()
         let context: Database.Context = database.mainContext
         let inbox: Inbox = Inbox(database)
-        inbox.insert(json: #"{"id":"n1","title":"Trip","body":"Pack","likes":0}"#, id: .string("n1"), tag: Data([1]), type: "Note")
+        inbox.insert(json: #"{"id":"n1","title":"Trip","body":"Pack","likes":0}"#, id: "n1", tag: Data([1]), type: "Note")
         try inbox.save()
         await turn()
         context.insert(Note(id: "n1", title: "Trip", body: "Pack boots"))
         let watch: Watch = try Watch { _ = context.fetch(Note.self, id: "n1") }
 
-        inbox.insert(json: #"{"id":"n1","title":"Ski trip","body":"Pack","likes":2}"#, id: .string("n1"), tag: Data([2]), type: "Note")
+        inbox.insert(json: #"{"id":"n1","title":"Ski trip","body":"Pack","likes":2}"#, id: "n1", tag: Data([2]), type: "Note")
         try inbox.save()
         await turn()
         #expect(watch.isTold)
@@ -74,7 +74,7 @@ import Versioning
         #expect(context.hasChanges)
         // Typing on starts from the merged note, and a second change from the server merges as the first did.
         context.insert(Note(id: "n1", title: "Ski trip", body: "Pack boots, skis", likes: 2))
-        inbox.insert(json: #"{"id":"n1","title":"Ski trip in May","body":"Pack","likes":2}"#, id: .string("n1"), tag: Data([3]), type: "Note")
+        inbox.insert(json: #"{"id":"n1","title":"Ski trip in May","body":"Pack","likes":2}"#, id: "n1", tag: Data([3]), type: "Note")
         try inbox.save()
         await turn()
         let last: Note = Note(id: "n1", title: "Ski trip in May", body: "Pack boots, skis", likes: 2)

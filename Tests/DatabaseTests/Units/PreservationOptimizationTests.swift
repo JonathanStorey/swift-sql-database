@@ -21,7 +21,7 @@ import Versioning
         let document = #"{"id":1,"lines":[{"section":1,"number":1,"title":"A","extra":\#(extra)},{"section":2,"number":1,"title":"B","extra":false}]}"#
         let original = try JSONBEncoder().encode(parsing: document)
         let schema = try Database.schema(for: Page.self)
-        let stored = Database.Row(id: .number("1"), schema: nil, modified: Date(), theirs: original)
+        let stored = Database.Row(id: "1", schema: nil, modified: Date(), theirs: original)
         var page = try stored.decode(Page.self)
         page.lines.reverse()
         page.lines[1].title = "A2"
@@ -41,7 +41,7 @@ import Versioning
     @Test func reorderedNestedKeysDoNotCountAsAnEdit() throws {
         let raw = #"{"id":1,"lines":[{"title":"T","section":1,"number":2,"extra":true}]}"#
         let original = try JSONBEncoder().encode(parsing: raw)
-        let stored = Database.Row(id: .number("1"), schema: nil, modified: Date(), theirs: original)
+        let stored = Database.Row(id: "1", schema: nil, modified: Date(), theirs: original)
         var draft = try Database.Row(stored.decode(Page.self))
         draft.base = original
         #expect(try stored.merging(draft, using: Database.schema(for: Page.self)) == nil)
@@ -61,7 +61,7 @@ import Versioning
         }}
         """#
         let original = try JSONBEncoder().encode(parsing: raw)
-        let stored = Database.Row(id: .number("1"), schema: nil, modified: Date(), theirs: original)
+        let stored = Database.Row(id: "1", schema: nil, modified: Date(), theirs: original)
         var book = try stored.decode(Book.self)
         book.pages.removeValue(forKey: "deleted")
         book.pages["first"]?.lines[0].title = "edited"

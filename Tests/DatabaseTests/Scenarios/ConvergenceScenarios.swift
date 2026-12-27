@@ -21,7 +21,7 @@ extension TestDevice {
     /// server deleted is restored, and a deletion the server edited is taken back for the server's version.
     func resolve() throws {
         for row: Database.Row in try rows() where row.failure != nil {
-            guard case .string(let id) = row.id else { continue }
+            let id: String = row.id
             switch row.failure {
             case .deletedOnServer?:
                 if let restored: Note = try note(id) { try insert(restored) }
@@ -74,7 +74,7 @@ extension Scenarios {
             for row: Database.Row in try device.rows() where row.schema != nil {
                 guard let bytes: Data = row.value else { continue }
                 let checked: (value: Note, readsEveryKey: Bool)? = try? JSONBDecoder().decode(Note.self, checking: bytes)
-                if checked.map({ (checked: (value: Note, readsEveryKey: Bool)) -> Database.Row.ID in .string(checked.value.id) }) != row.id {
+                if checked.map({ (checked: (value: Note, readsEveryKey: Bool)) -> Database.Row.ID in checked.value.id }) != row.id {
                     problems.append("device \(index) stamped a schema on \(try TestDevice.describe(row)), whose value is not its own")
                 } else if checked?.readsEveryKey != true {
                     problems.append("device \(index) stamped a schema on \(try TestDevice.describe(row)), whose value has a field the app lacks")

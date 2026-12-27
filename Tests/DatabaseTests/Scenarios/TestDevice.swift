@@ -196,7 +196,7 @@ final class TestDevice: Sendable {
 
     /// The stored row of the note with `id`, settled or not.
     func row(_ id: String) throws -> Database.Row? {
-        try database.fetch(id: .string(id), in: TestServer.table)
+        try database.fetch(id: id, in: TestServer.table)
     }
 
     /// Every stored row of notes, tombstones included.

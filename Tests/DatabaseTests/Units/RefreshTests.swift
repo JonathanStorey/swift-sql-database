@@ -36,12 +36,12 @@ private extension Database.Context {
         // Nothing reached the database, and the draft is made from what is saved now.
         #expect(context.hasChanges)
         #expect(other.fetch(Note.self, id: "n1")?.body == "Milk")
-        let draft: Database.Row = try #require(try context.drafts.fetch(id: .string("n1"), in: "Note"))
+        let draft: Database.Row = try #require(try context.drafts.fetch(id: "n1", in: "Note"))
         #expect(try JSONBDecoder().decode(Note.self, from: try #require(draft.base)).title == "Shopping")
 
         // Refreshing again changes nothing.
         try context.refresh()
-        #expect(try context.drafts.fetch(id: .string("n1"), in: "Note") == draft)
+        #expect(try context.drafts.fetch(id: "n1", in: "Note") == draft)
         try context.save()
         #expect(other.fetch(Note.self, id: "n1") == merged)
         _ = database
@@ -186,19 +186,19 @@ private extension Database.Context {
         for isDeleted: Bool in [false, true] {
             let database: Database = try Database()
             let (context, other): (Database.Context, Inbox) = (Database.Context(database), Inbox(database))
-            other.insert(json: #"{"id":"n1","title":"Title","body":"","likes":0}"#, id: .string("n1"), tag: Data([0]), type: "Note")
+            other.insert(json: #"{"id":"n1","title":"Title","body":"","likes":0}"#, id: "n1", tag: Data([0]), type: "Note")
             try other.save()
             context.insert(Note(id: "n1", title: "Edited"))
-            other.insert(json: #"{"id":"n1","title":"Title","body":"","likes":0,"color":"red"}"#, id: .string("n1"), tag: Data([1]), type: "Note")
+            other.insert(json: #"{"id":"n1","title":"Title","body":"","likes":0,"color":"red"}"#, id: "n1", tag: Data([1]), type: "Note")
             try other.save()
             try context.refresh()
             if isDeleted {
-                other.delete(id: .string("n1"), tag: Data([2]), type: "Note")
+                other.delete(id: "n1", tag: Data([2]), type: "Note")
                 try other.save()
                 try context.refresh()
             }
             try context.save()
-            let row: Database.Row = try #require(try database.fetch(id: .string("n1"), in: "Note"))
+            let row: Database.Row = try #require(try database.fetch(id: "n1", in: "Note"))
             #expect(row.schema == nil)
             #expect(try row.json?.contains(#""color":"red""#) == true)
         }

@@ -42,7 +42,7 @@ import Versioning
     /// checked out; a stored row has `theirs` and `tag` for the server's version, and `ours` for a change made here.
     func row(ours: Data? = nil, theirs: Data? = nil, tag: Data? = nil) throws -> Database.Row {
         Database.Row(
-            id: .number("1"), schema: try Database.schema(for: Note.self).id, modified: Date(),
+            id: "1", schema: try Database.schema(for: Note.self).id, modified: Date(),
             ours: ours, theirs: theirs, tag: tag
         )
     }
@@ -241,7 +241,7 @@ import Versioning
 
     /// A row of note 1 holding `value` as `ours`, stamped with the schema of `type`, as another version wrote it.
     func row<T: Codable>(_ value: Data, of type: T.Type) throws -> Database.Row {
-        Database.Row(id: .number("1"), schema: try Database.schema(for: type).id, modified: Date(), ours: value)
+        Database.Row(id: "1", schema: try Database.schema(for: type).id, modified: Date(), ours: value)
     }
 
     @Test func aPropertyTheAppDoesNotKnowIsCarriedForward() throws {

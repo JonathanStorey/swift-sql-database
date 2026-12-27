@@ -433,8 +433,8 @@ import Testing
         _ = database
     }
 
-    /// `7` and `"7"` are one text and two ids, which the value, the row already here, or the type tells apart.
-    @Test func anIdKeepsItsKind() async throws {
+    /// `7` and `"7"` are one text, and one key, in the tables of two types whose ids are a number and a `String`.
+    @Test func anIdIsFoundByItsTextAlone() async throws {
         struct Page: Codable, Equatable, Identifiable {
             var number: Int
             var id: Int { number }

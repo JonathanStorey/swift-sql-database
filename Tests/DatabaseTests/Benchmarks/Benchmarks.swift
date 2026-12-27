@@ -776,13 +776,13 @@ struct Benchmarks {
             if case .string(let text) = JSONRepresentation("record-1042") { sink &+= text.utf8.count }
         }
         let uuidFast: Double = try nanoseconds(iterations) {
-            if case .string(let text) = try Database.Row.ID(id: uuid) { sink &+= text.utf8.count }
+            sink &+= try Database.Row.ID(id: uuid).utf8.count
         }
         let intFast: Double = try nanoseconds(iterations) {
-            if case .number(let text) = try Database.Row.ID(id: 1_042) { sink &+= text.utf8.count }
+            sink &+= try Database.Row.ID(id: 1_042).utf8.count
         }
         let stringFast: Double = try nanoseconds(iterations) {
-            if case .string(let text) = try Database.Row.ID(id: "record-1042") { sink &+= text.utf8.count }
+            sink &+= try Database.Row.ID(id: "record-1042").utf8.count
         }
 
         print("""

@@ -94,14 +94,14 @@ struct Counter: Codable, Equatable, Identifiable {
         let database: Database = try Database()
         let table: String = Database.tableName(for: Counter.self)
         let inbox: Inbox = Inbox(database)
-        inbox.insert(json: #"{"id":1,"views":3}"#, id: .number("1"), tag: Data([1]), type: table)
+        inbox.insert(json: #"{"id":1,"views":3}"#, id: "1", tag: Data([1]), type: table)
         try inbox.save()
 
         let context: Database.Context = Database.Context(database)
         #expect(context.fetch(Counter.self, id: 1) == Counter(id: 1, views: Counter.Views(rawValue: 3)))
         context.insert(Counter(id: 1, views: Counter.Views(rawValue: 4)))
         try context.save()
-        let stored: Database.Row = try #require(try database.fetch(id: .number("1"), in: table))
+        let stored: Database.Row = try #require(try database.fetch(id: "1", in: table))
         #expect(try stored.decode(Counter.self).views.rawValue == 4)
         #expect(stored.needsUpload)
     }
@@ -113,30 +113,30 @@ struct Counter: Codable, Equatable, Identifiable {
         func encoded(_ id: Int, _ views: Int) throws -> Data { try JSONBEncoder().encode(Counter(id: id, views: Counter.Views(rawValue: views))) }
 
         // As a download or another version of the app leaves them.
-        let unstamped: Database.Row = Database.Row(id: .number("1"), schema: nil, modified: Date(), theirs: try encoded(1, 3), tag: Data([1]))
+        let unstamped: Database.Row = Database.Row(id: "1", schema: nil, modified: Date(), theirs: try encoded(1, 3), tag: Data([1]))
         let waiting: Database.Row = Database.Row(
-            id: .number("2"), schema: nil, modified: Date(),
+            id: "2", schema: nil, modified: Date(),
             ours: try encoded(2, 5), theirs: try encoded(2, 4), base: try encoded(2, 3), tag: Data([2])
         )
         let unreadable: Database.Row = Database.Row(
-            id: .number("3"), schema: nil, modified: Date(),
+            id: "3", schema: nil, modified: Date(),
             theirs: try JSONBEncoder().encode(try JSONRepresentation(parsing: #"{"id":3,"views":"many"}"#)), tag: Data([1])
         )
-        let settled: Database.Row = Database.Row(id: .number("4"), schema: schema, modified: Date(timeIntervalSince1970: 1), theirs: try encoded(4, 7), tag: Data([1]))
+        let settled: Database.Row = Database.Row(id: "4", schema: schema, modified: Date(timeIntervalSince1970: 1), theirs: try encoded(4, 7), tag: Data([1]))
         for row: Database.Row in [unstamped, waiting, unreadable, settled] { try database.insert(row, into: table) }
 
         try database.learn(Counter.self)
 
         // Checked when it is read.
-        #expect(try database.fetch(id: .number("1"), in: table)?.schema == nil)
+        #expect(try database.fetch(id: "1", in: table)?.schema == nil)
         // Merged by the type's own rules, 3 → 5 here and 3 → 4 there, and ready to upload.
-        let merged: Database.Row = try #require(try database.fetch(id: .number("2"), in: table))
+        let merged: Database.Row = try #require(try database.fetch(id: "2", in: table))
         #expect(!merged.needsMerge && merged.needsUpload && merged.failure == nil)
         #expect(try merged.decode(Counter.self).views.rawValue == 6)
         // As the app is told when it asks.
-        #expect(try database.fetch(id: .number("3"), in: table)?.failure == nil)
+        #expect(try database.fetch(id: "3", in: table)?.failure == nil)
         #expect(database.mainContext.failures(of: Counter.self) == [3: .schemaMismatch])
         // Untouched.
-        #expect(try database.fetch(id: .number("4"), in: table) == settled)
+        #expect(try database.fetch(id: "4", in: table) == settled)
     }
 }

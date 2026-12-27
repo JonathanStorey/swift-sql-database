@@ -23,7 +23,7 @@ func streamingSaveMemory() async throws {
         let inbox: Inbox = Inbox(database)
         for index in 0..<count {
             let json: String = #"{"id":"\#(index)","title":"ok","body":"\#(body)","likes":0}"#
-            inbox.insert(json: json, id: .string(String(index)), tag: Data([1]), type: "Note")
+            inbox.insert(json: json, id: String(index), tag: Data([1]), type: "Note")
         }
         let staged: Double = try peakBytes()
         try inbox.save()

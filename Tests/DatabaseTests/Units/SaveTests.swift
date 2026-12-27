@@ -79,16 +79,16 @@ import Versioning
         #expect(throws: Database.Failure.localMergeConflict) { try deleting.save() }
         #expect(try database.fetch(id: try Database.Row.ID(id: other.id), in: "Note") == nil)
         // Every draft is kept, and the one that failed says why.
-        let failed: Database.Row? = try deleting.drafts.fetch(id: .string("n1"), in: "Note")
+        let failed: Database.Row? = try deleting.drafts.fetch(id: "n1", in: "Note")
         #expect(failed?.failure == .localMergeConflict)
-        #expect(try deleting.drafts.fetch(id: .string("n2"), in: "Note") != nil)
+        #expect(try deleting.drafts.fetch(id: "n2", in: "Note") != nil)
 
         // Deleting again settles it as the app chooses: made from the edited value it now sees.
         #expect(deleting.fetch(Note.self, id: "n1") == nil)
         deleting.delete(Note.self, id: "n1")
         try deleting.save()
-        #expect(try database.fetch(id: .string("n1"), in: "Note") == nil)
-        #expect(try database.fetch(id: .string("n2"), in: "Note") != nil)
+        #expect(try database.fetch(id: "n1", in: "Note") == nil)
+        #expect(try database.fetch(id: "n2", in: "Note") != nil)
     }
 
     @Test func savesSeveralTypesInOneTransaction() throws {
@@ -98,7 +98,7 @@ import Versioning
         context.insert(DatabaseTests.person)
         try context.save()
         #expect(try database.fetch(id: try Database.Row.ID(id: DatabaseTests.person.id), in: "Person") != nil)
-        #expect(try database.fetch(id: .string("n1"), in: "Note") != nil)
+        #expect(try database.fetch(id: "n1", in: "Note") != nil)
     }
 
     @Test func anEmptySaveDoesNothing() throws {
@@ -117,10 +117,10 @@ import Versioning
         let context: Database.Context = Database.Context(database)
         context.insert(note)
         #expect(try isWritten(database) { try context.save() })
-        let before: Database.Row? = try database.fetch(id: .string("n1"), in: "Note")
+        let before: Database.Row? = try database.fetch(id: "n1", in: "Note")
         context.insert(note)
         #expect(try !isWritten(database) { try context.save() })
-        #expect(try database.fetch(id: .string("n1"), in: "Note") == before)
+        #expect(try database.fetch(id: "n1", in: "Note") == before)
     }
 
     /// A save writes the merges that a server left for the types its context knows, and no others.
@@ -132,10 +132,10 @@ import Versioning
         var batch: Database.Batch = Database.Batch()
         batch.insert(json: #"{"id":"n1","title":"There","body":"There","likes":0}"#, type: "Note", id: "n1", tag: Data([1]))
         try database.save(batch)
-        #expect(try database.fetch(id: .string("n1"), in: "Note")?.needsMerge == true)
+        #expect(try database.fetch(id: "n1", in: "Note")?.needsMerge == true)
         #expect(try !isWritten(database) { try Database.Context(database).save() })
         #expect(try isWritten(database) { try context.save() })
-        let merged: Database.Row = try #require(try database.fetch(id: .string("n1"), in: "Note"))
+        let merged: Database.Row = try #require(try database.fetch(id: "n1", in: "Note"))
         #expect(!merged.needsMerge && merged.needsUpload)
         #expect(try merged.decode(Note.self).title == "Here")
     }

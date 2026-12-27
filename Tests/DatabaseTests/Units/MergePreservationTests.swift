@@ -42,7 +42,7 @@ import Versioning
         {"id":1,"items":[{"key":1,"name":"A","extra":"a"},{"key":2,"name":"B","extra":"b"}],
          "address":{"city":"Oslo","zip":"0150"},"stops":[{"city":"Lyon","extra":1}]}
         """#
-        inbox.insert(json: original, id: .number("1"), tag: Data([1]), type: Database.tableName(for: Record.self))
+        inbox.insert(json: original, id: "1", tag: Data([1]), type: Database.tableName(for: Record.self))
         try inbox.save()
         let app = Database.Context(db)
         var record = try #require(app.fetch(Record.self, id: 1))
@@ -100,7 +100,7 @@ import Versioning
     func brokenStoredDataIsInvalidData(stored json: String) throws {
         let entry: Database.Schema = try Database.schema(for: Record.self)
         let checkout: Data = SQLite().jsonb(json)
-        let stored: Database.Row = Database.Row(id: .number("1"), schema: nil, modified: Date(), theirs: checkout, tag: Data([1]))
+        let stored: Database.Row = Database.Row(id: "1", schema: nil, modified: Date(), theirs: checkout, tag: Data([1]))
         var record: Record = Record(id: 1, items: [Entry(id: 1, name: "Edited")], address: Detail(city: "Bergen"), stops: [Detail(city: "Rome")])
         if json.contains(#""city":"Lyon""#) { record.items = [] }
         var draft: Database.Row = try Database.Row(record)
@@ -157,7 +157,7 @@ import Versioning
         let db = try Database()
         let inbox = Inbox(db)
         let original = #"{"id":1,"name":"root","children":[{"id":2,"name":"old","children":[],"extra":true}]}"#
-        inbox.insert(json: original, id: .number("1"), tag: Data([1]), type: Database.tableName(for: Tree.self))
+        inbox.insert(json: original, id: "1", tag: Data([1]), type: Database.tableName(for: Tree.self))
         try inbox.save()
         let app = Database.Context(db)
         var tree = try #require(app.fetch(Tree.self, id: 1))
@@ -210,7 +210,7 @@ extension MergePreservationTests {
         let inbox: Inbox = Inbox(database)
         let table: String = Database.tableName(for: Contact.self)
         inbox.insert(json: #"{"id":1,"name":"Ada","address":{"city":"Oslo","zip":"0150"}}"#,
-                         id: .number("1"), tag: Data([1]), type: table)
+                         id: "1", tag: Data([1]), type: table)
         try inbox.save()
         let app: Database.Context = Database.Context(database)
         var local: Contact = try #require(app.fetch(Contact.self, id: 1))

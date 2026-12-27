@@ -101,7 +101,7 @@ extension Database.Connection {
         for row: Database.Row in rows {
             let settled: Database.Row = row.resolved(using: schema)
             defer { sqlite3_reset(insert); sqlite3_clear_bindings(insert) }
-            var code: Int32 = try Self.bind(settled.id, to: insert, at: 1)
+            var code: Int32 = Self.bind(settled.id, to: insert, at: 1)
             if code == SQLITE_OK { code = Self.bind(settled.value, to: insert, at: 2) }
             guard code == SQLITE_OK else { throw DatabaseError(code: code, handle: handle) }
             let stepped: Int32 = sqlite3_step(insert)
@@ -177,7 +177,7 @@ extension Database.Connection {
         }
 
         // Each constant once, in its numbered place, then the limit.
-        var code: Int32 = try Self.bind(arguments, to: statement)
+        var code: Int32 = Self.bind(arguments, to: statement)
         if code == SQLITE_OK, let limit { code = sqlite3_bind_int64(statement, Int32(arguments.count + 1), Int64(limit)) }
         guard code == SQLITE_OK else {
             let error: DatabaseError = DatabaseError(code: code, handle: handle)
@@ -202,7 +202,7 @@ extension Database.Connection {
         var names: [String] = []
         let statement: OpaquePointer = try self.statement("SELECT name FROM container.sqlite_schema WHERE tbl_name = ?1 AND type = 'index'")
         defer { sqlite3_reset(statement); sqlite3_clear_bindings(statement) }
-        let code: Int32 = try Self.bind([table], to: statement)
+        let code: Int32 = Self.bind([table], to: statement)
         guard code == SQLITE_OK else { throw DatabaseError(code: code, handle: handle) }
         var stepped: Int32 = sqlite3_step(statement)
         while stepped == SQLITE_ROW {
@@ -268,7 +268,7 @@ extension Database.Connection {
             // Its last parameter is one past the predicate's, as a list's limit is.
             let count: OpaquePointer = try connection.statement(listing: connection.related(to: predicate) + "SELECT \(selecting) FROM (\(list) LIMIT ?\(predicate.arguments.count + 1))")
             defer { sqlite3_reset(count); sqlite3_clear_bindings(count) }
-            let code: Int32 = try Self.bind(predicate.arguments + [limit], to: count)
+            let code: Int32 = Self.bind(predicate.arguments + [limit], to: count)
             guard code == SQLITE_OK else { throw DatabaseError(code: code, handle: handle) }
             let stepped: Int32 = sqlite3_step(count)
             guard stepped == SQLITE_ROW else { throw DatabaseError(code: stepped, handle: handle) }
@@ -355,7 +355,7 @@ extension Database.Connection {
 
     /// Binds each of a predicate's `arguments` in its numbered place. Each bind runs only while the ones before it succeeded, so the
     /// first error is the one returned.
-    private static func bind(_ arguments: [any Sendable], to statement: OpaquePointer) throws -> Int32 {
+    private static func bind(_ arguments: [any Sendable], to statement: OpaquePointer) -> Int32 {
         var code: Int32 = SQLITE_OK
         for (offset, argument): (Int, any Sendable) in arguments.enumerated() where code == SQLITE_OK {
             let index: Int32 = Int32(offset + 1)
@@ -364,7 +364,6 @@ extension Database.Connection {
             case let number as Double: code = sqlite3_bind_double(statement, index, number)
             case let text as String: code = sqlite3_bind_text(statement, index, text, Int32(text.utf8.count), transient)
             case let jsonb as Data: code = bind(jsonb, to: statement, at: index)
-            case let id as Database.Row.ID: code = try bind(id, to: statement, at: index)
             default: code = sqlite3_bind_null(statement, index)
             }
         }
@@ -450,7 +449,7 @@ extension Database.Connection {
                 if read > skipped, let bytes: UnsafeRawPointer = UnsafeRawPointer(bitPattern: address) {
                     let document: UnsafeRawBufferPointer = UnsafeRawBufferPointer(start: bytes, count: Int(sqlite3_column_bytes(statement, 0)))
                     let id: Database.Row.ID = try Self.rowID(statement, 1)
-                    scope?.value?.id = id.text
+                    scope?.value?.id = id
                     // Another record's value, whose id is not the row's, is skipped too.
                     if let value: T = try? decoder.decode(type, from: document), try Database.Row.ID(id: value.id) == id {
                         body(id, value)
@@ -486,12 +485,12 @@ extension Database.Connection {
     mutating func forEachValue<T: Decodable & Identifiable>(of type: T.Type, ids: [String], in table: String, _ body: (Int, T?) -> Void) throws where T.ID: Encodable {
         let decoder: JSONBDecoder = JSONBDecoder(assets: types[Database.tableName(for: type)]?.assets)
         let scope: Database.Relationship.Scope? = Database.Relationship.Scope.current
-        try forEachRow(ids: ids, in: table, selecting: Database.Connection.document) { (index: Int, row: (key: Database.Row.ID, statement: OpaquePointer)?) -> Void in
+        try forEachRow(ids: ids, in: table, selecting: Database.Connection.document) { (index: Int, row: OpaquePointer?) -> Void in
             scope?.value?.id = ids[index]
             // As in `forEachValue(of:in:where:orderedBy:limit:_:)`.
-            guard let row, let bytes: UnsafeRawPointer = UnsafeRawPointer(bitPattern: Int(bitPattern: sqlite3_column_blob(row.statement, 0))),
-                  let value: T = try? decoder.decode(type, from: UnsafeRawBufferPointer(start: bytes, count: Int(sqlite3_column_bytes(row.statement, 0)))),
-                  (try? Database.Row.ID(id: value.id)) == row.key else { return body(index, nil) }
+            guard let row, let bytes: UnsafeRawPointer = UnsafeRawPointer(bitPattern: Int(bitPattern: sqlite3_column_blob(row, 0))),
+                  let value: T = try? decoder.decode(type, from: UnsafeRawBufferPointer(start: bytes, count: Int(sqlite3_column_bytes(row, 0)))),
+                  (try? Database.Row.ID(id: value.id)) == ids[index] else { return body(index, nil) }
             body(index, value)
         }
     }
@@ -499,13 +498,13 @@ extension Database.Connection {
     /// How many of `ids`, as a relationship holds them, a context shows a value for in `table`. Nothing is decoded.
     mutating func count(ids: [String], in table: String) throws -> Int {
         var count: Int = 0
-        try forEachRow(ids: ids, in: table, selecting: "1") { (_: Int, row: (key: Database.Row.ID, statement: OpaquePointer)?) -> Void in if row != nil { count += 1 } }
+        try forEachRow(ids: ids, in: table, selecting: "1") { (_: Int, row: OpaquePointer?) -> Void in if row != nil { count += 1 } }
         return count
     }
 
     /// Runs `body` on the row of each of `ids`, as a relationship holds them, that a context shows in `table`, or on nil for none: the
-    /// key it was found by, and the statement ``list(_:by:orderedBy:limit:selecting:)`` makes, on that row.
-    private mutating func forEachRow(ids: [String], in table: String, selecting: String, _ body: (Int, (key: Database.Row.ID, statement: OpaquePointer)?) -> Void) throws {
+    /// statement ``list(_:by:orderedBy:limit:selecting:)`` makes, on that row.
+    private mutating func forEachRow(ids: [String], in table: String, selecting: String, _ body: (Int, OpaquePointer?) -> Void) throws {
         guard let handle: OpaquePointer = handle else { throw DatabaseError.closed }
         guard let statement: OpaquePointer = try list(table, by: way(through: table, where: .id), orderedBy: [], limit: nil, selecting: selecting) else {
             for index: Int in ids.indices { body(index, nil) }
@@ -513,19 +512,12 @@ extension Database.Connection {
         }
         defer { sqlite3_reset(statement); sqlite3_clear_bindings(statement) }
         for (index, id): (Int, String) in ids.enumerated() {
-            var found: Bool = false
-            for key: Database.Row.ID in Database.Row.ID.reading(id) where !found {
-                sqlite3_reset(statement)
-                let code: Int32 = try Self.bind(key, to: statement, at: 1)
-                guard code == SQLITE_OK else { throw DatabaseError(code: code, handle: handle) }
-                let stepped: Int32 = sqlite3_step(statement)
-                guard stepped == SQLITE_ROW || stepped == SQLITE_DONE else { throw DatabaseError(code: stepped, handle: handle) }
-                if stepped == SQLITE_ROW {
-                    body(index, (key: key, statement: statement))
-                    found = true
-                }
-            }
-            if !found { body(index, nil) }
+            sqlite3_reset(statement)
+            let code: Int32 = Self.bind(id, to: statement, at: 1)
+            guard code == SQLITE_OK else { throw DatabaseError(code: code, handle: handle) }
+            let stepped: Int32 = sqlite3_step(statement)
+            guard stepped == SQLITE_ROW || stepped == SQLITE_DONE else { throw DatabaseError(code: stepped, handle: handle) }
+            body(index, stepped == SQLITE_ROW ? statement : nil)
         }
     }
 
@@ -555,7 +547,7 @@ extension Database.Connection {
             // A draft takes the place of a settled row too.
             if let settled { sql += " + " + count(settled, (drafted.map { (drafted: String) -> String in "NOT EXISTS (SELECT 1 FROM \(drafted) AS draft WHERE draft.id = shown.id) AND " } ?? "") + eachTest) }
             statement = try self.statement(listing: related(to: predicate) + sql)
-            let code: Int32 = try Self.bind(predicate?.arguments ?? [], to: statement)
+            let code: Int32 = Self.bind(predicate?.arguments ?? [], to: statement)
             guard code == SQLITE_OK else {
                 sqlite3_clear_bindings(statement)
                 throw DatabaseError(code: code, handle: handle)

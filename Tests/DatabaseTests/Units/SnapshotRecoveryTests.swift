@@ -18,7 +18,7 @@ import CSQLite
             func version(_ count: Int) throws -> Data {
                 try sync.encoded(Tally(id: id, title: "item", views: .init(rawValue: count)))
             }
-            let row = Database.Row(id: .number(String(id)), schema: nil, modified: Date(),
+            let row = Database.Row(id: String(id), schema: nil, modified: Date(),
                                    ours: try version(5), theirs: try version(4), base: try version(3))
             try db.insert(row, into: sync.table)
         }

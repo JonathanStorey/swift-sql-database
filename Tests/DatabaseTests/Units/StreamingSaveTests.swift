@@ -19,8 +19,8 @@ import CSQLite
         try inbox.save()
 
         inbox.insert(json: #"{"id":"remote","title":"Remote","body":"","likes":0}"#,
-                         id: .string("remote"), tag: Data([2]), type: "Note")
-        inbox.insert(json: #"{"id":"other"}"#, id: .string("other"), tag: Data([2]), type: "Other")
+                         id: "remote", tag: Data([2]), type: "Note")
+        inbox.insert(json: #"{"id":"other"}"#, id: "other", tag: Data([2]), type: "Other")
         inbox.insert(token: Data([2]))
         func execute(_ sql: String) throws {
             try db.connection.withLock { connection in
@@ -31,13 +31,13 @@ import CSQLite
         try execute("CREATE TEMP TRIGGER reject BEFORE UPDATE ON _server BEGIN SELECT RAISE(ABORT,'stop'); END")
         #expect(throws: DatabaseError.self) { try inbox.save() }
         #expect(reader.fetchCount(Note.self) == 0)
-        #expect(try db.fetch(id: .string("other"), in: "Other") == nil)
+        #expect(try db.fetch(id: "other", in: "Other") == nil)
         #expect(try reader.container.fetchToken() == Data([1]))
 
         try execute("DROP TRIGGER reject")
         try inbox.save()
         #expect(reader.fetch(Note.self).map(\.id).sorted() == ["remote"])
-        #expect(try db.fetch(id: .string("other"), in: "Other")?.tag == Data([2]))
+        #expect(try db.fetch(id: "other", in: "Other")?.tag == Data([2]))
         #expect(try reader.container.fetchToken() == Data([2]))
         #expect(try db.fetchPending().isEmpty)
     }

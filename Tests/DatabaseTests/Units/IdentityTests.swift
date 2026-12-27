@@ -38,8 +38,8 @@ import Versioning
         let identity: Database.Identity = Database.Identity(for: Note.self)
         let id: UUID = UUID()
         #expect(identity.root == ["id"])
-        #expect(identity.matches(["id": .string(id.uuidString), "title": "A"], id: .string(id.text)))
-        #expect(!identity.matches(["id": .string(UUID().uuidString), "title": "A"], id: .string(id.text)))
+        #expect(identity.matches(["id": .string(id.uuidString), "title": "A"], id: id.text))
+        #expect(!identity.matches(["id": .string(UUID().uuidString), "title": "A"], id: id.text))
     }
 
     @Test func anIdThatIsAnotherFieldIsFoundThere() {
@@ -49,11 +49,12 @@ import Versioning
         #expect(!identity.matches(["name": "blue", "hue": 0], id: "red"))
     }
 
-    /// A number written another way is the same id.
+    /// A number written another way is the same id, and so is its text: whether the type reads it is for the schema to say.
     @Test func numbersCompareByValue() {
         let identity: Database.Identity = Database.Identity(for: Page.self)
-        #expect(identity.matches(["id": .number("7.0"), "lines": []], id: .number("7")))
-        #expect(!identity.matches(["id": "7", "lines": []], id: .number("7")))
+        #expect(identity.matches(["id": .number("7.0"), "lines": []], id: "7"))
+        #expect(identity.matches(["id": "7", "lines": []], id: "7"))
+        #expect(!identity.matches(["id": 8, "lines": []], id: "7"))
     }
 
     /// A value without its id is not another record's: whether it reads at all is for the schema to say.
@@ -109,12 +110,5 @@ import Versioning
         #expect(Database.Identity(for: Distance.self).root == nil)
         // Left for the type to check, not taken for another record's.
         #expect(Database.Identity(for: Slug.self).matches(["name": "dark red"], id: "dark-red"))
-    }
-
-    @Test func anIDIsKnownToBeTextOrNot() {
-        #expect(Database.Identity(for: Record.self).isText == true)
-        #expect(Database.Identity(for: Note.self).isText == true)
-        #expect(Database.Identity(for: Distance.self).isText == false)
-        #expect(Database.Identity(for: Plain.self).isText == nil)
     }
 }

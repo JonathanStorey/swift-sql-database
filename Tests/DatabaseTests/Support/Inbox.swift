@@ -6,7 +6,7 @@ import Synchronization
 /// ``Database/Session/transaction(_:)`` does.
 ///
 ///     let inbox: Inbox = Inbox(database)
-///     inbox.insert(json: text, id: .string("n1"), tag: tag, type: "Note")
+///     inbox.insert(json: text, id: "n1", tag: tag, type: "Note")
 ///     try inbox.save()
 final class Inbox {
     let database: Database
@@ -18,12 +18,12 @@ final class Inbox {
 
     /// Receives the server's version of the value with `id` in `type`'s table.
     func insert(json: String, id: Database.Row.ID, tag: Data, type: String) {
-        batch.insert(json: json, type: type, id: id.text, tag: tag)
+        batch.insert(json: json, type: type, id: id, tag: tag)
     }
 
     /// Receives the server's deletion of the value with `id`.
     func delete(id: Database.Row.ID, tag: Data, type: String) {
-        batch.delete(type: type, id: id.text, tag: tag)
+        batch.delete(type: type, id: id, tag: tag)
     }
 
     /// Receives `answer` to the upload of `row`, as ``Database/fetchPending(limit:excluding:)`` handed it out.

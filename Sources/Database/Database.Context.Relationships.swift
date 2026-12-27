@@ -19,11 +19,9 @@ extension Database.Context {
             guard let (place, types): (Database.Place, [String: Database.Schema]) = Database.Relationship.Scope.place(of: reference) else { return nil }
             return try drafts.connection.withLock { (drafts: inout Database.Connection) throws -> sending Target? in
                 let inverse: Database.Side? = drafts.inverse(of: place.side, learning: types)
-                guard let id: String = try drafts.targets(of: place, inverse: inverse).first else { return nil }
-                for key: Database.Row.ID in Database.Row.ID.reading(id) {
-                    if let value: Target = try value(of: Target.self, key: key, drafts: &drafts), Database.Row.matches(value, id: key) { return value }
-                }
-                return nil
+                guard let id: String = try drafts.targets(of: place, inverse: inverse).first,
+                      let value: Target = try value(of: Target.self, key: id, drafts: &drafts), Database.Row.matches(value, id: id) else { return nil }
+                return value
             }
         }
     }
@@ -52,7 +50,7 @@ extension Database.Context {
                 try drafts.snapshot { (drafts: inout Database.Connection) throws -> Int in
                     let schema: Database.Schema = try update(Target.self, drafts: &drafts)
                     let inverse: Database.Side? = drafts.inverse(of: place.side, learning: types)
-                    return try drafts.count(of: place, inverse: inverse, in: schema.table, isText: Target.ID.self is any StringProtocol.Type || Target.ID.self == UUID.self)
+                    return try drafts.count(of: place, inverse: inverse, in: schema.table)
                 }
             }
         }
@@ -164,7 +162,7 @@ extension Database.Context {
         values.reserveCapacity(targets.count)
         for target: Target in targets {
             let value: Encoded = encode(target, as: learned)
-            let other: Database.Relationship.End = Database.Relationship.End(type: schema.table, id: value.id.text)
+            let other: Database.Relationship.End = Database.Relationship.End(type: schema.table, id: value.id)
             if let index: Int = places[other.id] { values[index] = value; continue }
             places[other.id] = values.count
             others.append(other)
@@ -209,8 +207,8 @@ extension Database.Context {
                     drafts.history.keep(holder)
                     for other: Database.Relationship.End in others { drafts.history.keep(other) }
                     for id: UUID in kept { drafts.history.keep(Database.Relationship.End(type: Database.Relationship.table, id: id.text)) }
-                    for id: UUID in ended { Self.insert(ours: Database.Row.tombstone, id: .string(id.text), as: Database.Relationship.self, drafts: &drafts) }
-                    for (id, ours): (UUID, Data) in made { Self.insert(ours: ours, id: .string(id.text), as: Database.Relationship.self, drafts: &drafts) }
+                    for id: UUID in ended { Self.insert(ours: Database.Row.tombstone, id: id.text, as: Database.Relationship.self, drafts: &drafts) }
+                    for (id, ours): (UUID, Data) in made { Self.insert(ours: ours, id: id.text, as: Database.Relationship.self, drafts: &drafts) }
                     // Those deleted here are related first: the insert then ends only the relationships made before.
                     for (id, ours): Encoded in deleted { Self.insert(ours: ours, id: id, as: Target.self, drafts: &drafts) }
                 }
@@ -225,7 +223,7 @@ extension Database.Context {
     private func unrelate<Target: Codable & Identifiable>(_ targets: [Target]?, at source: (place: Database.Place, types: [String: Database.Schema])?) where Target.ID: Codable {
         precondition(container.isOpen, "The database is closed.")
         guard let (place, types): (Database.Place, [String: Database.Schema]) = source else { return }
-        let ids: [String]? = targets?.map { (target: Target) -> String in Database.Row.ID(key: target.id, of: Target.self).text }
+        let ids: [String]? = targets?.map { (target: Target) -> String in Database.Row.ID(key: target.id, of: Target.self) }
         do {
             try drafts.connection.withLock { (drafts: inout Database.Connection) throws -> Void in
                 // One transaction, as in `relate(_:at:)`.
@@ -236,7 +234,7 @@ extension Database.Context {
                         let found: (isRelated: Bool, ids: Set<UUID>) = try Self.relationships(of: place, to: id, inverse: inverse, drafts: &drafts)
                         if found.isRelated { ended.formUnion(found.ids) }
                     }
-                    for id: UUID in ended { Self.insert(ours: Database.Row.tombstone, id: .string(id.text), as: Database.Relationship.self, drafts: &drafts) }
+                    for id: UUID in ended { Self.insert(ours: Database.Row.tombstone, id: id.text, as: Database.Relationship.self, drafts: &drafts) }
                 }
             }
         } catch {
@@ -258,13 +256,13 @@ extension Database.Context {
             for target: String in try drafts.targets(of: (id: end.id, side: side), inverse: inverse) {
                 let other: Database.Relationship.End = Database.Relationship.End(type: schema.table, id: target)
                 guard other != end, others.contains(other), !drafts.history.isInserted(other, after: order) else { continue }
-                for id: Database.Row.ID in Database.Row.ID.reading(target) where try drafts.hasValue(id: id, in: schema.table) ?? drafts.hasValue(id: id, in: schema.table, of: "container") ?? false {
-                    insert(ours: Database.Row.tombstone, id: id, using: schema, at: order, drafts: &drafts)
+                if try drafts.hasValue(id: target, in: schema.table) ?? drafts.hasValue(id: target, in: schema.table, of: "container") ?? false {
+                    insert(ours: Database.Row.tombstone, id: target, using: schema, at: order, drafts: &drafts)
                 }
             }
         }
         for relationship: Database.Relationship.Undated in ended {
-            insert(ours: Database.Row.tombstone, id: .string(relationship.id.text), as: Database.Relationship.self, at: order, drafts: &drafts)
+            insert(ours: Database.Row.tombstone, id: relationship.id.text, as: Database.Relationship.self, at: order, drafts: &drafts)
         }
     }
 

@@ -162,9 +162,9 @@ extension Database {
 
             for change: Batch.Change in batch.changes {
                 switch change {
-                case .download(let version, let type, let text, let tag, let files):
+                case .download(let version, let type, let id, let tag, let files):
                     try Self.validate(type)
-                    try receive(version, id: connection.id(text, of: (try? version.get()) ?? nil, in: type), in: type, tag: tag, assets: files)
+                    try receive(version, id: id, in: type, tag: tag, assets: files)
 
                 case .replacement(let targets, let property, let source, let added, let tag):
                     for (id, theirs): (Row.ID, Data?) in try connection.replacing(property, of: source, with: targets, added: added) {
@@ -219,7 +219,7 @@ extension Database {
 
                 case .removal(let value):
                     if let value { try Self.validate(value.type) }
-                    try connection.removeTags(of: value.map { (value: (type: String, id: String)) throws -> (type: String, id: Row.ID) in (type: value.type, id: try connection.id(value.id, in: value.type)) })
+                    try connection.removeTags(of: value)
                 }
             }
             arrived += try connection.settleRelationships(deleted: deleted, contested: contested, removed: removed)

@@ -86,16 +86,16 @@ import Versioning
     @Test func aLaterChangeToARecordFollowsTheEarlier() throws {
         let database: Database = try Database()
         let inbox: Inbox = Inbox(database)
-        inbox.insert(json: #"{"id":"n2","title":"Old","body":"","likes":0}"#, id: .string("n2"), tag: Data([1]), type: "Note")
+        inbox.insert(json: #"{"id":"n2","title":"Old","body":"","likes":0}"#, id: "n2", tag: Data([1]), type: "Note")
         try inbox.save()
-        inbox.insert(json: #"{"id":"n1","title":"First","body":"","likes":0}"#, id: .string("n1"), tag: Data([1]), type: "Note")
-        inbox.insert(json: #"{"id":"n1","title":"Second","body":"","likes":0}"#, id: .string("n1"), tag: Data([2]), type: "Note")
-        inbox.delete(id: .string("n2"), tag: Data([3]), type: "Note")
+        inbox.insert(json: #"{"id":"n1","title":"First","body":"","likes":0}"#, id: "n1", tag: Data([1]), type: "Note")
+        inbox.insert(json: #"{"id":"n1","title":"Second","body":"","likes":0}"#, id: "n1", tag: Data([2]), type: "Note")
+        inbox.delete(id: "n2", tag: Data([3]), type: "Note")
         try inbox.save()
-        let stored: Database.Row = try #require(try database.fetch(id: .string("n1"), in: "Note"))
+        let stored: Database.Row = try #require(try database.fetch(id: "n1", in: "Note"))
         #expect(stored.tag == Data([2]))
         #expect(try JSONBDecoder().decode(Note.self, from: try #require(stored.value)).title == "Second")
-        #expect(try database.fetch(id: .string("n2"), in: "Note") == nil)
+        #expect(try database.fetch(id: "n2", in: "Note") == nil)
     }
 
     @Test func confirmationsAndRefusalsAreSavedOnTheirRows() throws {
@@ -103,13 +103,13 @@ import Versioning
         database.mainContext.insert(Note(id: "n1", title: "Title"))
         try database.mainContext.save()
         let pending: Database.Row = try #require(try database.fetchPending().first?.row)
-        #expect(try database.fetch(id: .string("n1"), in: "Note")?.upload == pending.upload)
+        #expect(try database.fetch(id: "n1", in: "Note")?.upload == pending.upload)
 
         let refusing: Inbox = Inbox(database)
         try refusing.insert(.recordTooLarge, for: pending, type: "Note")
-        #expect(try database.fetch(id: .string("n1"), in: "Note")?.failure == nil)
+        #expect(try database.fetch(id: "n1", in: "Note")?.failure == nil)
         try refusing.save()
-        #expect(try database.fetch(id: .string("n1"), in: "Note")?.failure == .recordTooLarge)
+        #expect(try database.fetch(id: "n1", in: "Note")?.failure == .recordTooLarge)
         #expect(database.mainContext.failure(of: Note.self, id: "n1") == .recordTooLarge)
 
         // The app's answer to the refusal, a smaller value, is a new upload.
@@ -121,7 +121,7 @@ import Versioning
         let confirming: Inbox = Inbox(database)
         try confirming.insert(.saved(tag: Data([1])), for: next, type: "Note")
         try confirming.save()
-        let stored: Database.Row = try #require(try database.fetch(id: .string("n1"), in: "Note"))
+        let stored: Database.Row = try #require(try database.fetch(id: "n1", in: "Note"))
         #expect(stored.ours == nil)
         #expect(stored.theirs == next.upload?.sent)
         #expect(stored.tag == Data([1]))
@@ -134,13 +134,13 @@ import Versioning
         let context: Database.Context = Database.Context(database)
         context.insert(Note(id: "n1", title: "Title"))
         context.rollback()
-        #expect(try context.drafts.fetch(id: .string("n1"), in: "Note") == nil)
+        #expect(try context.drafts.fetch(id: "n1", in: "Note") == nil)
         try context.save()
-        #expect(try database.fetch(id: .string("n1"), in: "Note") == nil)
+        #expect(try database.fetch(id: "n1", in: "Note") == nil)
         // The context takes the next change as if new.
         context.insert(Note(id: "n2", title: "Next"))
         try context.save()
-        #expect(try database.fetch(id: .string("n2"), in: "Note") != nil)
+        #expect(try database.fetch(id: "n2", in: "Note") != nil)
     }
 
     // MARK: The app's drafts
@@ -251,7 +251,7 @@ import Versioning
             #expect(database.mainContext.fetch(Person.self, id: person.id) == person)
             // The app would drop the color, so its schema is never stamped, and saving carries the color forward.
             try database.learn(Person.self)
-            let stored: Database.Row? = try database.fetch(id: JSONRepresentation(person.id), in: "Person")
+            let stored: Database.Row? = try database.fetch(id: Database.Row.ID(id: person.id), in: "Person")
             #expect(stored?.schema == nil)
             #expect(stored?.failure == nil)
         }
@@ -298,7 +298,7 @@ import Versioning
         let order: Order = DatabaseTests.order
         database.mainContext.insert(order)
         try database.mainContext.save()
-        let key: Database.Row.ID = try JSONRepresentation(order.id)
+        let key: Database.Row.ID = try Database.Row.ID(id: order.id)
         var before: Database.Row = try #require(try database.fetch(id: key, in: "Order"))
         before.failure = .serverValidationFailed
         try database.insert(before, into: "Order")
@@ -425,7 +425,7 @@ import Versioning
         edited.age = 37
         database.mainContext.insert(edited)
         try database.mainContext.save()
-        let stored: Database.Row = try #require(try database.fetch(id: try JSONRepresentation(person.id), in: "Person"))
+        let stored: Database.Row = try #require(try database.fetch(id: try Database.Row.ID(id: person.id), in: "Person"))
         #expect(stored.theirs == nil && stored.tag == nil)
         #expect(try stored.decode(Person.self) == edited)
     }
@@ -518,7 +518,7 @@ import Versioning
         let database: Database = try Database()
         #expect(database.mainContext.failures(of: Note.self).isEmpty)
         func received(_ id: String, _ json: String) throws -> Database.Row {
-            Database.Row(id: .string(id), schema: nil, modified: Date(), theirs: try JSONBEncoder().encode(parsing: json), tag: Data([1]))
+            Database.Row(id: id, schema: nil, modified: Date(), theirs: try JSONBEncoder().encode(parsing: json), tag: Data([1]))
         }
         try database.insert(received("fine", #"{"id":"fine","title":"Fine","body":"","likes":0}"#), into: "Note")
         try database.insert(received("unreadable", #"{"id":"unreadable","title":7}"#), into: "Note")

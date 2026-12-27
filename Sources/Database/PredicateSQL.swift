@@ -753,7 +753,7 @@ extension PredicateSQL {
         /// What reads `selected` of each value this one refers to.
         func each(_ selected: String) -> [String] {
             ends.map { (ends: Ends) -> String in
-                #"SELECT \#(selected) FROM \#(links) AS \#(link) CROSS JOIN \#(shown) AS \#(related) ON \#(related).id IN (\#(Self.keys(#"\#(link)."\#(ends.far).id""#, of: relation.target).joined(separator: ", "))) WHERE "#
+                #"SELECT \#(selected) FROM \#(links) AS \#(link) CROSS JOIN \#(shown) AS \#(related) ON \#(related).id = row_key(\#(link)."\#(ends.far).id") WHERE "#
                     + tests(link, ends, by: ends.near) + #" AND \#(link)."\#(ends.near).id" = row_text(\#(relation.id))"#
             }
         }
@@ -773,25 +773,23 @@ extension PredicateSQL {
         self.found.append("SELECT row_text(\(related).id) AS id FROM \(shown) AS \(related)" + (written.isEmpty ? "" : " WHERE " + written.joined(separator: " AND ")))
         let list: String
         var isWhole: Bool = true
-        /// The keys of the values whose ids `column` of `source` holds.
-        func keys(_ column: String, _ source: String) -> [String] { Self.keys(column, of: relation.type).map { (key: String) -> String in "SELECT \(key) FROM \(source)" } }
         if case .counts(let test) = purpose {
             let pairs: [String] = ends.map { (ends: Ends) -> String in
                 #"SELECT \#(link)."\#(ends.near).id" AS near, \#(link)."\#(ends.far).id" AS far FROM \#(links) AS \#(link) WHERE \#(tests(link, ends, by: ends.near)) AND \#(link)."\#(ends.far).id" IN \#(found)"#
             }
-            list = keys("near", "(\(pairs.joined(separator: " UNION ALL "))) GROUP BY near HAVING count(DISTINCT far) \(test)").joined(separator: " UNION ALL ")
+            list = "SELECT row_key(near) FROM (\(pairs.joined(separator: " UNION ALL "))) GROUP BY near HAVING count(DISTINCT far) \(test)"
         } else if written.isEmpty, relation.side.isToOne, relation.inverse?.isToOne != true {
             // Every relationship of the property is read, so those of a value are read together, and only where there are more than
             // one is the newest looked for.
-            list = ends.flatMap { (ends: Ends) -> [String] in
+            list = ends.map { (ends: Ends) -> String in
                 let one: String = #"max(\#(link)."\#(ends.far).id") IN \#(found)"#
                 let newest: String = #"EXISTS (SELECT 1 FROM \#(links) AS many WHERE many."\#(ends.near).id" = \#(link)."\#(ends.near).id" AND \#(tests("many", ends, by: ends.near)) AND many."\#(ends.far).id" IN \#(found))"#
-                return keys(#"\#(link)."\#(ends.near).id""#, #"\#(links) AS \#(link) WHERE \#(tests(link, ends, by: ends.near, isNewest: false)) GROUP BY \#(link)."\#(ends.near).id" HAVING CASE count(*) WHEN 1 THEN \#(one) ELSE \#(newest) END"#)
+                return #"SELECT row_key(\#(link)."\#(ends.near).id") FROM \#(links) AS \#(link) WHERE \#(tests(link, ends, by: ends.near, isNewest: false)) GROUP BY \#(link)."\#(ends.near).id" HAVING CASE count(*) WHEN 1 THEN \#(one) ELSE \#(newest) END"#
             }.joined(separator: " UNION ALL ")
         } else {
             isWhole = written.isEmpty
-            list = ends.flatMap { (ends: Ends) -> [String] in
-                keys(#"\#(link)."\#(ends.near).id""#, #"\#(links) AS \#(link) WHERE \#(tests(link, ends, by: ends.far)) AND \#(link)."\#(ends.far).id" IN \#(found)"#)
+            list = ends.map { (ends: Ends) -> String in
+                #"SELECT row_key(\#(link)."\#(ends.near).id") FROM \#(links) AS \#(link) WHERE \#(tests(link, ends, by: ends.far)) AND \#(link)."\#(ends.far).id" IN \#(found)"#
             }.joined(separator: " UNION ALL ")
         }
         let listed: String = "(\(relation.id) IN (\(list)))"
@@ -814,7 +812,7 @@ extension PredicateSQL {
             case .id:
                 // A row is found by the bytes of its id, where `String`'s `==` can match others.
                 guard let json: JSONRepresentation = constant.constant?.json, Self.isKey(json) else { return nil }
-                return try matches(id, json, read: read)
+                return try matches(id, Database.Row.ID(id: json), read: read)
             case .relationship:
                 if constant.constant?.json == .null { return try holding(side, as: nil) { (_: inout PredicateSQL, _: String) -> [String] in [] }.map { (held: String) -> String in "(NOT \(held))" } }
                 guard let key: Database.Row.ID = constant.id else { throw unsupported(because: "compares a relationship with a \(type) that has no id") }
@@ -862,15 +860,11 @@ extension PredicateSQL {
 
     /// Whether `element` is a value's own id, and one of `ids`: `(shown.id IN (SELECT row_key(value) FROM json_each(?1)))`. Nil when it is
     /// not, or when an id among them could equal another row's.
-    fileprivate mutating func isOne(_ element: Any, of ids: [JSONRepresentation], _ list: Data) throws -> String? {
+    fileprivate mutating func isOne(_ element: Any, of ids: [JSONRepresentation]) throws -> String? {
         guard let read = read(element), let (kind, id, _): (Kind, String, Int) = try kind(of: read), case .id = kind, ids.allSatisfy(Self.isKey) else { return nil }
         _ = try stored(read)
-        let numbers: [String] = ids.compactMap { (id: JSONRepresentation) -> String? in if case .number(let text) = id { text } else { nil } }
-        // One past `Int64.max` would be read rounded, as a `Double`, so then each is handed over as text.
-        let isExact: Bool = numbers.allSatisfy { (text: String) -> Bool in Int64(text) != nil }
-        arguments.append(isExact ? list : "[\(numbers.map { (text: String) -> String in "\"\(text)\"" }.joined(separator: ","))]")
-        let key: String = numbers.isEmpty ? "row_key(value)" : isExact ? "value" : "row_key(value, 1)"
-        let test: String = "(\(id) IN (SELECT \(key) FROM json_each(?\(arguments.count))))"
+        arguments.append(JSONRepresentation.array(ids.map { (id: JSONRepresentation) -> JSONRepresentation in .string(Database.Row.ID(id: id)) }).description)
+        let test: String = "(\(id) IN (SELECT row_key(value) FROM json_each(?\(arguments.count))))"
         idTest = test
         return test
     }
@@ -888,7 +882,7 @@ extension PredicateSQL {
     fileprivate mutating func matches(_ id: String, _ key: Database.Row.ID, read: Read? = nil) throws -> String {
         if let read { _ = try stored(read) }
         arguments.append(key)
-        let test: String = "(\(id) = ?\(arguments.count))"
+        let test: String = "(\(id) = row_key(?\(arguments.count)))"
         idTest = test
         return test
     }
@@ -897,15 +891,6 @@ extension PredicateSQL {
     private static func idPath<T: Identifiable>(of type: T.Type) -> JSONRepresentation.Path? {
         func path<Root: Decodable>(in type: Root.Type) -> JSONRepresentation.Path? { (\T.id as? PartialKeyPath<Root>).flatMap { (keyPath: PartialKeyPath<Root>) -> JSONRepresentation.Path? in JSONRepresentation.Path(keyPath: keyPath) } }
         return (type as? any Decodable.Type).flatMap { (type: any Decodable.Type) -> JSONRepresentation.Path? in path(in: type) }
-    }
-
-    /// The SQL of the keys the row of a value of `type` may have, whose id a relationship holds as the text `column`: see
-    /// ``Database/Row/ID/reading(_:)``. Text and a `UUID` have one, as it is, and an integer one, as a number.
-    private static func keys(_ column: String, of type: Any.Type) -> [String] {
-        func id<T: Identifiable>(of type: T.Type) -> Any.Type { T.ID.self }
-        let id: Any.Type? = (type as? any Identifiable.Type).map { (type: any Identifiable.Type) -> Any.Type in id(of: type) }
-        if id == String.self || id == UUID.self { return ["row_key(\(column))"] }
-        return id is any BinaryInteger.Type ? ["row_key(\(column), 1)"] : ["row_key(\(column))", "row_key(\(column), 1)"]
     }
 }
 
@@ -1130,44 +1115,30 @@ extension PredicateSQL {
         }, nil)
         guard order == SQLITE_OK else { return order }
 
-        // The key of the row whose id a relationship holds as text, as ``Database/Row/ID/reading(_:)`` reads it first.
+        // The key of the row whose id is the text a relationship holds, as `Database.Connection.bind(_:to:at:)` binds it.
         let key: Int32 = sqlite3_create_function_v2(handle, "row_key", 1, SQLITE_UTF8 | SQLITE_DETERMINISTIC, nil, { context, _, arguments in
             guard let arguments, let bytes: UnsafePointer<UInt8> = sqlite3_value_text(arguments[0]) else { return sqlite3_result_null(context) }
             let text: UnsafeBufferPointer<UInt8> = UnsafeBufferPointer(start: bytes, count: Int(sqlite3_value_bytes(arguments[0])))
-            guard let id: UUID = UUID(utf8: text, isCaseSensitive: true) else { return sqlite3_result_value(context, arguments[0]) }
-            withUnsafeBytes(of: id.uuid) { (bytes: UnsafeRawBufferPointer) -> Void in
-                sqlite3_result_blob(context, bytes.baseAddress, 16, Database.Connection.transient)
+            if let id: UUID = UUID(utf8: text, isCaseSensitive: true) {
+                withUnsafeBytes(of: id.uuid) { (bytes: UnsafeRawBufferPointer) -> Void in sqlite3_result_blob(context, bytes.baseAddress, 16, Database.Connection.transient) }
+            } else if let integer: Int64 = Int64(canonical: text) {
+                sqlite3_result_int64(context, integer)
+            } else {
+                sqlite3_result_value(context, arguments[0])
             }
         }, nil, nil, nil)
         guard key == SQLITE_OK else { return key }
 
-        // The same with a second argument, for an id that is not text, which a relationship holds as JSON.
-        let parsed: Int32 = sqlite3_create_function_v2(handle, "row_key", 2, SQLITE_UTF8 | SQLITE_DETERMINISTIC, nil, { context, _, arguments in
-            guard let arguments, let bytes: UnsafePointer<UInt8> = sqlite3_value_text(arguments[0]) else { return sqlite3_result_null(context) }
-            let text: String = String(decoding: UnsafeBufferPointer(start: bytes, count: Int(sqlite3_value_bytes(arguments[0]))), as: UTF8.self)
-            if let integer: Int64 = Int64(text) { return sqlite3_result_int64(context, integer) }
-            let key: Database.Row.ID = Database.Row.ID.reading(text)[0]
-            if case .string = key { return sqlite3_result_value(context, arguments[0]) }
-            if case .number(let number) = key, UInt64(number) == nil, let real: Double = Double(number) { return sqlite3_result_double(context, real) }
-            guard let blob: Data = try? Database.Connection.blob(for: key) else { return sqlite3_result_null(context) }
-            blob.withUnsafeBytes { (bytes: UnsafeRawBufferPointer) -> Void in sqlite3_result_blob(context, bytes.baseAddress, Int32(bytes.count), Database.Connection.transient) }
-        }, nil, nil, nil)
-        guard parsed == SQLITE_OK else { return parsed }
-
-        // The other way: a row's key as the text a relationship holds, ``Database/Row/ID/text``.
+        // The other way: a row's key as the text a relationship holds.
         let text: Int32 = sqlite3_create_function_v2(handle, "row_text", 1, SQLITE_UTF8 | SQLITE_DETERMINISTIC, nil, { context, _, arguments in
             guard let arguments else { return sqlite3_result_null(context) }
-            let text: String
-            switch sqlite3_value_type(arguments[0]) {
-            case SQLITE_FLOAT: text = String(sqlite3_value_double(arguments[0]))
-            case SQLITE_BLOB:
-                let bytes: UnsafeRawBufferPointer = UnsafeRawBufferPointer(start: sqlite3_value_blob(arguments[0]), count: Int(sqlite3_value_bytes(arguments[0])))
-                guard let key: Database.Row.ID = try? Database.Connection.rowID(bytes) else { return sqlite3_result_null(context) }
-                text = key.text
-            case SQLITE_INTEGER: text = String(sqlite3_value_int64(arguments[0]))
-            default: return sqlite3_result_value(context, arguments[0])
+            if sqlite3_value_type(arguments[0]) == SQLITE_BLOB {
+                guard sqlite3_value_bytes(arguments[0]) == 16, let bytes: UnsafeRawPointer = sqlite3_value_blob(arguments[0]) else { return sqlite3_result_null(context) }
+                let text: String = UUID(uuid: bytes.loadUnaligned(as: uuid_t.self)).text
+                sqlite3_result_text(context, text, Int32(text.utf8.count), Database.Connection.transient)
+            } else {
+                sqlite3_result_text(context, sqlite3_value_text(arguments[0]), sqlite3_value_bytes(arguments[0]), Database.Connection.transient)
             }
-            sqlite3_result_text(context, text, Int32(text.utf8.count), Database.Connection.transient)
         }, nil, nil, nil)
         guard text == SQLITE_OK else { return text }
 
@@ -1770,7 +1741,7 @@ extension PredicateExpressions.SequenceContains: SQLExpression {
     fileprivate func sql(in query: inout PredicateSQL) throws -> String {
         let collation: String = PredicateSQL.collation(RHS.Output.self)
         if let list = (sequence as? any SQLExpression)?.constant, case .array(let constants) = list.json {
-            if let one: String = try query.isOne(element, of: constants, list.jsonb) { return one }
+            if let one: String = try query.isOne(element, of: constants) { return one }
             // `IN` never matches `NULL`, so a list holding `nil` tests for it on its own. The element is written, and
             // binds, once for each.
             let isNil: String = constants.contains(.null) ? "\(try query.sql(element)) IS NULL OR " : ""

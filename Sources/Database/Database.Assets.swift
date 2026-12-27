@@ -100,7 +100,7 @@ extension Database {
         static func folder(of id: Row.ID, in table: String) -> String {
             var digester: Digester = Digester()
             digester.combine(table)
-            digester.combine(id.text)
+            digester.combine(id)
             return digester.finalize().uuid.uuidString
         }
 
@@ -209,7 +209,7 @@ extension Database {
         static func note(_ path: String, of id: Row.ID, in table: String, at directory: URL) throws {
             let changes: URL = directory.appending(path: ".changes", directoryHint: .isDirectory)
             try FileManager.default.createDirectory(at: changes, withIntermediateDirectories: true)
-            let row: JSONRepresentation = .array([.string(table), id])
+            let row: JSONRepresentation = .array([.string(table), .string(id)])
             try Data(row.description.utf8).write(to: changes.appending(path: path.replacingOccurrences(of: "/", with: " ")), options: .atomic)
         }
     }
@@ -323,7 +323,7 @@ extension Database.Connection {
                 guard let data: Data = try? Data(contentsOf: note), case .array(let row)? = try? JSONRepresentation(parsing: String(decoding: data, as: UTF8.self)),
                       row.count == 2, case .string(let table) = row[0] else { continue }
                 do {
-                    if try fetch(id: row[1], in: table)?.assetPaths.contains(path) != true {
+                    if try fetch(id: Database.Row.ID(id: row[1]), in: table)?.assetPaths.contains(path) != true {
                         let file: URL = assetsDirectory.appending(path: path)
                         try? manager.removeItem(at: file)
                         let folder: String = file.deletingLastPathComponent().path(percentEncoded: false)

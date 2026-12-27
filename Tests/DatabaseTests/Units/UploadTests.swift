@@ -87,7 +87,7 @@ import Versioning
         let first: Database.Upload = try #require(try pending().first)
         app.insert(Author(id: 7, name: "Third"))
         try app.save()
-        inbox.insert(json: #"{"id":7,"name":"Elsewhere"}"#, id: .number("7"), tag: Data("2".utf8), type: "UploadTests.Author")
+        inbox.insert(json: #"{"id":7,"name":"Elsewhere"}"#, id: "7", tag: Data("2".utf8), type: "UploadTests.Author")
         try inbox.save()
         let again: Database.Upload = try #require(try pending().first)
         #expect(again.key == first.key)
@@ -129,7 +129,7 @@ import Versioning
     @Test func nothingIsLostOnTheWay() throws {
         let json: String = #"{"id":7,"name":"Jane","later":{"list":[1,null,true]},"big":18446744073709551615}"#
         let sent: Data = try JSONBEncoder().encode(parsing: json)
-        let row: Database.Row = Database.Row(id: .number("7"), schema: nil, modified: Date(), ours: sent, upload: Database.Row.Upload(key: UUID(), tag: nil, creates: true, sent: sent))
+        let row: Database.Row = Database.Row(id: "7", schema: nil, modified: Date(), ours: sent, upload: Database.Row.Upload(key: UUID(), tag: nil, creates: true, sent: sent))
         #expect(try Database.Upload(type: "Author", row: row)?.change == .insert(json: json))
     }
 
@@ -177,9 +177,9 @@ import Versioning
         let relationship: Database.Relationship = Database.Relationship(source: .init(type: "UploadTests.Book", id: book.id.uuidString), property: "author", target: .init(type: "UploadTests.Author", id: "7"))
         let again: Database.Relationship = Database.Relationship(source: relationship.source, property: "author", target: relationship.target, added: .distantPast)
         #expect(relationship.id == again.id)
-        try inbox.insert(json: JSONRepresentation(book).description, id: .string(book.id.uuidString), tag: tag, type: "UploadTests.Book")
-        inbox.insert(json: #"{"id":7,"name":"Jane"}"#, id: .number("7"), tag: tag, type: "UploadTests.Author")
-        try inbox.insert(json: JSONRepresentation(relationship).description, id: .string(relationship.id.uuidString), tag: tag, type: Database.Relationship.table)
+        try inbox.insert(json: JSONRepresentation(book).description, id: book.id.uuidString, tag: tag, type: "UploadTests.Book")
+        inbox.insert(json: #"{"id":7,"name":"Jane"}"#, id: "7", tag: tag, type: "UploadTests.Author")
+        try inbox.insert(json: JSONRepresentation(relationship).description, id: relationship.id.uuidString, tag: tag, type: Database.Relationship.table)
         try inbox.save()
         let fetched: Book = try #require(app.fetch(Book.self, id: book.id))
         #expect(app.fetch(fetched.author) == Author(id: 7, name: "Jane"))
@@ -188,7 +188,7 @@ import Versioning
     /// A record under a relationship's name that is not one is no relationship, rather than an error.
     @Test func whatIsNotARelationshipReadsAsNone() throws {
         let sent: Data = try JSONBEncoder().encode(parsing: "{}")
-        let row: Database.Row = Database.Row(id: .string("x"), schema: nil, modified: Date(), ours: sent, upload: Database.Row.Upload(key: UUID(), tag: nil, creates: true, sent: sent))
+        let row: Database.Row = Database.Row(id: "x", schema: nil, modified: Date(), ours: sent, upload: Database.Row.Upload(key: UUID(), tag: nil, creates: true, sent: sent))
         #expect(try #require(try Database.Upload(type: Database.Relationship.table, row: row)).relationship == nil)
     }
 }

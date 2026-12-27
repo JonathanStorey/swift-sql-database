@@ -70,7 +70,7 @@ extension Database {
             relationship = type == Relationship.table ? document.flatMap { (document: Data) -> Relationship? in try? JSONBDecoder().decode(Relationship.self, from: document) } : nil
             key = upload.key
             self.type = type
-            id = row.id.text
+            id = row.id
             assets = row.unsentAssets(in: assetsDirectory())
             pending = (id: row.id, upload: upload)
         }

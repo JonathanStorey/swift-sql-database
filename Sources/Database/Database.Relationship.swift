@@ -268,21 +268,6 @@ private extension String {
     }
 }
 
-extension Database.Row.ID {
-    /// The id as a relationship holds it: a `String` or `UUID` as it is, and any other id as its JSON, which no server can reorder
-    /// inside a text. A type's ids are all of one kind, so an `Int` 7 and a `String` "7" never meet.
-    var text: String {
-        if case .string(let text) = self { text } else { description }
-    }
-
-    /// The ids `text` may be of: what it is the JSON of, when it is a number, an object or an array, and the text itself, which
-    /// may look like one.
-    static func reading(_ text: String) -> [Database.Row.ID] {
-        guard Double(text) != nil || text.hasPrefix("{") || text.hasPrefix("["), let parsed: Database.Row.ID = try? Database.Row.ID(parsing: text) else { return [.string(text)] }
-        return [parsed, .string(text)]
-    }
-}
-
 extension Database.Relationship {
     /// Which value a relationship belongs to, shared by every copy of that value: empty until a context inserts or fetches it.
     final class Owner: Sendable {
@@ -482,10 +467,9 @@ extension Database.Connection {
     /// How many values in `table` a property that refers to many shows, as ``targets(of:inverse:)`` finds them. One whose value has not
     /// arrived does not count.
     ///
-    /// SQLite counts them in one query, unless a draft changes the relationships, or the ids are not `isText`, as a `String` and a
-    /// `UUID` are: then a relationship's text does not say which key it is of.
-    mutating func count(of place: Database.Place, inverse: Database.Side?, in table: String, isText: Bool) throws -> Int {
-        guard isText, isDrafts, !changed.contains(Database.Relationship.table) else { return try count(ids: targets(of: place, inverse: inverse), in: table) }
+    /// SQLite counts them in one query, unless a draft changes the relationships.
+    mutating func count(of place: Database.Place, inverse: Database.Side?, in table: String) throws -> Int {
+        guard isDrafts, !changed.contains(Database.Relationship.table) else { return try count(ids: targets(of: place, inverse: inverse), in: table) }
         guard try statement(ifTablesExist: Database.Relationship.queries[0].saved) != nil else { return 0 }
         let isRanked: Bool = inverse?.isToOne == true
         let found: String = Database.Relationship.queries.prefix(inverse == nil ? 1 : 2).map { (queries: Database.Relationship.Queries) -> String in
@@ -515,15 +499,14 @@ extension Database.Connection {
         for (type, id): (String, Database.Row.ID) in contested {
             // Edited elsewhere and deleted here: the app has yet to say which it is.
             guard let value: Database.Row = try fetch(id: id, in: type), value.value == nil, value.needsMerge else { continue }
-            let text: String = id.text
             // Deleted with the value or after it, as one the app removed before did not end with it.
             let ended: [Database.Relationship.Undated] = try relationships(Database.Relationship.deleted) { (statement: OpaquePointer) -> Int32 in
-                var code: Int32 = sqlite3_bind_text(statement, 1, text, Int32(text.utf8.count), Self.transient)
+                var code: Int32 = sqlite3_bind_text(statement, 1, id, Int32(id.utf8.count), Self.transient)
                 if code == SQLITE_OK { code = sqlite3_bind_text(statement, 2, type, Int32(type.utf8.count), Self.transient) }
                 return code == SQLITE_OK ? sqlite3_bind_int64(statement, 3, Int64((value.modified.timeIntervalSince1970 * 1000).rounded())) : code
             }
             for relationship: Database.Relationship.Undated in ended {
-                guard let stored: Database.Row = try fetch(id: .string(relationship.id.text), in: table) else { continue }
+                guard let stored: Database.Row = try fetch(id: relationship.id.text, in: table) else { continue }
                 var kept: Database.Row = stored
                 kept.ours = nil
                 kept.base = nil
@@ -536,20 +519,17 @@ extension Database.Connection {
             guard let relationship: Database.Relationship = try? JSONBDecoder().decode(Database.Relationship.self, from: value) else { continue }
             // Deleted elsewhere, and edited here: the app has yet to say which it is.
             let values: [Database.Row] = try [relationship.source, relationship.target].compactMap { (end: Database.Relationship.End) throws -> Database.Row? in
-                for id: Database.Row.ID in Database.Row.ID.reading(end.id) {
-                    if let row: Database.Row = try fetch(id: id, in: end.type), row.value != nil { return row }
-                }
-                return nil
+                try fetch(id: end.id, in: end.type).flatMap { (row: Database.Row) -> Database.Row? in row.value == nil ? nil : row }
             }
             guard values.count == 2, values.contains(where: { (row: Database.Row) -> Bool in row.theirs == nil && row.needsMerge }) else { continue }
-            let id: Database.Row.ID = .string(relationship.id.text)
+            let id: Database.Row.ID = relationship.id.text
             try merge(Database.Row(id: id, schema: nil, modified: Date(), ours: JSONBEncoder().encode(relationship)), over: fetch(id: id, in: table), into: table, using: Database.Relationship.schema)
             returned.append(id)
         }
         // An edit made here since keeps a value the server deleted.
         for (type, id): (String, Database.Row.ID) in deleted where try hasValue(id: id, in: type) != true {
-            for relationship: Database.Relationship.Undated in try relationships(touching: Database.Relationship.End(type: type, id: id.text)) {
-                guard let stored: Database.Row = try fetch(id: .string(relationship.id.text), in: table), let value: Data = stored.value else { continue }
+            for relationship: Database.Relationship.Undated in try relationships(touching: Database.Relationship.End(type: type, id: id)) {
+                guard let stored: Database.Row = try fetch(id: relationship.id.text, in: table), let value: Data = stored.value else { continue }
                 try merge(Database.Row(id: stored.id, schema: nil, modified: Date(), ours: Database.Row.tombstone, base: value), over: stored, into: table, using: Database.Relationship.schema)
             }
         }
@@ -594,13 +574,6 @@ extension Database.Connection {
             guard let inverse: String = declared.inverse, let answer: Database.RelationshipProperties.Value = properties(of: declared.target)[inverse] else { return nil }
             return (end: relationship.source, rule: answer.deleteRule)
         }
-        /// The first row of the value at `end` that `isFound` accepts.
-        func row(of end: End, where isFound: (Database.Row) -> Bool) throws -> Database.Row? {
-            for id: Database.Row.ID in Database.Row.ID.reading(end.id) {
-                if let row: Database.Row = try fetch(id: id, in: end.type), isFound(row) { return row }
-            }
-            return nil
-        }
         /// Deletes the value `stored` holds, if any, as a save of its deletion does.
         func delete(_ stored: Database.Row, using schema: Database.Schema) throws {
             guard let value: Data = stored.value else { return }
@@ -612,7 +585,7 @@ extension Database.Connection {
         func deleteEnded() throws {
             guard !ended.isEmpty else { return }
             for id: UUID in ended {
-                if let stored: Database.Row = try fetch(id: .string(id.text), in: table) { try delete(stored, using: Database.Relationship.schema) }
+                if let stored: Database.Row = try fetch(id: id.text, in: table) { try delete(stored, using: Database.Relationship.schema) }
             }
             ended.removeAll()
         }
@@ -635,10 +608,10 @@ extension Database.Connection {
         var isHere: [End: Bool] = [:]
         for (index, id): (Int, Database.Row.ID) in (added + arrived).enumerated() {
             // One deleted here, or that a server wrote and does not read as a relationship, is none.
-            guard let relationship: Database.Relationship.Undated = try relationships(Database.Relationship.identified, bind: { (statement: OpaquePointer) throws -> Int32 in try Self.bind(id, to: statement, at: 1) }).first else { continue }
+            guard let relationship: Database.Relationship.Undated = try relationships(Database.Relationship.identified, bind: { (statement: OpaquePointer) -> Int32 in Self.bind(id, to: statement, at: 1) }).first else { continue }
             let isWhole: Bool = try index >= added.count || [relationship.source, relationship.target].allSatisfy { (end: End) throws -> Bool in
                 if let isKnown: Bool = isHere[end] { return isKnown }
-                let isValue: Bool = try Database.Row.ID.reading(end.id).contains { (key: Database.Row.ID) throws -> Bool in try hasValue(id: key, in: end.type) == true }
+                let isValue: Bool = try hasValue(id: end.id, in: end.type) == true
                 isHere[end] = isValue
                 return isValue
             }
@@ -652,13 +625,13 @@ extension Database.Connection {
         // Every value deleted, in the order found, each followed by those its rules delete.
         var gone: [(end: End, order: Int)] = []
         for (type, id): (String, Database.Row.ID) in deleted where try hasValue(id: id, in: type) != true {
-            gone.append((end: End(type: type, id: id.text), order: history.changes[type]?[id.text]?.order ?? .max))
+            gone.append((end: End(type: type, id: id), order: history.changes[type]?[id]?.order ?? .max))
         }
         /// Deletes the value at `end` for a rule set off at `order`, so that its own rules run next.
         func delete(_ end: End, at order: Int) throws {
             // Inferred with the type whose rule this is.
             guard let schema: Database.Schema = types[end.type] else { return }
-            guard let stored: Database.Row = try row(of: end, where: { (row: Database.Row) -> Bool in row.value != nil }) else { return }
+            guard let stored: Database.Row = try fetch(id: end.id, in: end.type), stored.value != nil else { return }
             // One a server sent under another record's name cannot be deleted. It stays, waiting for the app, rather than fail the save.
             do { try delete(stored, using: schema) } catch is Database.Failure { return }
             gone.append((end: end, order: order))

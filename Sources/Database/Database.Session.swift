@@ -89,7 +89,7 @@ extension Database {
                     answered.all += 1
                     answered.settled += 1
                 case .removal(let value?):
-                    conflicts[value.type] = conflicts[value.type]?.filter { (conflict: (key: Row.ID, value: Data?)) -> Bool in conflict.key.text != value.id }
+                    conflicts[value.type] = conflicts[value.type]?.filter { (conflict: (key: Row.ID, value: Data?)) -> Bool in conflict.key != value.id }
                 case .removal(nil):
                     conflicts = [:]
                 case .download, .replacement:
@@ -221,29 +221,6 @@ extension Database.Context {
 }
 
 extension Database.Connection {
-    /// The id that `text`, a server's spelling of it, is of: one kind for every value of a type, but `"7"` may be the number or
-    /// the string. The value's own `id` tells, then the row already kept, then the other ids of the type, then any field that
-    /// holds it. A computed id that none of them tells is taken for a number until ``reconcile(_:)`` knows its type.
-    mutating func id(_ text: String, of value: Data? = nil, in table: String) throws -> Database.Row.ID {
-        let ids: [Database.Row.ID] = Database.Row.ID.reading(text)
-        guard ids.count > 1 else { return ids[0] }
-        var fields: [(key: String, value: JSONRepresentation)] = []
-        if let value, case .object(let object) = try JSONBDecoder().decode(JSONRepresentation.self, from: value) { fields = Array(object) }
-        if let id: Database.Row.ID = fields.first(where: { $0.key == "id" })?.value, ids.contains(id) { return id }
-        if let kept: Database.Row.ID = try ids.first(where: { (id: Database.Row.ID) throws -> Bool in try hasValue(id: id, in: table) != nil }) { return kept }
-        if let statement: OpaquePointer = try statement(ifTablesExist: #"SELECT id FROM main."\#(table)" LIMIT 1"#) {
-            defer { sqlite3_reset(statement) }
-            if sqlite3_step(statement) == SQLITE_ROW {
-                if case .string = try Self.rowID(statement, 0) { return .string(text) }
-                return ids[0]
-            }
-        }
-        if let id: Database.Row.ID = fields.first(where: { ids.contains($0.value) })?.value { return id }
-        // `"2.10"` is no longer itself once a number.
-        if case .number = ids[0], Int(text) == nil { return .string(text) }
-        return ids[0]
-    }
-
     /// What changes when `targets` are all the server lists for `property` of `source`: the id of each relationship to insert, with
     /// its JSONB, or to delete, with none. Those made here that it never had are not among them.
     mutating func replacing(_ property: String, of source: Database.Relationship.End, with targets: [Database.Relationship.End], added: Date) throws -> [(id: Database.Row.ID, theirs: Data?)] {
@@ -251,12 +228,12 @@ extension Database.Connection {
         for (index, target): (Int, Database.Relationship.End) in targets.enumerated() {
             // A millisecond apart, as a `@References` is in the order they were added.
             let relationship: Database.Relationship = Database.Relationship(source: source, property: property, target: target, added: added.addingTimeInterval(Double(index) / 1000))
-            let id: Database.Row.ID = .string(relationship.id.uuidString)
+            let id: Database.Row.ID = relationship.id.text
             // One it had stays as it is, but for the tag, which is now that of this version.
             changes.append((id: id, theirs: try fetch(id: id, in: Database.Relationship.table)?.theirs ?? JSONBEncoder().encode(relationship)))
         }
         for relationship: Database.Relationship.Undated in try relationships(of: source, property: property) where !targets.contains(relationship.target) {
-            let id: Database.Row.ID = .string(Database.Relationship(source: source, property: property, target: relationship.target).id.uuidString)
+            let id: Database.Row.ID = Database.Relationship(source: source, property: property, target: relationship.target).id.text
             if try fetch(id: id, in: Database.Relationship.table)?.theirs != nil { changes.append((id: id, theirs: nil)) }
         }
         return changes
@@ -327,7 +304,7 @@ extension Database.Connection {
                 guard let statement: OpaquePointer = try self.statement(ifTablesExist: sql + condition) else { break }
                 defer { sqlite3_reset(statement); sqlite3_clear_bindings(statement) }
                 if let row {
-                    let bound: Int32 = try Self.bind(row.id, to: statement, at: 1)
+                    let bound: Int32 = Self.bind(row.id, to: statement, at: 1)
                     guard bound == SQLITE_OK else { throw DatabaseError(code: bound, handle: handle) }
                 }
                 let stepped: Int32 = sqlite3_step(statement)

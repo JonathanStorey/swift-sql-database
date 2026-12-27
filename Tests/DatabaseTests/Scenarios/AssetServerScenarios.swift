@@ -390,7 +390,7 @@ extension Scenarios {
             try await Scenarios.play {
                 let database: Database = try Database()
                 let session: Database.Session = Database.Session(database)
-                let name: String = Database.Assets.folder(of: .string("p1"), in: Database.tableName(for: Page.self)) + "/" + Data([1]).assetName
+                let name: String = Database.Assets.folder(of: "p1", in: Database.tableName(for: Page.self)) + "/" + Data([1]).assetName
                 let other: URL = try file(Data([2]))
                 try await session.transaction { (batch: inout Database.Batch) throws -> Void in
                     batch.insert(json: #"{"id":"p1","title":"A","scan":"\#(name)"}"#, type: Database.tableName(for: Page.self), id: "p1", tag: Data([1]), assets: ["scan": other, "drawing": other])
@@ -415,7 +415,7 @@ extension Scenarios {
                 let type: String = Database.tableName(for: Page.self)
                 let scan: URL = try file(Data([1]))
                 @Sendable func json(_ id: String) -> String {
-                    #"{"id":"\#(id)","title":"","scan":"\#(Database.Assets.folder(of: .string(id), in: type))/\#(Data([1]).assetName)"}"#
+                    #"{"id":"\#(id)","title":"","scan":"\#(Database.Assets.folder(of: id, in: type))/\#(Data([1]).assetName)"}"#
                 }
                 try await session.transaction { (batch: inout Database.Batch) throws -> Void in
                     batch.insert(json: json("p1"), type: type, id: "p1", tag: Data([1]), assets: ["scan": scan])

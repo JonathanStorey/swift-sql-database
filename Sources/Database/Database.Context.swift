@@ -6,6 +6,7 @@ import CSQLite
 public import Foundation
 public import Observation
 import Synchronization
+import Versioning
 
 extension Database {
     /// A scratchpad of uncommitted changes to a database, as SwiftData's `ModelContext` is to its container.
@@ -298,7 +299,7 @@ extension Database.Context {
         do {
             guard !schema.relationships.isEmpty else { return (id: id, ours: try JSONBEncoder(assets: schema.assets).encode(value)) }
             // Encoding tells each relationship which value it belongs to.
-            let scope: Database.Relationship.Scope = Database.Relationship.Scope(value: (type: schema.table, id: id.text, types: learned.types))
+            let scope: Database.Relationship.Scope = Database.Relationship.Scope(value: (type: schema.table, id: id, types: learned.types))
             let ours: Data = try Database.Relationship.Scope.$current.withValue(scope) { () throws -> Data in try JSONBEncoder(assets: schema.assets).encode(value) }
             return (id: id, ours: ours)
         } catch {
@@ -357,7 +358,7 @@ extension Database.Context {
             return value
         }
         // Decoded here from the row's bytes alone, so nothing else holds it, which the compiler cannot see through a closure.
-        nonisolated(unsafe) let value: T? = Database.Relationship.Scope.$current.withValue(Database.Relationship.Scope(value: (type: schema.table, id: key.text, types: drafts.types), isDecoding: true)) { () -> T? in
+        nonisolated(unsafe) let value: T? = Database.Relationship.Scope.$current.withValue(Database.Relationship.Scope(value: (type: schema.table, id: key, types: drafts.types), isDecoding: true)) { () -> T? in
             draft == nil ? row.read(type, using: schema) : try? row.decode(type, assets: schema.assets)
         }
         return value
@@ -419,8 +420,12 @@ extension Database.Context {
             }
             var failures: [T.ID: Database.Failure] = [:]
             for (key, failure): (Database.Row.ID, Database.Failure) in found {
-                guard let id: T.ID = try? JSONBDecoder().decode(T.ID.self, from: JSONBEncoder().encode(key)) else { continue }
-                failures[id] = failure
+                // Text for a type whose id is, and otherwise the JSON it spells.
+                for json: JSONRepresentation in [.string(key), try? JSONRepresentation(parsing: key)].compactMap(\.self) {
+                    guard let id: T.ID = try? JSONBDecoder().decode(T.ID.self, from: JSONBEncoder().encode(json)) else { continue }
+                    failures[id] = failure
+                    break
+                }
             }
             return failures
         }
@@ -434,9 +439,10 @@ extension Database.Context {
     ///
     /// The database filters and sorts drafts together with the last commit. Unreadable rows
     /// are skipped and do not consume the limit. Values that sort the same come in the order
-    /// the database keeps their ids: numbers by value, a `UUID` by its bytes, other text by its UTF-8 bytes, which is not
-    /// always `String`'s order for text beyond ASCII; without `sort`, in no set order. The container is read in one snapshot, through its file attached
-    /// read-only, so the query never waits on its writer, as ``fetch(_:id:)`` does not.
+    /// the database keeps their ids: integers by value, those a `String` spells too, then other text by its UTF-8 bytes, which
+    /// is not always `String`'s order for text beyond ASCII, and a `UUID` by its bytes. Without `sort`, they come in no set order.
+    /// The container is read in one snapshot, through its file attached read-only, so the query never waits on its writer, as
+    /// ``fetch(_:id:)`` does not.
     ///
     /// Lists and counts reuse pending server merges in memory until the container commits. Drafts take priority.
     ///
@@ -593,7 +599,7 @@ extension Database.Context {
                 // Deleted here and not saved since. A deletion a save refused is made afresh below, as the insert is the app's answer
                 // to keep the value.
                 if let change, change.isDeletion, ours != Database.Row.tombstone, schema.table != Database.Relationship.table {
-                    try endRelationships(of: Database.Relationship.End(type: schema.table, id: id.text), as: schema, deletedAt: change.order, drafts: &drafts)
+                    try endRelationships(of: Database.Relationship.End(type: schema.table, id: id), as: schema, deletedAt: change.order, drafts: &drafts)
                 }
                 return
             }

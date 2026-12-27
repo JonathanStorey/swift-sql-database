@@ -58,7 +58,7 @@ import Versioning
                 drafted.body = "Drafted"
                 context.insert(drafted)
             }
-            #expect(try context.drafts.fetch(id: .string("n1"), in: "Note")?.base == (try JSONBEncoder().encode(note)))
+            #expect(try context.drafts.fetch(id: "n1", in: "Note")?.base == (try JSONBEncoder().encode(note)))
             // The draft stays isolated until save merges the committed title.
             #expect(context.fetch(Note.self, id: "n1") == Note(id: "n1", title: "Title", body: "Drafted"))
             try context.save()
@@ -99,11 +99,11 @@ import Versioning
         try ReadingTests.onDisk { (database: Database) throws -> Void in
             // Stored as it arrives, with no schema.
             let inbox: Inbox = Inbox(database)
-            inbox.insert(json: #"{"id":"n1","title":"Title","body":"","likes":0}"#, id: .string("n1"), tag: TestServer.tag(1), type: TestServer.table)
+            inbox.insert(json: #"{"id":"n1","title":"Title","body":"","likes":0}"#, id: "n1", tag: TestServer.tag(1), type: TestServer.table)
             try inbox.save()
             let context: Database.Context = Database.Context(database)
             #expect(context.fetch(Note.self, id: "n1") == Note(id: "n1", title: "Title"))
-            #expect(try database.fetch(id: .string("n1"), in: TestServer.table)?.schema == nil)
+            #expect(try database.fetch(id: "n1", in: TestServer.table)?.schema == nil)
         }
     }
 

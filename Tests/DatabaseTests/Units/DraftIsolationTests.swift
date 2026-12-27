@@ -17,7 +17,7 @@ import Versioning
             held.title = "draft"
             held.likes.rawValue += 1
             editor.insert(held)
-            let before = try editor.drafts.fetch(id: .string("n1"), in: "Note")
+            let before = try editor.drafts.fetch(id: "n1", in: "Note")
             peer.insert(Note(id: "n1", title: "original", body: "remote", likes: 2))
             try peer.save()
 
@@ -33,7 +33,7 @@ import Versioning
                     #expect(editor.fetchCount(Note.self, where: #Predicate { $0.body == "remote" }) == 0)
                 }
             }
-            #expect(try editor.drafts.fetch(id: .string("n1"), in: "Note") == before)
+            #expect(try editor.drafts.fetch(id: "n1", in: "Note") == before)
             held.title = "final"
             editor.insert(held)
             var expected = merged
@@ -66,14 +66,14 @@ import Versioning
         editor.insert(note)
         peer.delete(Note.self, id: note.id)
         try peer.save()
-        let deletion = try db.fetch(id: .string("n1"), in: "Note")
+        let deletion = try db.fetch(id: "n1", in: "Note")
         #expect((deletion != nil) == synced)
         #expect(editor.fetchCount(Note.self) == 1)
         #expect(editor.fetch(Note.self) == [note])
         #expect(editor.fetch(Note.self, id: note.id) == note)
         try editor.save()
         #expect(peer.fetch(Note.self, id: note.id) == (edited ? note : nil))
-        if !edited { #expect(try db.fetch(id: .string("n1"), in: "Note") == deletion) }
+        if !edited { #expect(try db.fetch(id: "n1", in: "Note") == deletion) }
     }
 
     @Test func draftIgnoresPeerUntilRollback() throws {
@@ -156,10 +156,10 @@ extension DraftIsolationTests {
         var held: Note = try #require(editor.fetch(Note.self, id: "n1"))
         peer.insert(Note(id: "n1", title: "old", body: "remote"))
         try peer.save()
-        #expect(try editor.drafts.fetch(id: .string("n1"), in: "Note") == nil)
+        #expect(try editor.drafts.fetch(id: "n1", in: "Note") == nil)
         held.title = "mine"
         editor.insert(held)
-        let draft: Database.Row = try #require(try editor.drafts.fetch(id: .string("n1"), in: "Note"))
+        let draft: Database.Row = try #require(try editor.drafts.fetch(id: "n1", in: "Note"))
         let base: Note = try JSONBDecoder().decode(Note.self, from: #require(draft.base))
         #expect(base.body == "remote")
         try editor.save()

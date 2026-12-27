@@ -18,7 +18,7 @@ extension Scenarios {
 
         /// Where `database` keeps a file with `bytes` for the page with `id`.
         private func place(_ bytes: Data, of id: String = "p1", in database: Database) throws -> URL {
-            try #require(database.assetsDirectory).appending(path: Database.Assets.folder(of: .string(id), in: Self.table) + "/" + bytes.assetName)
+            try #require(database.assetsDirectory).appending(path: Database.Assets.folder(of: id, in: Self.table) + "/" + bytes.assetName)
         }
 
         private func isKept(_ bytes: Data, of id: String = "p1", in database: Database) throws -> Bool {
@@ -53,7 +53,7 @@ extension Scenarios {
                 fields[property] = try place.assetPath(in: #require(database.assetsDirectory))
             }
             let inbox: Inbox = Inbox(database)
-            try inbox.insert(json: String(decoding: JSONEncoder().encode(fields), as: UTF8.self), id: .string(id), tag: Data([tag]), type: Self.table)
+            try inbox.insert(json: String(decoding: JSONEncoder().encode(fields), as: UTF8.self), id: id, tag: Data([tag]), type: Self.table)
             try inbox.save()
         }
 
@@ -163,7 +163,7 @@ extension Scenarios {
                 #expect(saved.scan == Data([1]))
                 #expect(context.fetch(Page.self, id: "p2")?.title == "New", "Other values are not held up.")
                 #expect(context.failures(of: Page.self) == ["p1": .missingFile])
-                #expect(try context.container.fetchPending().map(\.row.id) == [.string("p2")], "It waits for the app.")
+                #expect(try context.container.fetchPending().map(\.row.id) == ["p2"], "It waits for the app.")
 
                 // The user picks another file.
                 try edit(context) { $0.scan = Data([2]) }
@@ -199,7 +199,7 @@ extension Scenarios {
                 try context.save()
                 #expect(context.failures(of: Page.self).isEmpty)
                 #expect(context.fetch(Page.self, id: "p3")?.scan == Data([3]))
-                #expect(try context.container.fetchPending().allSatisfy { $0.row.id != .string("p3") }, "Nothing changed for the server.")
+                #expect(try context.container.fetchPending().allSatisfy { $0.row.id != "p3" }, "Nothing changed for the server.")
             }
         }
 
@@ -459,7 +459,7 @@ extension Scenarios {
                     for (id, isMoved): (String, Bool) in [("p1", false), ("p1", true), ("p2", true)] {
                         let bytes: Data = Data([8, isMoved ? 1 : 0])
                         let place: URL = try place(bytes, of: id, in: database)
-                        try Database.Assets.note(#require(place.assetPath(in: directory)), of: .string(id), in: Self.table, at: directory)
+                        try Database.Assets.note(#require(place.assetPath(in: directory)), of: id, in: Self.table, at: directory)
                         guard isMoved else { continue }
                         try FileManager.default.createDirectory(at: place.deletingLastPathComponent(), withIntermediateDirectories: true)
                         try bytes.write(to: place)

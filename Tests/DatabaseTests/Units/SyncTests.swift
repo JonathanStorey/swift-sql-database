@@ -23,7 +23,7 @@ import Versioning
 
     let original: Tally = Tally(id: 1, title: "Title", views: Tally.Views(rawValue: 3))
     let table: String = Database.tableName(for: Tally.self)
-    let key: Database.Row.ID = .number("1")
+    let key: Database.Row.ID = "1"
 
     /// The JSON text a server would hand back for `value`: this app's own JSONB as text.
     func json<T: Encodable>(_ value: T) throws -> String {
@@ -37,7 +37,7 @@ import Versioning
     func download(_ value: Tally?, tag: UInt8, in database: Database) throws {
         try receive(in: database) { (inbox: Inbox) -> Void in
             if let value {
-                try inbox.insert(json: json(value), id: .number(String(value.id)), tag: Data([tag]), type: table)
+                try inbox.insert(json: json(value), id: String(value.id), tag: Data([tag]), type: table)
             } else {
                 inbox.delete(id: key, tag: Data([tag]), type: table)
             }
@@ -104,7 +104,7 @@ import Versioning
     @Test func theAppsOwnJSONComesBackAsTheSameBytes() throws {
         let database: Database = try Database()
         let person: Person = DatabaseTests.person
-        let id: Database.Row.ID = try JSONRepresentation(person.id)
+        let id: Database.Row.ID = try Database.Row.ID(id: person.id)
         try receive(in: database) { (inbox: Inbox) -> Void in
             try inbox.insert(json: json(person), id: id, tag: Data([1]), type: "Person")
         }
@@ -129,18 +129,18 @@ import Versioning
         let database: Database = try Database()
         let text: String = #"{"id":1,"name":"Urgent","color":"red"}"#
         try receive(in: database) { (inbox: Inbox) -> Void in
-            inbox.insert(json: text, id: .number("1"), tag: Data([1]), type: "Label")
+            inbox.insert(json: text, id: "1", tag: Data([1]), type: "Label")
         }
-        let row: Database.Row = try #require(try database.fetch(id: .number("1"), in: "Label"))
+        let row: Database.Row = try #require(try database.fetch(id: "1", in: "Label"))
         #expect(try row.json == text)
     }
 
     @Test func invalidJSONIsAFailureOnItsRow() throws {
         let database: Database = try Database()
         try receive(in: database) { (inbox: Inbox) -> Void in
-            inbox.insert(json: #"{"id":"#, id: .number("1"), tag: Data([1]), type: "Label")
+            inbox.insert(json: #"{"id":"#, id: "1", tag: Data([1]), type: "Label")
         }
-        #expect(try database.fetch(id: .number("1"), in: "Label")?.failure == .invalidData)
+        #expect(try database.fetch(id: "1", in: "Label")?.failure == .invalidData)
     }
 
     @Test func unsafeTableNamesThrow() throws {
@@ -148,12 +148,12 @@ import Versioning
         for name: String in ["", #"Tally" ; DROP TABLE "Tally"#, "sqlite_master", "SQLITE_extra", "nul\0l"] {
             #expect(throws: DatabaseError.self) {
                 try receive(in: database) { (inbox: Inbox) -> Void in
-                    inbox.insert(json: "{}", id: .number("1"), tag: Data([1]), type: name)
+                    inbox.insert(json: "{}", id: "1", tag: Data([1]), type: name)
                 }
             }
             #expect(throws: DatabaseError.self) {
                 try receive(in: database) { (inbox: Inbox) -> Void in
-                    inbox.delete(id: .number("1"), tag: Data([1]), type: name)
+                    inbox.delete(id: "1", tag: Data([1]), type: name)
                 }
             }
         }
@@ -431,9 +431,9 @@ import Versioning
         stuck.failure = .recordTooLarge
         try database.insert(stuck, into: table)
 
-        #expect(try pending(in: database).map { $0.row.id } == [.number("2"), .number("3"), .number("1")])
+        #expect(try pending(in: database).map { $0.row.id } == ["2", "3", "1"])
         #expect(try pending(in: database).map { $0.type } == [table, "Label", table])
-        #expect(try pending(limit: 2, in: database).map { $0.row.id } == [.number("2"), .number("3")])
+        #expect(try pending(limit: 2, in: database).map { $0.row.id } == ["2", "3"])
     }
 
     @Test func aKnownTypeMergesAsItDownloads() throws {
@@ -524,10 +524,10 @@ import Versioning
         try receive(in: database) { (inbox: Inbox) -> Void in
             try inbox.insert(.recordTooLarge, for: sent, type: table)
             // A row that is not there is left alone.
-            try inbox.insert(.recordTooLarge, for: Database.Row(id: .number("2"), schema: nil, modified: Date(), upload: missing), type: table)
+            try inbox.insert(.recordTooLarge, for: Database.Row(id: "2", schema: nil, modified: Date(), upload: missing), type: table)
         }
         #expect(try stored(in: database)?.failure == .recordTooLarge)
-        #expect(try database.fetch(id: .number("2"), in: table) == nil)
+        #expect(try database.fetch(id: "2", in: table) == nil)
         #expect(try pending(in: database).isEmpty)
         // Writing the value again clears it.
         var edited: Tally = original
@@ -598,12 +598,12 @@ import Versioning
         second.id = 2
         try receive(in: database) { (inbox: Inbox) -> Void in
             try inbox.insert(json: json(original), id: key, tag: Data([1]), type: table)
-            inbox.insert(json: #"{"id":"#, id: .number("3"), tag: Data([1]), type: table)
-            try inbox.insert(json: json(second), id: .number("2"), tag: Data([1]), type: table)
+            inbox.insert(json: #"{"id":"#, id: "3", tag: Data([1]), type: table)
+            try inbox.insert(json: json(second), id: "2", tag: Data([1]), type: table)
         }
         #expect(try stored(in: database) != nil)
-        #expect(try database.fetch(id: .number("2"), in: table) != nil)
-        #expect(try database.fetch(id: .number("3"), in: table)?.failure == .invalidData)
+        #expect(try database.fetch(id: "2", in: table) != nil)
+        #expect(try database.fetch(id: "3", in: table)?.failure == .invalidData)
     }
 
     @Test func savingToAClosedDatabaseThrowsADatabaseError() throws {
@@ -636,7 +636,7 @@ extension SyncTests {
         try database.learn(ComputedRecord.self)
         let inbox: Inbox = Inbox(database)
         for key: String in ["record-a", "record-b"] {
-            inbox.insert(json: #"{"remote_key":"a"}"#, id: .string(key), tag: Data([1]), type: table)
+            inbox.insert(json: #"{"remote_key":"a"}"#, id: key, tag: Data([1]), type: table)
         }
         try inbox.save()
         #expect(context.fetch(ComputedRecord.self).map(\.id) == ["record-a"])

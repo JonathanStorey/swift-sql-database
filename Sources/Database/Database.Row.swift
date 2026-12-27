@@ -25,9 +25,9 @@ extension Database {
     /// A context's drafts have the same shape: `ours` is the app's edit, and `base` the container's value it is based
     /// on, nil when there was none; `theirs` and `tag` stay nil.
     struct Row: Sendable, Hashable, Identifiable {
-        /// The value's id in its canonical JSON form: the scalar `JSONEncoder` writes (a number or a string), so
-        /// rows written from raw data and from a value produce the same key. Composite ids are objects or arrays.
-        typealias ID = JSONRepresentation
+        /// The value's id as text, as a server and a relationship spell it: a `String` as it is, a `UUID` as its `uuidString`, and
+        /// any other id as its JSON. So `7` and `"7"` are one key, and no type is needed to find a row. See ``Swift/String/init(id:)``.
+        typealias ID = String
 
         /// What `ours` holds for a deletion made here: JSONB `null`, one byte no value encodes to, so a deletion is
         /// never mistaken for no change.
@@ -207,17 +207,29 @@ extension Database.Row {
     }
 }
 
-extension JSONRepresentation {
-    /// The key a row keeps for a value's `id`: the same JSON as ``init(_:)``, built directly for a `UUID`, the one
-    /// common id type the encoder is slow for. `String` and `Int` ids are already nearly free through the encoder,
-    /// and a cast for each would cost more than it saves.
+extension Database.Row.ID {
+    /// The key of the value whose `id` this is.
     ///
-    ///     let key: Database.Row.ID = try Database.Row.ID(id: person.id)   // .string("E621E1F8-…")
+    ///     let key: Database.Row.ID = try Database.Row.ID(id: person.id)   // "E621E1F8-…"
     ///
     /// The type is compared rather than cast: a failed `as? UUID` costs more than an `Int` id's whole encoding.
     init<T: Encodable>(id: T) throws {
-        guard T.self == UUID.self else { try self.init(id); return }
-        self = .string((id as! UUID).text)
+        if T.self == String.self {
+            self = id as! String
+        } else if T.self == UUID.self {
+            self = (id as! UUID).text
+        } else {
+            self.init(id: try JSONRepresentation(id))
+        }
+    }
+
+    /// The key of the value whose id is written as `json`. A number is spelled one way whatever wrote it, so `7.0` is `7`.
+    init(id json: JSONRepresentation) {
+        switch json {
+        case .string(let text): self = text
+        case .number(let text) where Int64(text) == nil: self = Decimal(string: text)?.description ?? text
+        default: self = json.description
+        }
     }
 
     /// The key for `id`, the id of a value of `type`, as ``init(id:)`` makes it, for a context's operations, which

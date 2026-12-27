@@ -34,7 +34,7 @@ extension Scenarios {
             for change: (key: TestServer.Key, record: TestServer.Record) in page.changes {
                 guard let json: String = change.record.json else { continue }
                 let row: Database.Row = Database.Row(
-                    id: .string(change.key.id), schema: nil, modified: Date(),
+                    id: change.key.id, schema: nil, modified: Date(),
                     theirs: try JSONBEncoder().encode(parsing: json), tag: TestServer.tag(change.record.version)
                 )
                 try connection.insert(row, into: change.key.type)

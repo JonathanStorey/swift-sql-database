@@ -16,7 +16,7 @@ import Versioning
         let note = Note(id: "n1", title: "First")
         database.mainContext.insert(note)
         try database.mainContext.save()
-        let key = Database.Row.ID.string(note.id)
+        let key: Database.Row.ID = note.id
         let stored = try #require(try database.fetch(id: key, in: schema.table))
         try database.transaction { connection in
             let sql = """
@@ -319,12 +319,13 @@ import Versioning
         let reopened = try Database(at: url)
         let context = reopened.mainContext
         let listed = context.fetch(UnsignedRecord.self, sortedBy: [SortDescriptor(\.value)])
-        #expect(listed.map(\.id) == ids)
+        // Ties come by key: what fits an INTEGER by value, then the rest as text.
+        #expect(listed.map(\.id) == ([0, boundary, .max - 1, .max, boundary + 1, boundary + 2] as [UInt64]))
         let pending = try context.container.fetchPending()
         #expect(pending.count == ids.count)
         for item in pending {
             let record = try item.row.decode(UnsignedRecord.self)
-            #expect(item.row.id == .number(String(record.id)))
+            #expect(item.row.id == String(record.id))
         }
         context.insert(UnsignedRecord(id: .max, value: 2))
         context.delete(UnsignedRecord.self, id: .max - 1)
@@ -352,16 +353,14 @@ import Versioning
     }
 
     /// A UUID id, as `uuidString` spells it, is keyed by its 16 bytes and read back as the same string. Any other
-    /// spelling stays text, and a composite id never shares a UUID key's length.
+    /// spelling stays text, as a composite id does.
     @Test func uuidKeysAreSixteenBytes() throws {
         let database: Database = try Database()
         let person: Person = DatabaseTests.person
         database.mainContext.insert(person)
         try database.mainContext.save()
-        let lowercase: Database.Row.ID = .string(UUID().uuidString.lowercased())
-        // {"a":"12345678"}: a 5-byte header, 2 bytes of key, 9 of value, 16 in all as the encoder writes it.
-        let composite: Database.Row.ID = .object([(key: "a", value: .string("12345678"))])
-        #expect(try JSONBEncoder().encode(composite).count == 16)
+        let lowercase: Database.Row.ID = UUID().uuidString.lowercased()
+        let composite: Database.Row.ID = #"{"a":"12345678"}"#
         for id: Database.Row.ID in [lowercase, composite] {
             try database.insert(Database.Row(id: id, schema: nil, modified: Date(), ours: try JSONBEncoder().encode(person)), into: "Person")
         }
@@ -376,14 +375,14 @@ import Versioning
             }
             return keys
         }
-        #expect(keys.map(\.type) == ["blob", "blob", "text"])
-        #expect(keys.map(\.length) == [16, 20, 36])
+        #expect(keys.map(\.type) == ["blob", "text", "text"])
+        #expect(keys.map(\.length) == [16, 16, 36])
 
         let ids: [Database.Row.ID] = try database.transaction { (connection: inout Database.Connection) throws -> [Database.Row.ID] in
             try connection.fetch(in: "Person").map(\.id)
         }
         #expect(ids.count == 3)
-        for id: Database.Row.ID in [.string(person.id.uuidString), lowercase, composite] {
+        for id: Database.Row.ID in [person.id.uuidString, lowercase, composite] {
             #expect(ids.contains(id))
             #expect(try database.fetch(id: id, in: "Person")?.id == id)
         }
@@ -439,17 +438,21 @@ import Versioning
         struct Composite: Codable { var a: Int; var b: String }
         for uuid: UUID in [DatabaseTests.person.id, UUID(), UUID(), UUID(uuid: (0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0)),
                            UUID(uuid: (255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255))] {
-            #expect(try Database.Row.ID(id: uuid) == .string(uuid.uuidString))
-            #expect(try Database.Row.ID(id: uuid) == JSONRepresentation(uuid))
+            #expect(try Database.Row.ID(id: uuid) == uuid.uuidString)
+            #expect(try Database.Row.ID(id: JSONRepresentation(uuid)) == uuid.uuidString)
         }
         for integer: Int in [0, 42, -7, .max, .min] {
-            #expect(try Database.Row.ID(id: integer) == JSONRepresentation(integer))
+            #expect(try Database.Row.ID(id: integer) == integer.description)
         }
         for string: String in ["", "a", "quote \" and \\", "日本"] {
-            #expect(try Database.Row.ID(id: string) == JSONRepresentation(string))
+            #expect(try Database.Row.ID(id: string) == string)
         }
         let composite: Composite = Composite(a: 1, b: "x")
-        #expect(try Database.Row.ID(id: composite) == JSONRepresentation(composite))
+        #expect(try Database.Row.ID(id: composite) == JSONRepresentation(composite).description)
+        // A number has one spelling, whatever wrote it.
+        #expect(try Database.Row.ID(id: 7.0) == "7")
+        #expect(try Database.Row.ID(id: 0.5) == "0.5")
+        #expect(Database.Row.ID(id: .number("7.50")) == "7.5")
     }
 
     @Test func checkingTellsWhetherEveryKeyWasRead() throws {
