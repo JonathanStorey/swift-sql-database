@@ -341,7 +341,7 @@ later or in reverse, relaunch, a newer app saving a field this one lacks), then 
 - `ReadingTests`: A context's read-only view of the last commit.
 - `LearningTests`: What a context learned of a type, applied to the merges that waited for it, also after a failed commit.
 - `MainContextTests`: What a save from any context does to the main one: its drafts merge, and its observers are told.
-- `EditObservationTests`: Who is told of an insert, a delete and a rollback before any save: only what read the value by its id, in that context.
+- `EditObservationTests`: Who is told of an insert, a delete and a rollback before any save: only what read the value by its id, or with one `including:` it, in that context.
 - `ViewTests`: On macOS, SwiftUI views and a property wrapper that read the main context from the environment.
 - `DeleteRuleTests`: `deleteRule:`: each rule, what keeps a value, moves within a save, rings, values never saved, types a launch has not used, relationships older than `from:`, what `.cascade` needs, values deleted and inserted again before a save, and random changes against a model.
 - `ReferenceTests`: `@Reference`: which value a relationship belongs to, its id, relating, replacing, removing, deletions, ids of every kind, both sides of a pair with `from:`, misuse, and random changes against a model.

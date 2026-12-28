@@ -377,7 +377,7 @@ A property wrapper that conforms to `DynamicProperty` and reads the context from
 same way. A save by another process, such as an app extension, is not observed.
 
 A view that fetches one value by its id also updates as that value is inserted or deleted, before any save. So an editor
-follows each keystroke, while lists, counts and relationships wait for the save:
+follows each keystroke, while lists, counts and `fetch(book.author)` wait for the save:
 
 ```swift
 struct NoteTitle: View {
@@ -389,6 +389,10 @@ struct NoteTitle: View {
     }
 }
 ```
+
+One that fetches it `including:` some of its relationships follows those too. With
+`context.fetch(Book.self, id: id, including: \.author, \.tags)` it updates as the book, its author or one of its tags is
+edited, and as the book gets another author or tag.
 
 ## When a save cannot merge
 

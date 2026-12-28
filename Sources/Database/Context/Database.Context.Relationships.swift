@@ -81,6 +81,9 @@ extension Database.Context {
     /// values they refer to themselves: `book.author?.books` is empty, and `context.fetch(author.books)` reads those. Inserting `book`
     /// never inserts them.
     ///
+    /// A view that calls it in its `body` updates, before any save, as the value or any it comes with is inserted or deleted here, and as
+    /// one of `properties` comes to refer to others.
+    ///
     /// It traps as ``fetch(_:id:)`` does. It also traps when one of `properties` is not a `@Reference` or `@References` property of
     /// `type`, such as `\.title` or `\.author?.name`.
     public func fetch<T: Codable & Identifiable>(_ type: T.Type, id: T.ID, including properties: PartialKeyPath<T>...) -> T? where T.ID: Encodable {
@@ -100,7 +103,7 @@ extension Database.Context {
                     // As in `fetch(_:id:)`. Nothing else holds it, as in `value(of:key:drafts:)`.
                     nonisolated(unsafe) let value: T? = try value(of: type, key: key, drafts: &drafts)
                     guard let holder: T = value, holder.id == id else { return nil }
-                    try include(properties, in: [holder], drafts: &drafts)
+                    try include(properties, in: [holder], isRegistered: true, drafts: &drafts)
                     return value
                 }
             }
@@ -108,8 +111,8 @@ extension Database.Context {
     }
 
     /// Reads the values each of `properties` of each of `holders` refers to, for the property to read from then on. Those of one property are
-    /// read together, each once however many refer to it.
-    func include<T>(_ properties: [PartialKeyPath<T>], in holders: [T], drafts: inout Database.Connection) throws {
+    /// read together, each once however many refer to it. With `isRegistered`, whoever reads now is told of an edit of any of them.
+    func include<T>(_ properties: [PartialKeyPath<T>], in holders: [T], isRegistered: Bool = false, drafts: inout Database.Connection) throws {
         guard !holders.isEmpty else { return }
         for property: PartialKeyPath<T> in properties {
             // Named as in `Scope.place(of:)`, all in one scope.
@@ -125,7 +128,7 @@ extension Database.Context {
                 }
                 guard let name: String = relationship.property else { return }
                 let places: [Database.Relationship.Place] = scope.read.compactMap { (relationship: any Database.Relationship.Wrapper) -> Database.Relationship.Place? in relationship.owner.place(at: name, isToOne: Relationship.isToOne)?.place }
-                let found: [[Relationship.Target]] = try values(of: type, as: Relationship.Target.self, at: places, drafts: &drafts)
+                let found: [[Relationship.Target]] = try values(of: type, as: Relationship.Target.self, at: places, isRegistered: isRegistered, drafts: &drafts)
                 for index: Int in found.indices { scope.read[index].owner.included[name] = found[index] }
             }
             guard let relationship: any Database.Relationship.Wrapper = scope.read.first else {
@@ -285,6 +288,8 @@ extension Database.Context {
             preconditionFailure("A context could not keep drafts: \(error)")
         }
         for value: Encoded in values { notify(id: value.id) }
+        // Every relationship that began or ended has it or one of `values` at one end, and whoever reads the other end with it registered both.
+        notify(id: place.id)
     }
 
     /// Ends the relationships of the value and property at `source` to `targets`, or to all it
@@ -310,6 +315,8 @@ extension Database.Context {
         } catch {
             preconditionFailure("A context could not keep drafts: \(error)")
         }
+        // Enough, as in `relate(_:at:)`.
+        notify(id: place.id)
     }
 
     /// How many values in `table` a property that refers to many shows, as ``targets(of:inverse:)`` finds them. One whose value has not
@@ -425,9 +432,10 @@ extension Database.Context {
     }
 
     /// The values that each of `sources`, one property of values, refers to, each read once however many refer to it. They are decoded as
-    /// `type`, which is `Target` where the compiler does not know that to be `Codable`.
+    /// `type`, which is `Target` where the compiler does not know that to be `Codable`. `isRegistered` is as in
+    /// `include(_:in:isRegistered:drafts:)`.
     private func values<Stored: Codable, Target: Identifiable>(
-        of type: Stored.Type, as target: Target.Type, at sources: [Database.Relationship.Place], drafts: inout Database.Connection
+        of type: Stored.Type, as target: Target.Type, at sources: [Database.Relationship.Place], isRegistered: Bool = false, drafts: inout Database.Connection
     ) throws -> [[Target]] where Target.ID: Encodable {
         // It brings the type of the value holding it, when that refers back.
         let schema: Database.Schema = drafts.types[type]
@@ -438,6 +446,8 @@ extension Database.Context {
             var seen: Set<String> = []
             ids = targets.joined().filter { (id: String) -> Bool in seen.insert(id).inserted }
         }
+        // One that shows no value may get one.
+        if isRegistered { for id: String in ids { register(id: id) } }
         var values: [Target] = []
         values.reserveCapacity(ids.count)
         // Where the value of each id is in `values`, asked only for several sources.

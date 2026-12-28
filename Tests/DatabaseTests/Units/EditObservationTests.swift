@@ -99,6 +99,85 @@ import Testing
         #expect(several.isTold)
     }
 
+    /// Each edit tells a book fetched with its author and tags, whether it changes one of those or which they are, from either side.
+    @Test func aValueIsToldOfEditsOfAllItIncludes() throws {
+        typealias Tag = DeleteRuleTests.Tag
+        let book: Book = Book(id: "Emma")
+        let jane: Author = Author(id: 1)
+        let anne: Author = Author(id: 2)
+        let old: Tag = Tag(id: "old")
+        let new: Tag = Tag(id: "new")
+        context.insert(book)
+        context.insert([jane, anne])
+        context.insert(jane, into: book.author)
+        context.insert(old, into: book.tags)
+        try context.save()
+        /// The author's id and those of the tags.
+        func fetch() -> (author: Int?, tags: [String]) {
+            let book: Book? = context.fetch(Book.self, id: "Emma", including: \.author, \.tags)
+            return (author: book?.author?.id, tags: book?.tags.map(\.id) ?? [])
+        }
+        let edits: [(edit: () -> Void, author: Int?, tags: [String])] = [
+            ({ () -> Void in context.insert(jane) }, 1, ["old"]),
+            ({ () -> Void in context.insert(old) }, 1, ["old"]),
+            ({ () -> Void in context.insert(book) }, 1, ["old"]),
+            ({ () -> Void in context.insert(anne, into: book.author) }, 2, ["old"]),
+            ({ () -> Void in context.insert(book, into: jane.books) }, 1, ["old"]),
+            ({ () -> Void in context.remove(book, from: jane.books) }, nil, ["old"]),
+            ({ () -> Void in context.insert(new, into: book.tags) }, nil, ["old", "new"]),
+            ({ () -> Void in context.remove(old, from: book.tags) }, nil, ["new"]),
+            ({ () -> Void in context.delete(Tag.self, id: "new") }, nil, []),
+            ({ () -> Void in context.insert([old, new], into: book.tags) }, nil, ["old", "new"]),
+            ({ () -> Void in context.removeAll(from: book.tags) }, nil, []),
+        ]
+        for (index, step): (Int, (edit: () -> Void, author: Int?, tags: [String])) in edits.enumerated() {
+            let read: Watch = try Watch { _ = fetch() }
+            step.edit()
+            #expect(read.isTold, "Edit \(index)")
+            let found: (author: Int?, tags: [String]) = fetch()
+            #expect(found.author == step.author && found.tags == step.tags, "Edit \(index)")
+        }
+    }
+
+    /// An author fetched with its books is told as it loses one, whichever way that happens.
+    @Test func bothEndsOfAMovedRelationshipAreTold() throws {
+        let book: Book = Book(id: "Emma")
+        let jane: Author = Author(id: 1)
+        let anne: Author = Author(id: 2)
+        context.insert(book)
+        context.insert([jane, anne])
+        let moves: [() -> Void] = [
+            { () -> Void in context.insert(anne, into: book.author) },
+            { () -> Void in context.insert(book, into: anne.books) },
+            { () -> Void in context.remove(jane, from: book.author) },
+            { () -> Void in context.removeAll(from: jane.books) },
+        ]
+        for (index, move): (Int, () -> Void) in moves.enumerated() {
+            context.insert(jane, into: book.author)
+            let loses: Watch = try Watch { _ = context.fetch(Author.self, id: 1, including: \.books) }
+            move()
+            #expect(loses.isTold, "Move \(index)")
+            #expect(context.fetch(Author.self, id: 1, including: \.books)?.books.isEmpty == true, "Move \(index)")
+        }
+    }
+
+    /// As a list of them does not follow edits of its own values, it follows none of those they come with.
+    @Test func aListIncludingOthersWaitsForASave() async throws {
+        let book: Book = Book(id: "Emma")
+        let jane: Author = Author(id: 1)
+        context.insert(book)
+        context.insert(jane, into: book.author)
+        // The save that made the suite's notes is told before anything is read.
+        await MainContextTests().turn()
+        let list: Watch = try Watch { _ = context.fetch(Book.self, including: \.author) }
+        context.insert(jane)
+        context.insert(Author(id: 2), into: book.author)
+        #expect(!list.isTold)
+        try context.save()
+        await MainContextTests().turn()
+        #expect(list.isTold)
+    }
+
     @Test func aRollbackTellsEveryRead() throws {
         context.insert(Note(id: "n1", title: "Edited"))
         let reads: [Watch] = [try watch("n1"), try Watch { _ = context.fetch(Note.self) }, try Watch { _ = context.hasChanges }]
