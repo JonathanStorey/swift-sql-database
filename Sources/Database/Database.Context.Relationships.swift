@@ -16,9 +16,11 @@ extension Database.Context {
     /// value was inserted under another id: until each is fetched again, nothing tells the two apart.
     public func fetch<Target: Codable & Identifiable>(_ reference: @autoclosure () -> Target?) -> Target? where Target.ID: Codable {
         read { () throws -> Target? in
-            guard let (place, types): (Database.Place, [String: Database.Schema]) = Database.Relationship.Scope.place(of: reference) else { return nil }
+            guard let place: Database.Place = Database.Relationship.Scope.place(of: reference) else { return nil }
             return try drafts.connection.withLock { (drafts: inout Database.Connection) throws -> sending Target? in
-                let inverse: Database.Side? = drafts.types.inverse(of: place.side, learning: types)
+                // It brings the type of the value holding it, when that refers back.
+                _ = drafts.types[Target.self]
+                let inverse: Database.Side? = drafts.types.inverse(of: place.side)
                 guard let id: String = try drafts.targets(of: place, inverse: inverse).first,
                       let value: Target = try value(of: Target.self, key: id, drafts: &drafts), Database.Row.matches(value, id: id) else { return nil }
                 return value
@@ -34,8 +36,8 @@ extension Database.Context {
     public func fetch<Target: Codable & Identifiable>(_ references: @autoclosure () -> [Target]) -> [Target] where Target.ID: Codable {
         // Told of the next save even when it refers to none, as the value may be inserted by then.
         saved
-        guard let (place, types): (Database.Place, [String: Database.Schema]) = Database.Relationship.Scope.place(of: references) else { return [] }
-        return fetch(Target.self, of: [place], knowing: types)[0]
+        guard let place: Database.Place = Database.Relationship.Scope.place(of: references) else { return [] }
+        return fetch(Target.self, of: [place])[0]
     }
 
     /// How many values `references` refers to, without decoding them.
@@ -45,11 +47,11 @@ extension Database.Context {
     /// It traps as ``fetch(_:)`` does.
     public func fetchCount<Target: Codable & Identifiable>(_ references: @autoclosure () -> [Target]) -> Int where Target.ID: Codable {
         read { () throws -> Int in
-            guard let (place, types): (Database.Place, [String: Database.Schema]) = Database.Relationship.Scope.place(of: references) else { return 0 }
+            guard let place: Database.Place = Database.Relationship.Scope.place(of: references) else { return 0 }
             return try drafts.connection.withLock { (drafts: inout Database.Connection) throws -> Int in
                 try drafts.snapshot { (drafts: inout Database.Connection) throws -> Int in
                     let schema: Database.Schema = try update(Target.self, drafts: &drafts)
-                    let inverse: Database.Side? = drafts.types.inverse(of: place.side, learning: types)
+                    let inverse: Database.Side? = drafts.types.inverse(of: place.side)
                     return try drafts.count(of: place, inverse: inverse, in: schema.table)
                 }
             }
@@ -144,16 +146,15 @@ extension Database.Context {
         unrelate(nil as [Target]?, at: Database.Relationship.Scope.place(of: references))
     }
 
-    /// Inserts each of `targets`, and relates the value and property at `source`, which brings its types, to it, as
+    /// Inserts each of `targets`, and relates the value and property at `source` to it, as
     /// ``insert(_:into:)`` does. It is nil for a value no context knows.
-    private func relate<Target: Codable & Identifiable>(_ targets: [Target], at source: (place: Database.Place, types: [String: Database.Schema])?) where Target.ID: Codable {
+    private func relate<Target: Codable & Identifiable>(_ targets: [Target], at source: Database.Place?) where Target.ID: Codable {
         precondition(container.isOpen, "The database is closed.")
-        guard let (place, types): (Database.Place, [String: Database.Schema]) = source else {
+        guard let place: Database.Place = source else {
             preconditionFailure("The relationship belongs to a value this app has not inserted or fetched. Insert the value first.")
         }
         guard !targets.isEmpty else { return }
-        let learned: Learned = learn(Target.self)
-        let schema: Database.Schema = learned.schema
+        let schema: Database.Schema = learn(Target.self)
         // Encoded first, as a value's own `encode(to:)` may use the context. One given twice is related once, as last given.
         var others: [Database.Relationship.End] = []
         var values: [Encoded] = []
@@ -161,7 +162,7 @@ extension Database.Context {
         others.reserveCapacity(targets.count)
         values.reserveCapacity(targets.count)
         for target: Target in targets {
-            let value: Encoded = encode(target, as: learned)
+            let value: Encoded = encode(target, using: schema)
             let other: Database.Relationship.End = Database.Relationship.End(type: schema.table, id: value.id)
             if let index: Int = places[other.id] { values[index] = value; continue }
             places[other.id] = values.count
@@ -174,7 +175,7 @@ extension Database.Context {
                 // `snapshot(_:)` asks.
                 try drafts.snapshot { (drafts: inout Database.Connection) throws -> Void in
                     let holder: Database.Relationship.End = Database.Relationship.End(type: place.side.type, id: place.id)
-                    let inverse: Database.Side? = drafts.types.inverse(of: place.side, learning: types)
+                    let inverse: Database.Side? = drafts.types.inverse(of: place.side)
                     var changed: [Encoded] = []
                     var ended: Set<UUID> = []
                     var made: [(id: UUID, ours: Data)] = []
@@ -210,17 +211,18 @@ extension Database.Context {
         }
     }
 
-    /// Ends the relationships of the value and property at `source`, which brings its types, to `targets`, or to all it
+    /// Ends the relationships of the value and property at `source` to `targets`, or to all it
     /// refers to when nil, as ``remove(_:from:)`` does. It is nil for a value no context knows, which refers to none.
-    private func unrelate<Target: Codable & Identifiable>(_ targets: [Target]?, at source: (place: Database.Place, types: [String: Database.Schema])?) where Target.ID: Codable {
+    private func unrelate<Target: Codable & Identifiable>(_ targets: [Target]?, at source: Database.Place?) where Target.ID: Codable {
         precondition(container.isOpen, "The database is closed.")
-        guard let (place, types): (Database.Place, [String: Database.Schema]) = source else { return }
+        guard let place: Database.Place = source else { return }
         let ids: [String]? = targets?.map { (target: Target) -> String in Database.Row.ID(key: target.id, of: Target.self) }
         do {
             try drafts.connection.withLock { (drafts: inout Database.Connection) throws -> Void in
                 // One transaction, as in `relate(_:at:)`.
                 try drafts.snapshot { (drafts: inout Database.Connection) throws -> Void in
-                    let inverse: Database.Side? = drafts.types.inverse(of: place.side, learning: types)
+                    _ = drafts.types[Target.self]
+                    let inverse: Database.Side? = drafts.types.inverse(of: place.side)
                     var ended: Set<UUID> = []
                     for id: String in try ids ?? drafts.targets(of: place, inverse: inverse) {
                         let found: (isRelated: Bool, ids: Set<UUID>) = try Self.relationships(of: place, to: id, inverse: inverse, drafts: &drafts)
@@ -332,28 +334,26 @@ extension Database.Context {
         var found: [Source.ID: [Target]] = [:]
         var ids: [Source.ID] = []
         var places: [Database.Place] = []
-        var types: [String: Database.Schema] = [:]
         for value: Source in values {
-            guard let source: (place: Database.Place, types: [String: Database.Schema]) = Database.Relationship.Scope.place(of: { () -> Value in property(value) }) else { found[value.id] = []; continue }
+            guard let place: Database.Place = Database.Relationship.Scope.place(of: { () -> Value in property(value) }) else { found[value.id] = []; continue }
             ids.append(value.id)
-            places.append(source.place)
-            types = source.types
+            places.append(place)
         }
         guard !places.isEmpty else { return found }
-        for (id, targets): (Source.ID, [Target]) in zip(ids, fetch(type, of: places, knowing: types)) { found[id] = targets }
+        for (id, targets): (Source.ID, [Target]) in zip(ids, fetch(type, of: places)) { found[id] = targets }
         return found
     }
 
-    /// The values of `type` that each of `sources`, one property of values that bring `types`, refers to, read from
+    /// The values of `type` that each of `sources`, one property of values, refers to, read from
     /// one snapshot, each value once however many refer to it.
-    private func fetch<Target: Codable & Identifiable>(_ type: Target.Type, of sources: [Database.Place], knowing types: [String: Database.Schema]) -> [[Target]] where Target.ID: Codable {
+    private func fetch<Target: Codable & Identifiable>(_ type: Target.Type, of sources: [Database.Place]) -> [[Target]] where Target.ID: Codable {
         read { () throws -> [[Target]] in
             try drafts.connection.withLock { (drafts: inout Database.Connection) throws -> [[Target]] in
                 try drafts.snapshot { (drafts: inout Database.Connection) throws -> [[Target]] in
                     let schema: Database.Schema = try update(type, drafts: &drafts)
-                    let inverse: Database.Side? = drafts.types.inverse(of: sources[0].side, learning: types)
+                    let inverse: Database.Side? = drafts.types.inverse(of: sources[0].side)
                     let targets: [[String]] = try sources.map { (source: Database.Place) throws -> [String] in try drafts.targets(of: source, inverse: inverse) }
-                    let scope: Database.Relationship.Scope? = schema.relationships.isEmpty ? nil : Database.Relationship.Scope(value: (type: schema.table, id: "", types: drafts.types), isDecoding: true)
+                    let scope: Database.Relationship.Scope? = schema.relationships.isEmpty ? nil : Database.Relationship.Scope(value: (type: schema.table, id: ""), isDecoding: true)
                     // A value several refer to is read once.
                     var places: [String: Int] = [:]
                     var ids: [String] = targets[0]

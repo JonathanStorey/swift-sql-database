@@ -88,7 +88,7 @@ public struct Reference<Target: Identifiable> where Target.ID: Codable {
 
     /// Always nil: ``Database/Context/fetch(_:)`` reads the value this refers to.
     public var wrappedValue: Target? {
-        Database.Relationship.Scope.current?.read(owner, property)
+        Database.Relationship.Scope.current?.read.append(self)
         return nil
     }
 }

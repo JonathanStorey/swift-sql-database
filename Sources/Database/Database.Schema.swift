@@ -90,9 +90,8 @@ extension [String: Database.Schema] {
         }
     }
 
-    /// The other side of `side`, where a value from another context brings the types that one had `learned`.
-    mutating func inverse(of side: Database.Side, learning learned: Self = [:]) -> Database.Side? {
-        if self[side.type] == nil { merge(learned) { (known: Database.Schema, _: Database.Schema) -> Database.Schema in known } }
+    /// The other side of `side`, or nil when it has none. A type not learned here has none, as learning one of two sides learns both.
+    func inverse(of side: Database.Side) -> Database.Side? {
         guard let relationships: Database.RelationshipProperties = self[side.type]?.relationships, let target: String = relationships[side.property]?.target else { return nil }
         return Database.inverse(of: side, in: relationships, answeredBy: self[target]?.relationships ?? [:])
     }

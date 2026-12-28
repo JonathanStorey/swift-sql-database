@@ -256,7 +256,7 @@ extension Database.Context {
     /// encode, a type with no schema, or a closed or failing container is a programmer error and traps.
     public func insert<T: Codable & Identifiable>(_ value: T) where T.ID: Encodable {
         precondition(container.isOpen, "The database is closed.")
-        let (id, ours): Encoded = encode(value, as: learn(T.self))
+        let (id, ours): Encoded = encode(value, using: learn(T.self))
         insert(ours: ours, id: id, as: T.self)
     }
 
@@ -267,8 +267,8 @@ extension Database.Context {
         precondition(container.isOpen, "The database is closed.")
         guard !values.isEmpty else { return }
         // Encoded first, as a value's own `encode(to:)` may use the context.
-        let learned: Learned = learn(T.self)
-        let encoded: [Encoded] = values.map { (value: T) -> Encoded in encode(value, as: learned) }
+        let schema: Database.Schema = learn(T.self)
+        let encoded: [Encoded] = values.map { (value: T) -> Encoded in encode(value, using: schema) }
         do {
             try drafts.connection.withLock { (drafts: inout Database.Connection) throws -> Void in
                 // One transaction for all they read and write. Nothing throws once it writes, as `snapshot(_:)` asks.
@@ -284,24 +284,20 @@ extension Database.Context {
     /// A value as its draft keeps it: its id and its JSONB.
     typealias Encoded = (id: Database.Row.ID, ours: Data)
 
-    /// A type's schema, and all the types the context knows.
-    typealias Learned = (schema: Database.Schema, types: [String: Database.Schema])
-
     /// The schema of `type`, learned the first time it is used.
-    func learn<T: Codable>(_ type: T.Type) -> Learned {
-        drafts.connection.withLock { (drafts: inout Database.Connection) -> Learned in (schema: drafts.types[type], types: drafts.types) }
+    func learn<T: Codable>(_ type: T.Type) -> Database.Schema {
+        drafts.connection.withLock { (drafts: inout Database.Connection) -> Database.Schema in drafts.types[type] }
     }
 
-    /// `value`, of the type `learned`, as its draft keeps it.
-    func encode<T: Codable & Identifiable>(_ value: T, as learned: Learned) -> Encoded where T.ID: Encodable {
-        let schema: Database.Schema = learned.schema
+    /// `value`, of the type `schema` is of, as its draft keeps it.
+    func encode<T: Codable & Identifiable>(_ value: T, using schema: Database.Schema) -> Encoded where T.ID: Encodable {
         let id: Database.Row.ID = Database.Row.ID(key: value.id, of: T.self)
         // Built only for a type with files.
         let directory: URL? = schema.assets.isEmpty ? nil : container.assetsDirectory
         do {
             guard !schema.relationships.isEmpty else { return (id: id, ours: try JSONBEncoder(assetsDirectory: directory).encode(value)) }
             // Encoding tells each relationship which value it belongs to.
-            let scope: Database.Relationship.Scope = Database.Relationship.Scope(value: (type: schema.table, id: id, types: learned.types))
+            let scope: Database.Relationship.Scope = Database.Relationship.Scope(value: (type: schema.table, id: id))
             let ours: Data = try Database.Relationship.Scope.$current.withValue(scope) { () throws -> Data in try JSONBEncoder(assetsDirectory: directory).encode(value) }
             return (id: id, ours: ours)
         } catch {
@@ -324,7 +320,7 @@ extension Database.Context {
     public func delete<T: Codable & Identifiable>(_ type: T.Type, id: T.ID) where T.ID: Encodable {
         precondition(container.isOpen, "The database is closed.")
         let key: Database.Row.ID = Database.Row.ID(key: id, of: type)
-        let schema: Database.Schema = learn(type).schema
+        let schema: Database.Schema = learn(type)
         do {
             try drafts.connection.withLock { (drafts: inout Database.Connection) throws -> Void in
                 // One transaction, as in `insert(_:)` of several.
@@ -374,7 +370,7 @@ extension Database.Context {
             return value
         }
         // Decoded here from the row's bytes alone, so nothing else holds it, which the compiler cannot see through a closure.
-        nonisolated(unsafe) let value: T? = Database.Relationship.Scope.$current.withValue(Database.Relationship.Scope(value: (type: schema.table, id: key, types: drafts.types), isDecoding: true)) { () -> T? in
+        nonisolated(unsafe) let value: T? = Database.Relationship.Scope.$current.withValue(Database.Relationship.Scope(value: (type: schema.table, id: key), isDecoding: true)) { () -> T? in
             draft == nil ? row.read(type, using: schema, in: directory) : try? row.decode(type, assetsDirectory: directory)
         }
         return value
@@ -529,7 +525,7 @@ extension Database.Context {
                 try drafts.snapshot { (drafts: inout Database.Connection) throws -> ([T], Bool) in
                     let schema: Database.Schema = try update(type, drafts: &drafts)
                     for (related, _): (any Codable.Type, [String]) in condition?.related ?? [] { _ = try update(related, drafts: &drafts) }
-                    let scope: Database.Relationship.Scope? = schema.relationships.isEmpty ? nil : Database.Relationship.Scope(value: (type: schema.table, id: "", types: drafts.types), isDecoding: true)
+                    let scope: Database.Relationship.Scope? = schema.relationships.isEmpty ? nil : Database.Relationship.Scope(value: (type: schema.table, id: ""), isDecoding: true)
                     // Nothing else holds the values, as in `value(of:key:drafts:)`.
                     nonisolated(unsafe) var values: [T] = []
                     let isFar: Bool = try Database.Relationship.Scope.$current.withValue(scope) { () throws -> Bool in

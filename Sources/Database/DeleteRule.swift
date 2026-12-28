@@ -32,5 +32,8 @@ public enum DeleteRule: String, Sendable {
     ///
     /// Taking a value out of the property, or putting another in its place, does the same. What a save leaves is what counts, so a
     /// tag moved from one book to another in one save stays. A value's own one-sided relationships do not keep it.
+    ///
+    /// A context knows the rule once it has inserted, fetched or deleted a value of the type that declares it. One that has not, and is
+    /// only handed such a value by another, leaves what it takes out of the property.
     case deleteOrphans
 }

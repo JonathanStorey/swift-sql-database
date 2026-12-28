@@ -529,6 +529,30 @@ import Versioning
         #expect(try Database.relationships(of: Mixed.self).mapValues(\.deleteRule) == ["plain": .nullify, "tags": .deleteOrphans])
     }
 
+    struct Label: Codable, Identifiable, Sendable { var id: String }
+    struct Parcel: Codable, Identifiable, Sendable {
+        var id: Int
+        @References(deleteRule: .deleteOrphans) var labels: [Label]
+    }
+
+    /// A context that never used the type declaring a rule does not know it, so what it takes out stays, as `.nullify` leaves it. One that did
+    /// deletes it.
+    @Test(arguments: [false, true]) func aRuleNeedsAContextThatUsedItsType(hasUsed: Bool) throws {
+        let database: Database = try Database()
+        let first: Database.Context = Database.Context(database)
+        let parcel: Parcel = Parcel(id: 1)
+        first.insert(parcel)
+        first.insert(Label(id: "red"), into: parcel.labels)
+        try first.save()
+        let second: Database.Context = Database.Context(database)
+        if hasUsed { _ = second.fetch(Parcel.self, id: 1) }
+        #expect(second.fetch(parcel.labels).map(\.id) == ["red"])
+        second.remove(Label(id: "red"), from: parcel.labels)
+        try second.save()
+        #expect(second.fetchCount(parcel.labels) == 0)
+        #expect(second.fetchCount(Label.self) == (hasUsed ? 0 : 1))
+    }
+
     /// Only a value with one owner may go with it.
     @Test func cascadeNeedsOneOwner() throws {
         for type: any Decodable.Type in [Shared.self, Many.self] {
