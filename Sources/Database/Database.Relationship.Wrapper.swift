@@ -42,7 +42,7 @@ extension KeyedEncodingContainer {
 
 extension Database.Relationship.Wrapper {
     /// Learns which value it belongs to, as a context inserts that value: the property `key` names.
-    fileprivate func encoded(at path: [any CodingKey], forKey key: any CodingKey) {
+    func encoded(at path: [any CodingKey], forKey key: any CodingKey) {
         guard path.isEmpty, let scope: Database.Relationship.Scope = Database.Relationship.Scope.current, let value: Database.Relationship.Owner.Value = scope.value else { return }
         owner.adopt(value, property: property == nil ? key.stringValue : nil)
     }
@@ -60,7 +60,10 @@ extension KeyedDecodingContainer {
 
 extension Database.Relationship.Wrapper {
     /// The property `key` names, of the value a context is reading.
-    fileprivate init(decodedAt path: [any CodingKey], forKey key: any CodingKey) {
+    ///
+    /// Neither this nor `encoded(at:forKey:)` is `fileprivate`: the compiler could then no longer copy the `decode` above into an app's own
+    /// type, and each reference of each fetched value would look its type up as the app runs.
+    init(decodedAt path: [any CodingKey], forKey key: any CodingKey) {
         guard path.isEmpty, let scope: Database.Relationship.Scope = Database.Relationship.Scope.current, let owner: Database.Relationship.Owner = scope.owner else {
             self.init(owner: Database.Relationship.Owner(), property: nil)
             return
