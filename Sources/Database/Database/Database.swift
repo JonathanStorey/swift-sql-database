@@ -21,54 +21,6 @@ public final class Database: Sendable {
     /// ``Connection/statement(listing:)``.
     static let statementLimit: Int = 256
 
-    /// An open SQLite connection, nil once closed, and the statements compiled on it, keyed by their SQL. A context's holds what
-    /// the context learned of its types too.
-    ///
-    /// One connection serves one caller at a time; the lock serializes callers, so SQLite's own locking is turned off
-    /// (`SQLITE_OPEN_NOMUTEX`). Statements are compiled once and kept under the same lock. A table's shape does not
-    /// change, so a kept statement stays valid; if a schema does change, SQLite recompiles it on its next step.
-    ///
-    /// Reached only through the database's lock, which hands it out `inout` to the database's own functions. Its
-    /// methods compile and keep statements, so they are `mutating`.
-    struct Connection {
-        var handle: OpaquePointer?
-        /// Where the files of `@Asset` properties are kept: see ``Database/Assets``.
-        var assetsPath: String?
-        /// The same, made once, as building a URL costs more than the rest of a small save's work for files.
-        lazy var assetsDirectory: URL? = assetsPath.map { (path: String) -> URL in URL(filePath: path, directoryHint: .isDirectory) }
-        var isDrafts: Bool = false
-        var statements: [String: OpaquePointer] = [:]
-        /// On a context's drafts, every type the context has used, and each type those refer to, by name. The one place types are
-        /// known: the database's own connection never holds any.
-        var types: [String: Schema] = [:]
-        /// The tables written since this was last emptied. On a database's own connection, the tables the transaction
-        /// under way wrote, which the main context is told of when it commits. On a context's drafts, the tables holding
-        /// drafts, emptied when the drafts are cleared, so saving and listing read no table that holds none.
-        var changed: Set<String> = []
-        /// On a context's drafts, the values a `.deleteOrphans` property let go of, unless the app inserted or related them since. A save
-        /// deletes each that nothing refers to: see ``Context/deleteOrphans(drafts:)``. Emptied with the drafts.
-        var released: Set<Relationship.End> = []
-        /// On a context's drafts, the tables whose rows waiting to merge in the container are settled for a list
-        /// fetch, in `temp."<table>.settled"`.
-        var settled: Set<String> = []
-        /// On a context's drafts, the container's `data_version` when each table's rows were last settled, so a list
-        /// fetch settles again only after the container commits.
-        var checked: [String: Int64] = [:]
-        /// On a context's drafts, the names of the indexes fetches built on each table of the container, read once after it commits:
-        /// see ``Context/builtIndexes(on:drafts:)``.
-        var built: [String: [String]] = [:]
-        /// On a context's drafts, the queries that named a table the container had not made yet, at that `schema_version` of
-        /// its file: see ``statement(ifTablesExist:)``.
-        var missing: (version: Int64, queries: Set<String>) = (version: 0, queries: [])
-
-        /// Finalizes every kept statement and closes the connection, which is then closed for good.
-        mutating func close() {
-            for statement: OpaquePointer in statements.values { sqlite3_finalize(statement) }
-            sqlite3_close_v2(handle)
-            self = Connection(handle: nil)
-        }
-    }
-
     /// The connection and its statements. Every statement runs while holding it.
     let connection: Mutex<Connection>
     /// Whether something was saved that the main context has not merged yet: see ``signal()``.
@@ -226,4 +178,71 @@ public struct DatabaseError: Error, CustomStringConvertible {
     public let message: String
 
     public var description: String { "Database error \(code): \(message)" }
+}
+
+extension DatabaseError {
+    /// The error SQLite reported on `handle`, with its message.
+    init(code: Int32, handle: OpaquePointer) {
+        self.init(code: code, message: String(cString: sqlite3_errmsg(handle)))
+    }
+
+    /// The error for using a database after ``Database/close()``.
+    static let closed: DatabaseError = DatabaseError(code: SQLITE_MISUSE, message: "The database is closed.")
+
+    /// Thrown when a server or an app calls something it cannot, as `message` says.
+    static func misuse(_ message: String) -> DatabaseError { DatabaseError(code: SQLITE_MISUSE, message: message) }
+}
+
+// MARK: - Transactions
+
+extension Database {
+    /// Runs `body` inside one SQLite transaction, in one hold of the lock: BEGIN before it and COMMIT
+    /// after it. If `body` throws, or the commit fails, the transaction rolls back and the error is rethrown.
+    ///
+    /// Every operation on a ``Connection`` plays by the same rules, so a context's save and a
+    /// server's batch of changes are all transactions alike:
+    /// - An operation finishes, or throws having written nothing. Letting the error escape `body` rolls the whole
+    ///   transaction back; catching it, as a sync might for one bad record, keeps the rest.
+    /// - An operation throws only when it cannot do what it was asked: a database error, invalid input such as a
+    ///   table name or text that is not JSON, or a write made here that would lose data, a ``Database/Failure``.
+    /// - A fact from the server never throws for one row's sake. Downloads and confirmations store what they
+    ///   were given and stamp any ``Database/Failure`` on its row, so one record cannot block the rest.
+    ///
+    /// A stamp written in a transaction that then rolls back is rolled back with it; the operation that wrote it writes
+    /// it again.
+    ///
+    /// After a commit that wrote a row, and once the lock is free, the main context hears of it: see ``signal()``.
+    ///
+    /// The transaction is deferred, SQLite's default: it takes no lock until it first reads, and SQLite's write lock
+    /// only when it first writes, so a transaction that only reads never blocks another connection's writer. One
+    /// connection per database means nothing in this process can take the write lock first. Another process on the
+    /// same file, such as an app extension, can: then the first write throws SQLITE_BUSY and the transaction rolls
+    /// back, like any other error. `R` is `Sendable` because `Mutex.withLock(_:)` sends its result out of the lock.
+    func transaction<R: Sendable>(_ body: (inout Connection) throws -> R) throws -> R {
+        let (result, isWritten): (R, Bool) = try connection.withLock { (connection: inout Connection) throws -> (R, Bool) in
+            guard let handle: OpaquePointer = connection.handle else { throw DatabaseError.closed }
+            try connection.run("BEGIN")
+            do {
+                let result: R = try body(&connection)
+                try connection.run("COMMIT")
+                let isWritten: Bool = !connection.changed.isEmpty
+                connection.changed.removeAll(keepingCapacity: true)
+                buildWantedIndexes(&connection)
+                return (result, isWritten)
+            } catch {
+                // A failed COMMIT leaves the transaction open, so it rolls back too.
+                sqlite3_exec(handle, "ROLLBACK", nil, nil, nil)
+                // A table created inside the transaction is gone again, but a statement compiled against it would be
+                // kept and fail on its next step instead of creating the table. Rolling back is rare, so every kept
+                // statement is dropped and compiled again on next use.
+                for statement: OpaquePointer in connection.statements.values { sqlite3_finalize(statement) }
+                connection.statements = [:]
+                // Nothing was written after all.
+                connection.changed.removeAll(keepingCapacity: true)
+                throw error
+            }
+        }
+        if isWritten { signal() }
+        return result
+    }
 }
