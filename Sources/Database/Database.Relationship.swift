@@ -30,12 +30,13 @@ extension Database {
             guard !held.isEmpty else { return (value: value, properties: [:]) }
             // Decoding put each in the place of its default, which has the arguments. Swift ran the defaults in the order declared, those of
             // structs nested in the value after them.
-            if scope.defaults.contains(where: { $0.owner.arguments.from != nil || $0.owner.arguments.deleteRule != .nullify }) {
+            if scope.defaults.contains(where: { $0.owner.from != nil || $0.owner.deleteRule != .nullify }) {
                 for (index, relationship): (Int, any Database.Relationship.Wrapper) in held.enumerated() {
                     guard index < scope.defaults.count, scope.defaults[index].type == Swift.type(of: relationship) else {
                         throw DatabaseError(code: SQLITE_MISUSE, message: "\(type) must declare its relationships before any property whose default value has one.")
                     }
-                    relationship.owner.arguments = scope.defaults[index].owner.arguments
+                    relationship.owner.from = scope.defaults[index].owner.from
+                    relationship.owner.deleteRule = scope.defaults[index].owner.deleteRule
                 }
             }
             _ = try JSONBEncoder().encode(value)
@@ -285,21 +286,20 @@ extension Database.Relationship {
 
         private let state: Mutex<State>
 
-        /// What a property is declared with: its `from:`, if any, and its `deleteRule:`.
-        typealias Arguments = (from: AnyKeyPath?, deleteRule: DeleteRule)
+        /// The `from:` and `deleteRule:` that the one property this is the owner of is declared with, for a context to learn. Changed only
+        /// while its type is learned, before anything else has the value.
+        nonisolated(unsafe) var from: AnyKeyPath?
+        nonisolated(unsafe) var deleteRule: DeleteRule
 
-        /// Those of the one property this is the owner of, for a context to learn. Changed only while its type is learned, before
-        /// anything else has the value.
-        nonisolated(unsafe) var arguments: Arguments
-
-        init(arguments: Arguments = (from: nil, deleteRule: .nullify)) {
-            self.arguments = arguments
+        init(from: AnyKeyPath? = nil, deleteRule: DeleteRule = .nullify) {
+            self.from = from
+            self.deleteRule = deleteRule
             state = Mutex((value: nil, property: nil, isAmbiguous: false))
         }
 
         /// The owner of every relationship of a value read from the database.
         init(_ value: Value) {
-            arguments = (from: nil, deleteRule: .nullify)
+            deleteRule = .nullify
             state = Mutex((value: value, property: nil, isAmbiguous: false))
         }
 
@@ -340,7 +340,10 @@ extension Database.Relationship {
         }
         /// The owner the relationships of the value being read share, made for the first of them.
         var owner: Owner? {
-            if shared == nil { shared = value.map { (value: Owner.Value) -> Owner in Owner(value) } }
+            if let shared { return shared }
+            // Each of a placeholder has its own, which holds what it alone declares.
+            guard let value else { return isLearning ? Owner() : nil }
+            shared = Owner(value)
             return shared
         }
         private var shared: Owner? = nil

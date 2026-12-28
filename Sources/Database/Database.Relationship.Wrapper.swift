@@ -59,10 +59,9 @@ extension Database.Relationship.Wrapper {
         guard let type: any Codable.Type = Target.self as? any Codable.Type else {
             preconditionFailure("\(Target.self) is not Codable, or is isolated to an actor this is not running on, so nothing can refer to it.")
         }
-        let arguments: Database.Relationship.Owner.Arguments = owner.arguments
-        return (target: Database.tableName(for: Target.self), type: type, isToOne: Self.isToOne, deleteRule: arguments.deleteRule,
+        return (target: Database.tableName(for: Target.self), type: type, isToOne: Self.isToOne, deleteRule: owner.deleteRule,
                 // Found later, as the two types may name each other.
-                inverse: arguments.from.map { (keyPath: AnyKeyPath) -> (() throws -> Database.Inverse) in { () throws -> Database.Inverse in try Database.inverse(keyPath, of: type) } })
+                inverse: owner.from.map { (keyPath: AnyKeyPath) -> (() throws -> Database.Inverse) in { () throws -> Database.Inverse in try Database.inverse(keyPath, of: type) } })
     }
 }
 
@@ -79,17 +78,19 @@ extension KeyedDecodingContainer {
 extension Database.Relationship.Wrapper {
     /// The property `key` names, of the value a context is reading.
     fileprivate init(decodedAt path: [any CodingKey], forKey key: any CodingKey) {
-        let scope: Database.Relationship.Scope? = path.isEmpty ? Database.Relationship.Scope.current : nil
-        let owner: Database.Relationship.Owner? = scope?.isLearning == true ? Database.Relationship.Owner() : scope?.owner
-        self.init(owner: owner ?? Database.Relationship.Owner(), property: owner == nil ? nil : key.stringValue)
+        guard path.isEmpty, let scope: Database.Relationship.Scope = Database.Relationship.Scope.current, let owner: Database.Relationship.Owner = scope.owner else {
+            self.init(owner: Database.Relationship.Owner(), property: nil)
+            return
+        }
+        self.init(owner: owner, property: key.stringValue)
     }
 
     /// The owner of a property as declared, with `from:` or a `deleteRule:`, if any.
     static func declare(from inverse: AnyKeyPath? = nil, deleteRule: DeleteRule = .nullify) -> Database.Relationship.Owner {
         // Swift gives a property its default before a decoded one replaces it, so only a type being learned needs one of its own.
         let scope: Database.Relationship.Scope? = Database.Relationship.Scope.current
-        if let unused: Database.Relationship.Owner = scope?.unused { return unused }
-        let owner: Database.Relationship.Owner = Database.Relationship.Owner(arguments: (from: inverse, deleteRule: deleteRule))
+        if let scope, let unused: Database.Relationship.Owner = scope.unused { return unused }
+        let owner: Database.Relationship.Owner = Database.Relationship.Owner(from: inverse, deleteRule: deleteRule)
         if let scope, scope.isLearning { scope.defaults.append((type: Self.self, owner: owner)) }
         return owner
     }
