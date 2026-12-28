@@ -97,7 +97,7 @@ public struct References<Target: Identifiable> where Target.ID: Codable {
 
 extension References: Sendable where Target: Sendable {}
 
-/// Two are equal when they read the same: always, unless one was fetched with the values it refers to.
+/// Two are equal when both were fetched with the same values, or both with none, or neither was fetched `including:` them.
 extension References: Hashable {
     public static func == (left: Self, right: Self) -> Bool { left.reads(sameAs: right) }
     public func hash(into hasher: inout Hasher) {}

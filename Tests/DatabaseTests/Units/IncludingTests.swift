@@ -11,6 +11,7 @@ import Testing
     struct Person: Codable, Equatable, Identifiable, Sendable {
         var id: Int
         @Reference var passport: Passport?
+        var isPassportIncluded: Bool { _passport.isIncluded }
     }
 
     struct Passport: Codable, Equatable, Identifiable, Sendable {
@@ -22,6 +23,7 @@ import Testing
     struct Album: Codable, Equatable, Identifiable, Sendable {
         var id: Int
         @References var photos: [Photo]
+        var arePhotosIncluded: Bool { _photos.isIncluded }
     }
 
     struct Photo: Codable, Identifiable, Sendable {
@@ -79,7 +81,7 @@ import Testing
         let other: Book = Book(title: "Persuasion")
         context.insert(other)
         let found: Book = try #require(context.fetch(Book.self, id: other.id, including: \.author, \.tags))
-        #expect(found.author == nil && found.tags.isEmpty && found == other)
+        #expect(found.author == nil && found.tags.isEmpty)
         #expect(context.fetch(Book.self, id: UUID(), including: \.author) == nil)
         context.delete(Author.self, id: 1)
         let orphan: Book = try fetch(\.author)
@@ -117,7 +119,7 @@ import Testing
         #expect(context.fetch(Book.self, where: foundation, including: \.author, \.tags) == [books[1]])
         #expect(context.fetch(Book.self, where: foundation, including: shown) == [books[1]])
         // A predicate through the relationship it includes.
-        #expect(context.fetch(Book.self, where: #Predicate { $0.author == nil }, including: \.author) == [alone])
+        #expect(context.fetch(Book.self, where: #Predicate { $0.author == nil }, including: \.author).map(\.id) == [alone.id])
         // Nothing named, or nothing found.
         #expect(context.fetch(Book.self, sortedBy: byTitle) == [book, other, alone])
         #expect(context.fetch(Book.self, where: #Predicate { $0.title == "None" }, including: \.author).isEmpty)
@@ -194,6 +196,36 @@ import Testing
         let renamed: Book = try fetch(\.author)
         #expect(renamed != first)
         #expect(try fetch(\.tags) != first)
+    }
+
+    @Test func includedWithNoneIsNotTheSameAsNotIncluded() throws {
+        let other: Book = Book(title: "Persuasion")
+        context.insert(other)
+        let plain: Book = try #require(context.fetch(Book.self, id: other.id))
+        let author: Book = try #require(context.fetch(Book.self, id: other.id, including: \.author))
+        let tags: Book = try #require(context.fetch(Book.self, id: other.id, including: \.tags))
+        // Each reads nil or empty.
+        #expect([plain, author, tags].allSatisfy { (book: Book) -> Bool in book.author == nil && book.tags.isEmpty })
+        #expect(plain == other && author != plain && plain != author && tags != plain && author != tags)
+        #expect(context.fetch(Book.self, id: other.id, including: \.author) == author)
+        #expect(context.fetch(Book.self, id: other.id, including: \.tags) == tags)
+        // A list tells them apart too.
+        #expect(context.fetch(Book.self, where: #Predicate { $0.title == "Persuasion" }, including: \.author) == [author])
+        // Included, then given one.
+        context.insert(Author(id: 1, name: "Ann"), into: other.author)
+        #expect(context.fetch(Book.self, id: other.id, including: \.author) != author)
+    }
+
+    @Test func eachKnowsWhetherItIsIncluded() throws {
+        let person: Person = Person(id: 1)
+        #expect(!person.isPassportIncluded)
+        context.insert(person)
+        #expect(context.fetch(Person.self, id: 1)?.isPassportIncluded == false)
+        #expect(context.fetch(Person.self, id: 1, including: \.passport)?.isPassportIncluded == true)
+        let album: Album = Album(id: 1)
+        context.insert(album)
+        #expect(context.fetch(Album.self, id: 1)?.arePhotosIncluded == false)
+        #expect(context.fetch(Album.self, id: 1, including: \.photos)?.arePhotosIncluded == true)
     }
 
     @Test func valuesThatAreNotEquatableCompareByID() throws {
