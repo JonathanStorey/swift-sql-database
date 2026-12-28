@@ -479,12 +479,15 @@ struct Benchmarks {
         }
         var sink: Int = 0
 
-        let translate: Double = try nanoseconds(10_000) { sink &+= try PredicateSQL(predicate, on: "document").arguments.count }
+        // Learned once, as a context does.
+        var types: [String: Database.Schema] = [:]
+        _ = types[Person.self]
+        let translate: Double = try nanoseconds(10_000) { sink &+= try PredicateSQL(predicate, on: "document", types: types).arguments.count }
         let ageAbove: Predicate<Person> = #Predicate<Person> { $0.age > 50 }
-        let translateRange: Double = try nanoseconds(10_000) { sink &+= try PredicateSQL(ageAbove, on: "document").arguments.count }
+        let translateRange: Double = try nanoseconds(10_000) { sink &+= try PredicateSQL(ageAbove, on: "document", types: types).arguments.count }
         let surname: String = "Hopper 7"
         let bySurname: Predicate<Person> = #Predicate<Person> { $0.lastName == surname }
-        let translateEquality: Double = try nanoseconds(10_000) { sink &+= try PredicateSQL(bySurname, on: "document").arguments.count }
+        let translateEquality: Double = try nanoseconds(10_000) { sink &+= try PredicateSQL(bySurname, on: "document", types: types).arguments.count }
         let translateSort: Double = nanoseconds(10_000) { sink &+= SortDescriptor(\Person.lastName).sql(on: "document")?.utf8.count ?? 0 }
         let filter: Double = nanoseconds(5) { sink &+= context.fetch(Person.self, where: predicate).count } / Double(count)
         let filterDrafts: Double = nanoseconds(5) { sink &+= drafted.fetch(Person.self, where: predicate).count } / Double(count)
