@@ -1,16 +1,36 @@
 import Observation
+import Synchronization
 
 extension Database.Context {
     /// Tells all who read through this context that anything may have changed.
-    func notify() { registrar.withMutation(of: self, keyPath: \.saved) {} }
+    func notify() { notify(\.saved) }
 
-    /// Tells those who read the value with `id` that it changed. Never call it while holding the drafts, as one may read them at once.
-    func notify(id: Database.Row.ID) { registrar(for: id).withMutation(of: self, keyPath: \.saved) {} }
+    /// Tells those who read what `keyPath` is for. Never call it while holding the drafts, as one may read them at once.
+    func notify<Value>(_ keyPath: KeyPath<Database.Context, Value>) { registrar.withMutation(of: self, keyPath: keyPath) {} }
 
-    /// Has whoever reads now told by the next ``notify(id:)`` of `id`, even when no value has it yet.
-    func register(id: Database.Row.ID) { registrar(for: id).access(self, keyPath: \.saved) }
+    /// Has whoever reads now told of the next edit of the value at `end`, even when there is no such value yet.
+    func register(_ end: Database.Relationship.End) { registrar.access(self, keyPath: \.[end]) }
 
-    /// The registrar for the observers of the value with `id`. Some other ids share it, whose observers then read again for nothing.
-    /// One for each id would have to be let go of, and a key path for each makes a fetch in a view three times as slow.
-    private func registrar(for id: Database.Row.ID) -> ObservationRegistrar { registrars[id.hashValue & 255] }
+    /// What the observers of one value track, for its key path alone. It takes the type and the id as one argument, because a key path with
+    /// two gets slower to track with every value tracked.
+    private subscript(end: Database.Relationship.End) -> Void { () }
+
+    /// Changes the drafts with `body`, and then tells those who read what changed: the values it returns, and with `isCounted` how many
+    /// values or relationships there are.
+    func edit(_ body: (inout Database.Connection) throws -> (values: [Database.Relationship.End], isCounted: Bool)) {
+        do {
+            let (isFirst, values, isCounted): (Bool, [Database.Relationship.End], Bool) = try drafts.connection.withLock { (drafts: inout Database.Connection) throws -> (Bool, [Database.Relationship.End], Bool) in
+                let hadChanges: Bool = !drafts.changed.isEmpty
+                let (values, isCounted): ([Database.Relationship.End], Bool) = try body(&drafts)
+                return (!hadChanges && !drafts.changed.isEmpty, values, isCounted)
+            }
+            if isFirst { notify(\.hasChanges) }
+            if isCounted { notify(\.count) }
+            for value: Database.Relationship.End in values { notify(\.[value]) }
+        } catch {
+            // The drafts live in memory, and the container is read without a lock to wait on: only a closed or
+            // failing database, or running out of memory, fails them.
+            preconditionFailure("A context could not keep drafts: \(error)")
+        }
+    }
 }

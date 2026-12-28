@@ -92,6 +92,7 @@ extension Database.Context {
 
     private func fetch<T: Codable & Identifiable>(_ type: T.Type, where predicate: Translation?, sortedBy sort: [SortDescriptor<T>], limit: Int?, including properties: [PartialKeyPath<T>]) -> [T] where T.ID: Encodable {
         read { () throws -> [T] in
+            count
             // SQLite reads a negative limit as none, where `prefix(_:)` traps: neither is what a caller meant.
             if let limit, limit < 0 {
                 throw DatabaseError(code: SQLITE_MISUSE, message: "A fetch of \(T.self) asked for a negative limit, \(limit).")
@@ -148,6 +149,7 @@ extension Database.Context {
 
     private func fetchCount<T: Codable & Identifiable>(_ type: T.Type, where predicate: Translation?) -> Int where T.ID: Encodable {
         read { () throws -> Int in
+            count
             // As in `fetch(_:where:sortedBy:limit:including:)`.
             let condition: PredicateSQL? = try translate(predicate, of: type)
             let table: String = Database.tableName(for: type)

@@ -6,7 +6,8 @@ import SwiftUI
 import Testing
 
 /// Views and a property wrapper written as an app writes them, with a plain `import Database`: a context passed through
-/// the environment, read in a `body`, that updates when any context saves, or as the one value it reads is edited.
+/// the environment, read in a `body`, that updates when any context saves, as the one value it reads is edited, and
+/// as a list gains or loses one.
 @MainActor @Suite(.serialized) struct ViewTests {
     struct Item: Codable, Equatable, Identifiable, Sendable {
         var id: Int
@@ -152,6 +153,17 @@ import Testing
         #expect(!log.hasChanges)
         #expect(log.isAnimated)
         #expect(Database.Context(database).fetch(Item.self, id: 1) == Item(id: 1, title: "Typed on"))
+
+        // A new item and a deleted one show in the list before any save, animated as they come and go.
+        log.isAnimated = false
+        withAnimation { context.insert(Item(id: 4, title: "New")) }
+        try await update(window) { log.list.count == 5 && log.hasChanges }
+        #expect(log.list == ["Item 0", "Typed on", "Item 2", "Added", "New"])
+        #expect(log.hasChanges)
+        #expect(log.isAnimated)
+        context.delete(Item.self, id: 0)
+        try await update(window) { log.list.count == 4 }
+        #expect(log.list == ["Typed on", "Item 2", "Added", "New"])
     }
 
     /// A count needs no `try` in a `body`, and a note not inserted yet has no tags, until it is saved with one.

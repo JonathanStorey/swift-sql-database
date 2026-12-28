@@ -3,7 +3,8 @@ import Foundation
 import Observation
 import Testing
 
-/// Who is told of an edit before any save: only what read that value by its id, in the context it was made in.
+/// Who is told of a change before any save, in the context it was made in: of an edit, what read that value by its id or through a
+/// relationship, and of a value or relationship more or less, lists and counts too.
 @MainActor @Suite struct EditObservationTests {
     typealias Watch = MainContextTests.Watch
     typealias Author = DeleteRuleTests.Author
@@ -12,13 +13,11 @@ import Testing
 
     let database: Database
     let context: Database.Context
-    /// An id whose observers share no registrar with those of "n1".
-    let other: String = (0...).lazy.map { (index: Int) -> String in "other \(index)" }.first { (id: String) -> Bool in (id.hashValue ^ "n1".hashValue) & 255 != 0 }!
 
     init() throws {
         database = try Database()
         context = database.mainContext
-        context.insert([Note(id: "n1", title: "Title"), Note(id: other, title: "Other")])
+        context.insert([Note(id: "n1", title: "Title"), Note(id: "n2", title: "Other")])
         try context.save()
     }
 
@@ -30,7 +29,7 @@ import Testing
     @Test func eachEditTellsWhatReadTheValueByItsID() throws {
         let edits: [(Database.Context) -> Void] = [
             { (context: Database.Context) -> Void in context.insert(Note(id: "n1", title: "One")) },
-            { (context: Database.Context) -> Void in context.insert([Note(id: "n2", title: "Two"), Note(id: "n1", title: "Many")]) },
+            { (context: Database.Context) -> Void in context.insert([Note(id: "n3", title: "Three"), Note(id: "n1", title: "Many")]) },
             { (context: Database.Context) -> Void in context.delete(Note.self, id: "n1") },
             // Shown as nil now, and then made anew.
             { (context: Database.Context) -> Void in context.insert(Note(id: "n1", title: "Again")) },
@@ -39,7 +38,6 @@ import Testing
             let reads: [Watch] = [
                 try watch("n1"),
                 try Watch { _ = context.fetch(Note.self, id: "n1", including: []) },
-                try Watch { _ = context.failure(of: Note.self, id: "n1") },
             ]
             edit(context)
             #expect(reads.allSatisfy { (read: Watch) -> Bool in read.isTold })
@@ -49,20 +47,139 @@ import Testing
 
     @Test func nothingElseIsTold() throws {
         let background: Database.Context = Database.Context(database)
+        // Another type's value of the same id, which is one more value.
+        context.insert(DeleteRuleTests.Tag(id: "n1"))
         let reads: [Watch] = [
-            try watch(other),
             try watch("n1", in: background),
+            try watch("n2"),
+            try Watch { _ = context.fetch(DeleteRuleTests.Tag.self, id: "n1") },
             try Watch { _ = context.fetch(Note.self) },
             try Watch { _ = context.fetchCount(Note.self) },
+            try Watch { _ = context.failure(of: Note.self, id: "n1") },
             try Watch { _ = context.failures(of: Note.self) },
+            // There were some already.
+            try Watch { _ = context.hasChanges },
         ]
         context.insert(Note(id: "n1", title: "Edited"))
-        context.delete(Note.self, id: "n1")
+        context.insert(Note(id: "n1", title: "Edited again"))
         #expect(!reads.contains { (read: Watch) -> Bool in read.isTold })
         // An edit in another context tells what read there, and not here.
         let here: Watch = try watch("n1")
         background.insert(Note(id: "n1", title: "Elsewhere"))
-        #expect(reads[1].isTold && !here.isTold)
+        #expect(reads[0].isTold && !here.isTold)
+    }
+
+    /// Of a value more or less, and never of an edit, however the value came to be a draft.
+    @Test func listsAndCountsAreToldOfNewAndDeletedValues() throws {
+        let edits: [(edit: () -> Void, isTold: Bool)] = [
+            ({ () -> Void in context.insert(Note(id: "n1", title: "Edited")) }, false),
+            ({ () -> Void in context.insert(Note(id: "n1", title: "Edited again")) }, false),
+            ({ () -> Void in context.insert([Note(id: "n1", title: "Many"), Note(id: "n2", title: "Many")]) }, false),
+            ({ () -> Void in context.insert(Note(id: "n3", title: "New")) }, true),
+            ({ () -> Void in context.insert(Note(id: "n3", title: "Edited")) }, false),
+            // Saved, a draft and new.
+            ({ () -> Void in context.delete(Note.self, id: "n2") }, true),
+            ({ () -> Void in context.delete(Note.self, id: "n3") }, true),
+            ({ () -> Void in context.insert(Note(id: "n2", title: "Again")) }, true),
+            ({ () -> Void in context.insert(Note(id: "n2", title: "Edited")) }, false),
+            ({ () -> Void in context.insert([Note(id: "n1", title: "Many"), Note(id: "n3", title: "Again")]) }, true),
+            // A list may read other types through its predicate.
+            ({ () -> Void in context.insert(Book(id: "Emma")) }, true),
+        ]
+        for (index, step): (Int, (edit: () -> Void, isTold: Bool)) in edits.enumerated() {
+            let reads: [Watch] = [
+                try Watch { _ = context.fetch(Note.self) },
+                try Watch { _ = context.fetch(Note.self, where: #Predicate { $0.title == "New" }, sortedBy: [SortDescriptor(\.title)], limit: 1) },
+                try Watch { _ = context.fetchCount(Note.self) },
+            ]
+            step.edit()
+            #expect(reads.allSatisfy { (read: Watch) -> Bool in read.isTold == step.isTold }, "Edit \(index)")
+        }
+    }
+
+    @Test func hasChangesIsToldAsItTurnsTrue() throws {
+        let edits: [() -> Void] = [
+            { () -> Void in context.insert(Note(id: "n1", title: "Edited")) },
+            { () -> Void in context.insert([Note(id: "n1", title: "Edited")]) },
+            { () -> Void in context.delete(Note.self, id: "n1") },
+            { () -> Void in
+                let author: Author = Author(id: 1)
+                context.insert(author)
+                context.insert(Book(id: "Emma"), into: author.books)
+            },
+        ]
+        for edit: () -> Void in edits {
+            let first: Watch = try Watch { _ = context.hasChanges }
+            edit()
+            #expect(first.isTold && context.hasChanges)
+            let next: Watch = try Watch { _ = context.hasChanges }
+            edit()
+            #expect(!next.isTold)
+            context.rollback()
+            #expect(next.isTold && !context.hasChanges)
+        }
+    }
+
+    /// The failure is on the draft from then on, so who shows it is told, and nothing was saved to tell of.
+    @Test func aSaveThatFailsTellsEveryRead() throws {
+        context.insert(Note(id: "n1", title: "Edited"))
+        // A body the app cannot read, so the edit does not merge with it.
+        try Inbox.receive(#"{"id":"n1","title":"Title","body":"","likes":0}"#, #"{"id":"n1","title":"Title","body":5,"likes":0}"#, id: "n1", in: database)
+        let reads: [Watch] = [
+            try Watch { _ = context.failure(of: Note.self, id: "n1") },
+            try Watch { _ = context.failures(of: Note.self) },
+        ]
+        #expect(throws: Database.Failure.schemaMismatch) { try context.save() }
+        #expect(reads.allSatisfy { (read: Watch) -> Bool in read.isTold })
+        #expect(context.failures(of: Note.self) == ["n1": .schemaMismatch])
+    }
+
+    /// A row the app cannot read is in no list, so the app's answer to it adds one.
+    @Test func anAnswerToAnUnreadableValueIsOneMore() throws {
+        try Inbox.receive(#"{"id":"n9","title":7}"#, id: "n9", in: database)
+        let list: Watch = try Watch { #expect(context.fetch(Note.self).count == 2) }
+        context.insert(Note(id: "n9", title: "Readable"))
+        #expect(list.isTold && context.fetch(Note.self).count == 3)
+    }
+
+    /// Neither knows whose it is until the value is inserted.
+    @Test func relationshipsOfAValueNotInsertedYetAreToldAsItIs() throws {
+        let book: Book = Book(id: "Emma")
+        let reads: [Watch] = [
+            try Watch { _ = context.fetch(book.author) },
+            try Watch { _ = context.fetch(book.tags) },
+            try Watch { _ = context.fetchCount(book.tags) },
+        ]
+        context.insert(book)
+        #expect(reads.allSatisfy { (read: Watch) -> Bool in read.isTold })
+    }
+
+    /// What is fetched through a relationship follows the values it shows and which they are, and a count of them only how many.
+    @Test func relationshipFetchesAreTold() throws {
+        let book: Book = Book(id: "Emma")
+        let jane: Author = Author(id: 1)
+        context.insert(book)
+        context.insert(jane)
+        let edits: [(edit: () -> Void, isAuthorTold: Bool, areBooksTold: Bool, isCountTold: Bool)] = [
+            ({ () -> Void in context.insert(book, into: jane.books) }, true, true, true),
+            // Related already.
+            ({ () -> Void in context.insert(book) }, true, true, false),
+            ({ () -> Void in context.insert(jane) }, true, true, false),
+            ({ () -> Void in context.insert(Book(id: "Persuasion")) }, false, false, true),
+            ({ () -> Void in context.insert(Book(id: "Persuasion"), into: jane.books) }, true, true, true),
+            ({ () -> Void in context.insert(Author(id: 2), into: book.author) }, true, true, true),
+            ({ () -> Void in context.remove(book, from: jane.books) }, false, false, false),
+            ({ () -> Void in context.delete(Book.self, id: "Persuasion") }, false, true, true),
+        ]
+        for (index, step): (Int, (edit: () -> Void, isAuthorTold: Bool, areBooksTold: Bool, isCountTold: Bool)) in edits.enumerated() {
+            let author: Watch = try Watch { _ = context.fetch(book.author) }
+            let books: Watch = try Watch { _ = context.fetch(jane.books) }
+            let count: Watch = try Watch { _ = context.fetchCount(jane.books) }
+            step.edit()
+            #expect(author.isTold == step.isAuthorTold, "Edit \(index)")
+            #expect(books.isTold == step.areBooksTold, "Edit \(index)")
+            #expect(count.isTold == step.isCountTold, "Edit \(index)")
+        }
     }
 
     @Test func aValueThatDoesNotExistYetIsToldOfItsInsert() throws {
@@ -161,20 +278,17 @@ import Testing
         }
     }
 
-    /// As a list of them does not follow edits of its own values, it follows none of those they come with.
-    @Test func aListIncludingOthersWaitsForASave() async throws {
+    /// As a list does not follow edits of its own values, it follows none of those they come with, only which they are.
+    @Test func aListIncludingOthersIsNotToldOfTheirEdits() throws {
         let book: Book = Book(id: "Emma")
         let jane: Author = Author(id: 1)
         context.insert(book)
         context.insert(jane, into: book.author)
-        // The save that made the suite's notes is told before anything is read.
-        await MainContextTests().turn()
         let list: Watch = try Watch { _ = context.fetch(Book.self, including: \.author) }
         context.insert(jane)
-        context.insert(Author(id: 2), into: book.author)
+        context.insert(jane, into: book.author)
         #expect(!list.isTold)
-        try context.save()
-        await MainContextTests().turn()
+        context.remove(jane, from: book.author)
         #expect(list.isTold)
     }
 

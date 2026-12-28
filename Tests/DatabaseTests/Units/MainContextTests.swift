@@ -109,7 +109,8 @@ import Versioning
         }
     }
 
-    @Test func aListIsToldOnlyOfASave() async throws {
+    /// Before one, only of values more or less, as `EditObservationTests` tests.
+    @Test func aListIsToldOfASaveAndNoEdit() async throws {
         let database: Database = try Database()
         let context: Database.Context = database.mainContext
         let other: Database.Context = Database.Context(database)
@@ -119,8 +120,7 @@ import Versioning
 
         let here: Watch = try Watch { _ = context.fetch(Note.self) }
         let elsewhere: Watch = try Watch { _ = other.fetch(Note.self) }
-        context.insert(Note(id: "n2", title: "A draft"))
-        context.delete(Note.self, id: "n1")
+        context.insert(Note(id: "n1", title: "A draft"))
         // Saves that write nothing: nothing waits, or what waits changes nothing.
         try other.save()
         other.insert(Note(id: "n1", title: "Title"))
