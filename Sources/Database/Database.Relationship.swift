@@ -15,38 +15,52 @@ extension Database {
     typealias RelationshipProperties = [String: (target: String, isToOne: Bool, inverse: String?, deleteRule: DeleteRule)]
 
     /// A relationship as its declaration states it: the type it refers to and its table, whether it refers to one value or to
-    /// many, what finds its `from:`, if any, and its `deleteRule:`. Heard only while a type is inferred, where its type may be used.
-    typealias Declaration = (target: String, type: any Codable.Type, isToOne: Bool, inverse: (() throws -> Inverse)?, deleteRule: DeleteRule)
+    /// many, what finds its `from:`, if any, and its `deleteRule:`. Taught only while a type is learned, where its type may be used.
+    typealias Declaration = (target: String, type: any Codable.Type, isToOne: Bool, deleteRule: DeleteRule, inverse: (() throws -> Inverse)?)
 
     /// The property a `from:` names: its name, the table it refers to, and whether it has a `from:` of its own.
     typealias Inverse = (property: String, target: String, isAnswer: Bool)
 
-    /// A placeholder of `type`, and what each relationship property of it declares.
-    static func declarations<T: Decodable>(of type: T.Type) throws -> (value: T, properties: [String: Declaration]) {
-        let scope: Database.Relationship.Scope = Database.Relationship.Scope(value: (type: tableName(for: type), id: "", types: [:]), isDecoding: true, isLearning: true)
-        // Swift runs every default, in the order declared, before it decodes, in the order of the coding keys.
-        let value: T = try Database.Relationship.Scope.$current.withValue(scope) { () throws -> T in try JSONSchema.placeholder(for: type).value }
-        var declared: [Declaration] = scope.declared ?? []
-        let held: [any Database.Relationship.Wrapper] = Mirror(reflecting: value).children.compactMap { (child: Mirror.Child) -> (any Database.Relationship.Wrapper)? in child.value as? any Database.Relationship.Wrapper }
-        var properties: [String: Declaration] = [:]
-        if !declared.contains(where: { $0.inverse != nil || $0.deleteRule != .nullify }) {
-            // None has an argument, so each is what its wrapper says, wherever a nested one was heard.
-            declared = held.map { (relationship: any Database.Relationship.Wrapper) -> Declaration in relationship.declaration }
-        }
-        // Any heard after these are of structs nested in the value, whose relationships no context knows.
-        for (index, relationship): (Int, any Database.Relationship.Wrapper) in held.enumerated() {
-            guard let property: String = relationship.property, index < declared.count, declared[index].target == relationship.declaration.target, declared[index].isToOne == relationship.declaration.isToOne else {
-                throw DatabaseError(code: SQLITE_MISUSE, message: "\(type) must declare its relationships before any property whose default value has one.")
+    /// A placeholder of `type`, and what each relationship property of it declares, which each teaches as the placeholder is encoded.
+    static func declarations<T: Codable>(of type: T.Type) throws -> (value: T, properties: [String: Declaration]) {
+        let scope: Database.Relationship.Scope = Database.Relationship.Scope(isLearning: true)
+        return try Database.Relationship.Scope.$current.withValue(scope) { () throws -> (value: T, properties: [String: Declaration]) in
+            let value: T = try JSONSchema.placeholder(for: type).value
+            let held: [any Database.Relationship.Wrapper] = Mirror(reflecting: value).children.compactMap { (child: Mirror.Child) -> (any Database.Relationship.Wrapper)? in child.value as? any Database.Relationship.Wrapper }
+            guard !held.isEmpty else { return (value: value, properties: [:]) }
+            // Decoding put each in the place of its default, which has the arguments. Swift ran the defaults in the order declared, those of
+            // structs nested in the value after them.
+            if scope.defaults.contains(where: { $0.owner.arguments.from != nil || $0.owner.arguments.deleteRule != .nullify }) {
+                for (index, relationship): (Int, any Database.Relationship.Wrapper) in held.enumerated() {
+                    guard index < scope.defaults.count, scope.defaults[index].type == Swift.type(of: relationship) else {
+                        throw DatabaseError(code: SQLITE_MISUSE, message: "\(type) must declare its relationships before any property whose default value has one.")
+                    }
+                    relationship.owner.arguments = scope.defaults[index].owner.arguments
+                }
             }
-            properties[property] = declared[index]
+            _ = try JSONBEncoder().encode(value)
+            guard scope.declared.count == held.count else {
+                throw DatabaseError(code: SQLITE_MISUSE, message: "\(type) must encode each of its relationships: its CodingKeys or encode(to:) leaves one out.")
+            }
+            return (value: value, properties: scope.declared)
         }
-        return (value: value, properties: properties)
+    }
+
+    /// The property of `type` that `keyPath` reads, for a `from:`.
+    static func inverse<T: Codable>(_ keyPath: AnyKeyPath, of type: T.Type) throws -> Inverse {
+        let (value, declared): (T, [String: Declaration]) = try declarations(of: type)
+        let scope: Database.Relationship.Scope = Database.Relationship.Scope()
+        _ = Database.Relationship.Scope.$current.withValue(scope) { () -> Any? in value[keyPath: keyPath] }
+        guard scope.read.count == 1, let property: String = scope.read[0].property, let declaration: Declaration = declared[property] else {
+            throw DatabaseError(code: SQLITE_MISUSE, message: "\(keyPath) is not a @Reference or @References property of \(type).")
+        }
+        return (property: property, target: declaration.target, isAnswer: declaration.inverse != nil)
     }
 
     /// The relationships of `type`, each `from:` found and checked.
     /// - Throws: A ``DatabaseError`` when a `from:` does not name the one plain property that refers back to it, or when a
     ///   `.cascade` could delete a value that belongs to others too.
-    static func relationships<T: Decodable>(of type: T.Type) throws -> RelationshipProperties {
+    static func relationships<T: Codable>(of type: T.Type) throws -> RelationshipProperties {
         let table: String = tableName(for: type)
         var relationships: RelationshipProperties = [:]
         for (property, declaration): (String, Declaration) in try declarations(of: type).properties {
@@ -271,12 +285,21 @@ extension Database.Relationship {
 
         private let state: Mutex<State>
 
-        init() {
+        /// What a property is declared with: its `from:`, if any, and its `deleteRule:`.
+        typealias Arguments = (from: AnyKeyPath?, deleteRule: DeleteRule)
+
+        /// Those of the one property this is the owner of, for a context to learn. Changed only while its type is learned, before
+        /// anything else has the value.
+        nonisolated(unsafe) var arguments: Arguments
+
+        init(arguments: Arguments = (from: nil, deleteRule: .nullify)) {
+            self.arguments = arguments
             state = Mutex((value: nil, property: nil, isAmbiguous: false))
         }
 
         /// The owner of every relationship of a value read from the database.
         init(_ value: Value) {
+            arguments = (from: nil, deleteRule: .nullify)
             state = Mutex((value: value, property: nil, isAmbiguous: false))
         }
 
@@ -321,18 +344,22 @@ extension Database.Relationship {
             return shared
         }
         private var shared: Owner? = nil
-        /// While a value is decoded, the owner of each default that a decoded relationship then replaces.
+        /// While a value of a known type is decoded, the owner of each default that a decoded relationship then replaces.
         let unused: Owner?
-        /// What those defaults declare, in the order of the properties, or nil when the type is known already.
-        var declared: [Database.Declaration]?
+        /// Whether a type is being learned, from a placeholder that is decoded and then encoded.
+        let isLearning: Bool
+        /// The default of each relationship a placeholder has, with the arguments it is declared with, in the order declared.
+        var defaults: [(type: any Wrapper.Type, owner: Owner)] = []
+        /// What each relationship of a placeholder declares, by its property, taught as it is encoded.
+        var declared: [String: Database.Declaration] = [:]
         /// The relationships an autoclosure read.
         var read: [(owner: Owner, property: String?)] = []
 
-        /// For inserting `value`, for reading it when `isDecoding`, or for learning what a type declares when `isLearning` too.
+        /// For inserting `value`, for reading it when `isDecoding`, or for learning what a type declares when `isLearning`.
         init(value: Owner.Value? = nil, isDecoding: Bool = false, isLearning: Bool = false) {
             self.value = value
             unused = isDecoding ? Owner() : nil
-            declared = isLearning ? [] : nil
+            self.isLearning = isLearning
         }
 
         /// Notes that the relationship `property` of the value `owner` belongs to was read.

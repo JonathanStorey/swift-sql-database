@@ -1,13 +1,6 @@
-#if canImport(SQLite3)
-import SQLite3
-#else
-import CSQLite
-#endif
-import Versioning
-
 extension Database.Relationship {
-    /// What ``Reference`` and ``References`` share: which property of which value each is, learned as a context encodes and
-    /// decodes the value.
+    /// What ``Reference`` and ``References`` share. Each only says what it declares. This file tells it which property of which value it
+    /// is, and a context what it declares, as the value is encoded and decoded.
     protocol Wrapper<Target> {
         associatedtype Target: Identifiable where Target.ID: Codable
 
@@ -19,61 +12,105 @@ extension Database.Relationship {
     }
 }
 
+extension Reference: Database.Relationship.Wrapper {
+    static var isToOne: Bool { true }
+
+    init(owner: Database.Relationship.Owner, property: String?) {
+        self.owner = owner
+        self.property = property
+    }
+}
+
+extension References: Database.Relationship.Wrapper {
+    static var isToOne: Bool { false }
+
+    init(owner: Database.Relationship.Owner, property: String?) {
+        self.owner = owner
+        self.property = property
+    }
+}
+
+// MARK: - Encoding
+
+extension KeyedEncodingContainer {
+    /// Writes nothing, as the relationship is an object of its own. Synthesized `Encodable` calls it.
+    public mutating func encode<Target>(_ value: Reference<Target>, forKey key: Key) throws { value.encoded(at: codingPath, forKey: key) }
+
+    /// Writes nothing, as each relationship is an object of its own. Synthesized `Encodable` calls it.
+    public mutating func encode<Target>(_ value: References<Target>, forKey key: Key) throws { value.encoded(at: codingPath, forKey: key) }
+}
+
 extension Database.Relationship.Wrapper {
-    /// `Target` as the stored type it must be. The wrappers do not require it, as ``Reference`` tells.
-    private static var stored: any Codable.Type {
+    /// Teaches the context that encodes a value what its property `key` declares, or, when it knows the type, learns from it which
+    /// value this belongs to.
+    fileprivate func encoded(at path: [any CodingKey], forKey key: any CodingKey) {
+        // One in a struct nested in the value is no context's.
+        guard path.isEmpty, let scope: Database.Relationship.Scope = Database.Relationship.Scope.current else { return }
+        if scope.isLearning {
+            scope.declared[key.stringValue] = declaration
+        } else if let value: Database.Relationship.Owner.Value = scope.value {
+            owner.adopt(value, property: property == nil ? key.stringValue : nil)
+        }
+    }
+
+    /// What the property declares.
+    private var declaration: Database.Declaration {
+        // The wrappers do not require it of `Target`, as `Reference` tells.
         guard let type: any Codable.Type = Target.self as? any Codable.Type else {
             preconditionFailure("\(Target.self) is not Codable, or is isolated to an actor this is not running on, so nothing can refer to it.")
         }
-        return type
+        let arguments: Database.Relationship.Owner.Arguments = owner.arguments
+        return (target: Database.tableName(for: Target.self), type: type, isToOne: Self.isToOne, deleteRule: arguments.deleteRule,
+                // Found later, as the two types may name each other.
+                inverse: arguments.from.map { (keyPath: AnyKeyPath) -> (() throws -> Database.Inverse) in { () throws -> Database.Inverse in try Database.inverse(keyPath, of: type) } })
     }
+}
 
-    /// What the property declares without an argument.
-    var declaration: Database.Declaration {
-        (target: Database.tableName(for: Target.self), type: Self.stored, isToOne: Self.isToOne, inverse: nil, deleteRule: .nullify)
-    }
+// MARK: - Decoding
 
-    /// The owner of a property declared with `from: keyPath`.
-    static func declare<Value>(from keyPath: KeyPath<Target, Value>) -> Database.Relationship.Owner {
-        declare(inverse: { () throws -> Database.Inverse in try Self.inverse(keyPath) })
-    }
+extension KeyedDecodingContainer {
+    /// Reads nothing from the JSON, which never holds a reference. Synthesized `Decodable` calls it.
+    public func decode<Target>(_ type: Reference<Target>.Type, forKey key: Key) throws -> Reference<Target> { Reference(decodedAt: codingPath, forKey: key) }
 
-    /// The owner of a property declared with the `from:` that `inverse` finds or a `deleteRule`, if any.
-    static func declare(inverse: (() throws -> Database.Inverse)? = nil, deleteRule: DeleteRule = .nullify) -> Database.Relationship.Owner {
-        // Swift gives a property its default before a decoded one replaces it, which is where a type tells the arguments.
-        guard let scope: Database.Relationship.Scope = Database.Relationship.Scope.current, let unused: Database.Relationship.Owner = scope.unused else { return Database.Relationship.Owner() }
-        scope.declared?.append((target: Database.tableName(for: Target.self), type: stored, isToOne: isToOne, inverse: inverse, deleteRule: deleteRule))
-        return unused
-    }
+    /// Reads nothing from the JSON, which never holds them. Synthesized `Decodable` calls it.
+    public func decode<Target>(_ type: References<Target>.Type, forKey key: Key) throws -> References<Target> { References(decodedAt: codingPath, forKey: key) }
+}
 
-    /// The property of `Target` that `keyPath` reads, for a `from:`.
-    static func inverse<Value>(_ keyPath: KeyPath<Target, Value>) throws -> Database.Inverse {
-        func placeholder<Stored: Codable>(of type: Stored.Type) throws -> (value: Any, declared: [String: Database.Declaration]) {
-            let (value, declared): (Stored, [String: Database.Declaration]) = try Database.declarations(of: type)
-            return (value: value, declared: declared)
-        }
-        let (any, declared): (Any, [String: Database.Declaration]) = try placeholder(of: stored)
-        guard let value: Target = any as? Target else { preconditionFailure("A placeholder is of the type it was made for.") }
-        let scope: Database.Relationship.Scope = Database.Relationship.Scope()
-        _ = Database.Relationship.Scope.$current.withValue(scope) { () -> Value in value[keyPath: keyPath] }
-        guard scope.read.count == 1, let property: String = scope.read[0].property, let declaration: Database.Declaration = declared[property] else {
-            throw DatabaseError(code: SQLITE_MISUSE, message: "\(keyPath) is not a @Reference or @References property of \(Target.self).")
-        }
-        return (property: property, target: declaration.target, isAnswer: declaration.inverse != nil)
-    }
-
+extension Database.Relationship.Wrapper {
     /// The property `key` names, of the value a context is reading.
-    init(decodedAt path: [any CodingKey], forKey key: any CodingKey) {
-        guard path.isEmpty, let scope: Database.Relationship.Scope = Database.Relationship.Scope.current, let owner: Database.Relationship.Owner = scope.owner else {
-            self.init(owner: Database.Relationship.Owner(), property: nil)
-            return
-        }
-        self.init(owner: owner, property: key.stringValue)
+    fileprivate init(decodedAt path: [any CodingKey], forKey key: any CodingKey) {
+        let scope: Database.Relationship.Scope? = path.isEmpty ? Database.Relationship.Scope.current : nil
+        let owner: Database.Relationship.Owner? = scope?.isLearning == true ? Database.Relationship.Owner() : scope?.owner
+        self.init(owner: owner ?? Database.Relationship.Owner(), property: owner == nil ? nil : key.stringValue)
     }
 
-    /// Learns that it is the property `key` names of the value a context is inserting.
-    func encoded(at path: [any CodingKey], forKey key: any CodingKey) {
-        guard path.isEmpty, let scope: Database.Relationship.Scope = Database.Relationship.Scope.current, let value: Database.Relationship.Owner.Value = scope.value else { return }
-        owner.adopt(value, property: property == nil ? key.stringValue : nil)
+    /// The owner of a property as declared, with `from:` or a `deleteRule:`, if any.
+    static func declare(from inverse: AnyKeyPath? = nil, deleteRule: DeleteRule = .nullify) -> Database.Relationship.Owner {
+        // Swift gives a property its default before a decoded one replaces it, so only a type being learned needs one of its own.
+        let scope: Database.Relationship.Scope? = Database.Relationship.Scope.current
+        if let unused: Database.Relationship.Owner = scope?.unused { return unused }
+        let owner: Database.Relationship.Owner = Database.Relationship.Owner(arguments: (from: inverse, deleteRule: deleteRule))
+        if let scope, scope.isLearning { scope.defaults.append((type: Self.self, owner: owner)) }
+        return owner
+    }
+}
+
+// MARK: - Anywhere else, such as in an array, one is null
+
+extension Reference: Codable {
+    public init(from decoder: any Decoder) throws { self.init(owner: Database.Relationship.Owner(), property: nil) }
+
+    public func encode(to encoder: any Encoder) throws {
+        var container: any SingleValueEncodingContainer = encoder.singleValueContainer()
+        try container.encodeNil()
+    }
+}
+
+extension References: Codable {
+    public init(from decoder: any Decoder) throws { self.init(owner: Database.Relationship.Owner(), property: nil) }
+
+    public func encode(to encoder: any Encoder) throws {
+        var container: any SingleValueEncodingContainer = encoder.singleValueContainer()
+        try container.encodeNil()
     }
 }

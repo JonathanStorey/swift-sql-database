@@ -531,7 +531,7 @@ import Versioning
 
     /// Only a value with one owner may go with it.
     @Test func cascadeNeedsOneOwner() throws {
-        for type: any Decodable.Type in [Shared.self, Many.self] {
+        for type: any Codable.Type in [Shared.self, Many.self] {
             let error: DatabaseError? = #expect(throws: DatabaseError.self) { _ = try Database.relationships(of: type) }
             #expect(error?.message.contains("must belong to one") == true)
         }

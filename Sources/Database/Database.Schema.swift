@@ -31,10 +31,10 @@ extension Database {
         /// - Throws: `DecodingError` when the type has no schema, such as an enum with associated values, and ``DatabaseError`` when
         ///   its relationships are not declared as they must be.
         init<T: Codable>(for type: T.Type) throws {
-            // Inferring it decodes the type, so its relationships are heard as they are when it is read.
-            let scope: Relationship.Scope = Relationship.Scope(isDecoding: true, isLearning: true)
+            // Inferring it decodes the type, which shows whether it has any relationship to learn.
+            let scope: Relationship.Scope = Relationship.Scope(isLearning: true)
             json = try Relationship.Scope.$current.withValue(scope) { () throws -> JSONSchema in try JSONSchema(for: type) }
-            relationships = scope.declared?.isEmpty ?? true ? [:] : try Database.relationships(of: type)
+            relationships = scope.defaults.isEmpty ? [:] : try Database.relationships(of: type)
             self.type = ObjectIdentifier(type)
             table = tableName(for: type)
             id = json.id
