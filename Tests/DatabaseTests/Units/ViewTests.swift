@@ -156,6 +156,9 @@ import Testing
         #expect(log.isAnimated)
         #expect(Database.Context(database).fetch(Item.self, id: 1) == Item(id: 1, title: "Typed on"))
 
+        // The main thread hears of the save once more, and a view that shows two changes in one update animates neither.
+        try await Task.sleep(for: .milliseconds(100))
+        window.contentView?.layoutSubtreeIfNeeded()
         // A new item and a deleted one show in the list before any save, animated as they come and go.
         log.isAnimated = false
         withAnimation { context.insert(Item(id: 4, title: "New")) }
