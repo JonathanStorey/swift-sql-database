@@ -104,8 +104,9 @@ import Testing
         let byTitle: [SortDescriptor<Song>] = [SortDescriptor(\.title)]
         #expect(context.fetch(album.songs) == Array(songs.prefix(2)))
         #expect(context.fetchCount(album.songs) == 2)
-        #expect(context.fetch(\.album, of: songs) == [1: album, 2: album])
-        #expect(context.fetch(\.moods, of: songs)[2] == [calm, loud])
+        let shown: [Song] = context.fetch(Song.self, sortedBy: byTitle, including: \.album, \.moods)
+        #expect(shown.map(\.title) == ["Dawn", "Dusk", "Noon"] && shown.map(\.album) == [album, nil, album])
+        #expect(shown.last?.moods == [calm, loud])
         #expect(context.fetch(Song.self, where: #Predicate { $0.album == album }, sortedBy: byTitle) == Array(songs.prefix(2)))
         #expect(context.fetch(Song.self, where: #Predicate { $0.album?.title == "Day" && $0.moods.contains(loud) }) == [songs[1]])
         #expect(context.fetchCount(Song.self, where: #Predicate { $0.title == "Dawn" || $0.album == nil }) == 2)

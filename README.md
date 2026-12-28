@@ -155,27 +155,24 @@ has it once, in its first place, and the book itself is not saved. As with any i
 `remove` ends a relationship and keeps both values, unless a [delete rule](#delete-rules) finds an orphan. `delete` deletes a value,
 and its relationships with it.
 
-A fetch by id can bring what a relationship refers to with the book, decoded. Name the properties to include:
+A fetch can bring what relationships refer to with each book, decoded. Name the properties to include:
 
 ```swift
-let book: Book? = context.fetch(Book.self, id: id, including: \.author, \.tags)
-let name: String? = book?.author?.name
-let ids: [String] = book?.tags.map(\.id) ?? []
+let books: [Book] = context.fetch(Book.self, sortedBy: [SortDescriptor(\.title)], limit: 50, including: \.author, \.tags)
+let names: [String?] = books.map { $0.author?.name }
 
-let shown: [PartialKeyPath<Book>] = [\.author, \.tags]   // Or keep the properties as an array.
-let same: Book? = context.fetch(Book.self, id: id, including: shown)
+let book: Book? = context.fetch(Book.self, id: id, including: \.author)
+let author: Author? = context.fetch(books[0].author, including: \.books)   // The next level, from a book you have.
+
+let shown: [PartialKeyPath<Book>] = [\.author, \.tags]                    // Or keep the properties as an array.
+let same: [Book] = context.fetch(Book.self, including: shown)
 ```
+
+A list reads them together, and an author of many of the books once, which is far faster than `context.fetch(book.author)` in each row.
 
 A property you leave out still reads nil or empty, which does not mean that the book has none. What it includes are values, as the book
 is, so fetch again after relating or editing one. They come without the values they refer to themselves, but
 `context.fetch(author.books)` works on each as ever. Two copies of a book are equal only when these properties read the same in both.
-
-A list that shows the author of every book fetches them together, which is faster than one at a time:
-
-```swift
-let authors: [Book.ID: Author] = context.fetch(\.author, of: books)
-let tags: [Book.ID: [Tag]] = context.fetch(\.tags, of: books)
-```
 
 A predicate reads through a relationship, at any depth:
 

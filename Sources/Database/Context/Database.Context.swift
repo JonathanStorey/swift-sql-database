@@ -356,7 +356,7 @@ extension Database.Context {
     }
 
     /// The value of `type` with `key`, its relationships told which value they belong to: the one read behind
-    /// ``fetch(_:id:)`` and ``fetch(_:)``, whose callers check its id.
+    /// ``fetch(_:id:)`` and ``fetch(_:including:)``, whose callers check its id.
     func value<T: Codable>(of type: T.Type, key: Database.Row.ID, drafts: inout Database.Connection) throws -> sending T? {
         let schema: Database.Schema = drafts.types[type]
         // Only committed rows can have a pending server merge. Settle a copy without taking
