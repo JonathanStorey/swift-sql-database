@@ -31,7 +31,7 @@ extension Database {
         /// - Throws: `DecodingError` when the type has no schema, such as an enum with associated values, and ``DatabaseError`` when
         ///   its relationships are not declared as they must be.
         init<T: Codable>(for type: T.Type) throws {
-            // Inferring it decodes the type, so its relationships are heard as they are when it is read.
+            // Inferring it decodes the type, which shows whether it has any relationship to learn.
             let scope: Relationship.Scope = Relationship.Scope(isDecoding: true, isLearning: true)
             json = try Relationship.Scope.$current.withValue(scope) { () throws -> JSONSchema in try JSONSchema(for: type) }
             relationships = scope.declared?.isEmpty ?? true ? [:] : try Database.relationships(of: type)
@@ -90,9 +90,8 @@ extension [String: Database.Schema] {
         }
     }
 
-    /// The other side of `side`, where a value from another context brings the types that one had `learned`.
-    mutating func inverse(of side: Database.Side, learning learned: Self = [:]) -> Database.Side? {
-        if self[side.type] == nil { merge(learned) { (known: Database.Schema, _: Database.Schema) -> Database.Schema in known } }
+    /// The other side of `side`, or nil when it has none. A type not learned here has none, as learning one of two sides learns both.
+    func inverse(of side: Database.Side) -> Database.Side? {
         guard let relationships: Database.RelationshipProperties = self[side.type]?.relationships, let target: String = relationships[side.property]?.target else { return nil }
         return Database.inverse(of: side, in: relationships, answeredBy: self[target]?.relationships ?? [:])
     }

@@ -482,6 +482,16 @@ import Versioning
         @Reference(from: \Unmarked.best) var of: Unmarked?
     }
 
+    struct Silent: Codable, Identifiable, Sendable {
+        enum CodingKeys: String, CodingKey { case id }
+        var id: Int
+        @Reference var owner: Person?
+    }
+
+    @Test func aReferenceItsTypeLeavesOutThrows() throws {
+        #expect(throws: DatabaseError.self) { try Database.relationships(of: Silent.self) }
+    }
+
     /// Its nested struct holds a reference, which no context knows, beside a pair of its own.
     struct Desk: Codable, Identifiable, Sendable {
         var id: Int

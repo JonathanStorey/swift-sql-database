@@ -47,12 +47,12 @@ public struct References<Target: Identifiable> where Target.ID: Codable {
     /// The value this belongs to, once a context has inserted or fetched it. A fetched value's relationships share one.
     let owner: Database.Relationship.Owner
     /// The property's name in the value's JSON, or nil in a value made in code, whose `owner` learns it.
-    let property: String?
+    var property: String?
 
     /// A relationship to no value yet, which Swift gives a property on its own.
     public init() {
         // Swift finds it only here, not in an extension.
-        self.init(owner: Self.declare())
+        owner = Self.declare()
     }
 
     /// A relationship whose values `deleteRule` may delete when the value holding it is deleted.
@@ -61,7 +61,7 @@ public struct References<Target: Identifiable> where Target.ID: Codable {
     ///
     /// Of two sides that name each other, the one without `from:` has the rule.
     public init(deleteRule: DeleteRule) {
-        self.init(owner: Self.declare(deleteRule: deleteRule))
+        owner = Self.declare(deleteRule: deleteRule)
     }
 
     /// The other side of `inverse`, the property of `Target` that refers to one of the type this is in.
@@ -74,7 +74,7 @@ public struct References<Target: Identifiable> where Target.ID: Codable {
     /// Nothing is asked of `Owner` here, the type this is in: asking for its conformances while Swift still infers them is a
     /// circular reference when it is main-actor isolated.
     public init<Owner>(from inverse: KeyPath<Target, Owner?>) {
-        self.init(owner: Self.declare(from: inverse))
+        owner = Self.declare(from: inverse)
     }
 
     /// The other side of `inverse`, the property of `Target` that refers to many of the type this is in.
@@ -83,23 +83,14 @@ public struct References<Target: Identifiable> where Target.ID: Codable {
     ///
     /// Otherwise as ``init(from:)`` with a property that refers to one.
     public init<Owner>(from inverse: KeyPath<Target, [Owner]>) {
-        self.init(owner: Self.declare(from: inverse))
-    }
-
-    init(owner: Database.Relationship.Owner, property: String? = nil) {
-        self.owner = owner
-        self.property = property
+        owner = Self.declare(from: inverse)
     }
 
     /// Always empty: ``Database/Context/fetch(_:)`` reads the values this refers to.
     public var wrappedValue: [Target] {
-        Database.Relationship.Scope.current?.read(owner, property)
+        Database.Relationship.Scope.current?.read.append(self)
         return []
     }
-}
-
-extension References: Database.Relationship.Wrapper {
-    static var isToOne: Bool { false }
 }
 
 extension References: Sendable where Target: Sendable {}
@@ -108,29 +99,4 @@ extension References: Sendable where Target: Sendable {}
 extension References: Hashable {
     public static func == (left: Self, right: Self) -> Bool { true }
     public func hash(into hasher: inout Hasher) {}
-}
-
-/// Synthesized `Codable` leaves the property out of a value's JSON through the keyed containers below. Anywhere else, such as
-/// in an array, it is null.
-extension References: Codable {
-    public init(from decoder: any Decoder) throws { self.init(owner: Database.Relationship.Owner()) }
-
-    public func encode(to encoder: any Encoder) throws {
-        var container: any SingleValueEncodingContainer = encoder.singleValueContainer()
-        try container.encodeNil()
-    }
-}
-
-extension KeyedDecodingContainer {
-    /// Reads nothing from the JSON, which never holds them. Synthesized `Decodable` calls it.
-    public func decode<Target>(_ type: References<Target>.Type, forKey key: Key) throws -> References<Target> {
-        References(decodedAt: codingPath, forKey: key)
-    }
-}
-
-extension KeyedEncodingContainer {
-    /// Writes nothing, as each relationship is an object of its own. Synthesized `Encodable` calls it.
-    public mutating func encode<Target>(_ value: References<Target>, forKey key: Key) throws {
-        value.encoded(at: codingPath, forKey: key)
-    }
 }
