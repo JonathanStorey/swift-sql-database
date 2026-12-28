@@ -145,8 +145,10 @@ import Testing
         log.toggle()
         log.type("Typed on")
         try withAnimation { try context.save() }
-        try await update(window) { log.editor == "Typed on" && !log.hasChanges }
+        // The editor may show the edit before the list shows the save.
+        try await update(window) { log.editor == "Typed on" && log.list.contains("Typed on") && !log.hasChanges }
         #expect(log.editor == "Typed on")
+        #expect(log.list == ["Item 0", "Typed on", "Item 2", "Added"])
         #expect(!log.hasChanges)
         #expect(log.isAnimated)
         #expect(Database.Context(database).fetch(Item.self, id: 1) == Item(id: 1, title: "Typed on"))
