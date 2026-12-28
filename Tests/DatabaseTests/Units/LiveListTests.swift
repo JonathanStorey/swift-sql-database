@@ -271,8 +271,11 @@ import Testing
         #expect(titles() == ["Edited"])
         context.rollback()
         #expect(titles() == ["One"])
+        // Nothing reads the list between the edit and the save, nor before the context is told of it more than once.
         context.insert(Book(id: 1, title: "Saved"))
         try context.save()
+        context.update()
+        context.update()
         #expect(titles() == ["Saved"])
         context.insert(Book(id: 1, title: "Typed"))
         #expect(kept == 1 && titles() == ["Typed"])

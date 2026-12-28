@@ -95,9 +95,8 @@ extension Database.Context {
 }
 
 extension Database.Connection {
-    /// Runs the query of all that is followed again, as anything may have changed. What nothing read since the last change is dropped.
+    /// Runs the query of all that is followed again, as anything may have changed.
     mutating func forgetFollowed() {
-        followed = followed.filter { (_: Database.Context.Query, followed: any Database.Context.Followed) -> Bool in !followed.isTold }
         for followed: any Database.Context.Followed in followed.values {
             followed.forget()
             followed.isTold = true

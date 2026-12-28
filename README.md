@@ -407,7 +407,7 @@ value in its place there, so a keystroke rarely runs the query. It does run agai
 - a value moves to where another sorts the same, or enters a list without a sort,
 - the list's predicate reads through a relationship, or an edited value is one the list's own come with.
 
-To animate a list, put the insert or delete in `withAnimation`.
+To animate a list, put the insert or delete in `withAnimation`, not the save after it, which changes nothing the list shows.
 
 None of this needs SwiftUI. Any code can follow a fetch:
 
