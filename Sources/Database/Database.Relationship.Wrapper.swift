@@ -30,6 +30,24 @@ extension References: Database.Relationship.Wrapper {
     }
 }
 
+// MARK: - Values fetched with it
+
+extension Database.Relationship.Wrapper {
+    /// The values it refers to, when its own value was fetched with them, or nil when it was not.
+    var included: [Target]? { property.flatMap { (property: String) -> Any? in owner.included[property] } as? [Target] }
+
+    /// Whether this reads what `other` does: the same values in the same order, or none. Those that are not `Equatable` are compared by
+    /// their ids alone.
+    func reads(sameAs other: Self) -> Bool {
+        // Nearly every value: fetched with none.
+        if owner.included.isEmpty, other.owner.included.isEmpty { return true }
+        let (values, others): ([Target], [Target]) = (included ?? [], other.included ?? [])
+        func isEqual<Value: Equatable>(as type: Value.Type) -> Bool { values as? [Value] == others as? [Value] }
+        guard let type: any Equatable.Type = Target.self as? any Equatable.Type else { return values.map(\.id) == others.map(\.id) }
+        return isEqual(as: type)
+    }
+}
+
 // MARK: - Encoding
 
 extension KeyedEncodingContainer {

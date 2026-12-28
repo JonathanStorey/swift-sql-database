@@ -298,6 +298,9 @@ extension Database.Relationship {
         private typealias State = (value: Value?, property: String?, isAmbiguous: Bool)
 
         private let state: Mutex<State>
+        /// By property, the values a fetch included, each an array of the property's `Target`. Written only before the
+        /// fetch returns the value this belongs to, so reading it needs no lock.
+        nonisolated(unsafe) var included: [String: Any] = [:]
 
         init() {
             state = Mutex((value: nil, property: nil, isAmbiguous: false))
@@ -368,12 +371,18 @@ extension Database.Relationship {
         /// The relationship `property` reads, such as `book.author`, and what its value's type declares, or nil
         /// when no context has inserted or fetched that value. Traps when it does not read exactly one relationship.
         static func place<Value>(of property: () -> Value) -> (place: Database.Relationship.Place, relationships: Database.Relationship.Properties)? {
+            let relationship: any Wrapper = wrapper(of: property)
+            return relationship.owner.place(at: relationship.property, isToOne: type(of: relationship).isToOne)
+        }
+
+        /// The relationship `property` reads, such as `book.author`. Traps when it does not read exactly one.
+        static func wrapper<Value>(of property: () -> Value) -> any Wrapper {
             let scope: Scope = Scope()
             _ = $current.withValue(scope) { () -> Value in property() }
             precondition(scope.read.count == 1, scope.read.isEmpty
                 ? "The \(Value.self) given is not a @Reference or @References property of a value, such as book.author."
                 : "The \(Value.self) given reads \(scope.read.count) relationships. Name one, such as book.author.")
-            return scope.read[0].owner.place(at: scope.read[0].property, isToOne: type(of: scope.read[0]).isToOne)
+            return scope.read[0]
         }
     }
 }

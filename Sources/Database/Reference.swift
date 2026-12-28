@@ -11,10 +11,10 @@
 ///     let author: Author? = context.fetch(book.author)
 ///     context.remove(ann, from: book.author)
 ///
-/// The property only names the relationship. It always reads nil, in a new value and in a fetched one, and the value's
+/// The property only names the relationship. It reads nil, unless the value was fetched with what it refers to, as
+/// `context.fetch(Book.self, id: id, including: \.author)` does: see ``Database/Context/fetch(_:id:including:)``. The value's
 /// JSON never holds it: the relationship is saved and synced as an object of its own. So giving a book an author changes
-/// neither, two devices that relate and edit the same book never conflict, and two values that differ only in what they
-/// refer to are equal.
+/// neither, and two devices that relate and edit the same book never conflict.
 ///
 /// Inserting or fetching a value tells its relationships which value they belong to, and every copy of it knows from then
 /// on, so `book` can be a `let`. The property is read-only and takes no default, and a value cannot be made with an author:
@@ -86,17 +86,18 @@ public struct Reference<Target: Identifiable> where Target.ID: Codable {
         owner = Self.declare(from: inverse)
     }
 
-    /// Always nil: ``Database/Context/fetch(_:)`` reads the value this refers to.
+    /// The value this refers to, when its value was fetched `including:` this property, and otherwise nil:
+    /// ``Database/Context/fetch(_:)`` reads it.
     public var wrappedValue: Target? {
         Database.Relationship.Scope.current?.read.append(self)
-        return nil
+        return included?.first
     }
 }
 
 extension Reference: Sendable where Target: Sendable {}
 
-/// Every reference is equal, as a value's relationships are not part of it.
+/// Two are equal when they read the same: always, unless one was fetched with the value it refers to.
 extension Reference: Hashable {
-    public static func == (left: Self, right: Self) -> Bool { true }
+    public static func == (left: Self, right: Self) -> Bool { left.reads(sameAs: right) }
     public func hash(into hasher: inout Hasher) {}
 }
