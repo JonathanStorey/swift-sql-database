@@ -3,66 +3,160 @@ import SQLite3
 #else
 import CSQLite
 #endif
-import Foundation
+public import Foundation
 import Synchronization
 import Versioning
 
-extension Database.Connection {
-    /// Runs `body` in one read transaction, so every statement in it reads the same commit of each attached
-    /// database, such as a context's container, and what it writes lands when it returns.
+// The compiler tries overloads in the order of their files, so the `fetch` of a relationship, in Database.Context.Relationships.swift,
+// must sort before these. The other way, `context.fetch(book.author) == nil` in a longer condition takes it five times as long to compile.
+
+extension Database.Context {
+    /// The values of `type` the app sees through this context, those `predicate` selects or all, sorted by `sort`,
+    /// at most `limit`: each draft's value where it has one, otherwise the container's, as ``fetch(_:id:)`` reads one.
+    /// A deletion, or a value that does not decode, is never returned.
     ///
-    ///     let values: [Note] = try drafts.snapshot { (drafts: inout Database.Connection) throws -> [Note] in … }
+    ///     let firstPage: [Note] = context.fetch(Note.self, where: #Predicate { $0.rank > 2 }, sortedBy: [SortDescriptor(\.title)], limit: 50)
     ///
-    /// It writes only the rows ``Database/Context/settle(_:drafts:)`` keeps in `temp`. The drafts in `main` keep no journal to roll back, so
-    /// no draft is written inside it.
-    mutating func snapshot<R>(_ body: (inout Database.Connection) throws -> sending R) throws -> sending R {
-        guard let handle: OpaquePointer = handle else { throw DatabaseError.closed }
-        // Deferred: the container's snapshot is taken by the first statement that reads it.
-        try run("BEGIN")
-        do {
-            let result: R = try body(&self)
-            try run("COMMIT")
-            return result
-        } catch {
-            // What was settled may have rolled back with it, so the next list fetch settles again.
-            checked.removeAll()
-            settled.removeAll()
-            // Some errors end the transaction themselves. Otherwise it rolls back here, and the first error is thrown.
-            if sqlite3_get_autocommit(handle) == 0 {
-                sqlite3_exec(handle, "ROLLBACK", nil, nil, nil)
+    /// The database filters and sorts drafts together with the last commit. Unreadable rows
+    /// are skipped and do not consume the limit. Values that sort the same come in the order
+    /// the database keeps their ids: integers by value, those a `String` spells too, then other text by its UTF-8 bytes, which
+    /// is not always `String`'s order for text beyond ASCII, and a `UUID` by its bytes. Without `sort`, they come in no set order.
+    /// The container is read in one snapshot, through its file attached read-only, so the query never waits on its writer, as
+    /// ``fetch(_:id:)`` does not.
+    ///
+    /// Lists and counts reuse pending server merges in memory until the container commits. Drafts take priority.
+    ///
+    /// `predicate` can read through a relationship, as `$0.author?.name == "Ann"` or `$0.tags.contains(fiction)`, where it finds
+    /// what ``fetch(_:)`` of the relationship shows. A value compared with one there is compared by its id alone. What it tests of the
+    /// other type is indexed too, as below. A value's own id, as in `$0.id == id` or `ids.contains($0.id)`, finds its row directly.
+    ///
+    /// The second fetch of a shape in a launch, the same stored values tested for equality, the same sort, and with
+    /// no sort the same ordered value, asks for an index on them: the values tested, then the sort. The next save
+    /// builds it. From then on, in this launch and later ones, a fetch of that shape searches the index for the
+    /// values the predicate selects, and reads a sorted page in order, stopping at `limit`. A table keeps at most six,
+    /// and one no fetch has asked for in a launch gives way to a new shape. When `predicate` is an `||` whose every side can use
+    /// an index, each side gets its own. A sorted page of one gets the sort's first, and the sides' only if it goes through many
+    /// values before it is full. It then reads whichever is quicker for what the sides find.
+    ///
+    /// It traps as ``fetch(_:id:)`` does. It also traps, with the reason, when the database cannot run `predicate` or a descriptor
+    /// of `sort` exactly as Swift does, such as one that reads a computed property or sorts by an enum, or when `limit` is
+    /// negative. Those are programmer errors, so the first run of the fetch shows them, not a list that is quietly wrong.
+    public func fetch<T: Codable & Identifiable>(
+        _ type: T.Type, where predicate: Predicate<Fields<T>>? = nil, sortedBy sort: [SortDescriptor<T>] = [], limit: Int? = nil
+    ) -> [T] where T.ID: Encodable {
+        fetch(type, where: predicate.map { (predicate: Predicate<Fields<T>>) -> Translation in { (isPage: Bool, types: [String: Database.Schema]) throws -> PredicateSQL in try PredicateSQL(predicate, on: Database.Connection.document, isPage: isPage, types: types) } }, sortedBy: sort, limit: limit)
+    }
+
+    /// As ``fetch(_:where:sortedBy:limit:)``, for a predicate of Foundation's own, such as `#Predicate<Note> { … }`, whose type is not
+    /// isolated to an actor.
+    @_disfavoredOverload
+    public func fetch<T: Codable & Identifiable>(
+        _ type: T.Type, where predicate: Predicate<T>?, sortedBy sort: [SortDescriptor<T>] = [], limit: Int? = nil
+    ) -> [T] where T.ID: Encodable {
+        fetch(type, where: predicate.map { (predicate: Predicate<T>) -> Translation in { (isPage: Bool, types: [String: Database.Schema]) throws -> PredicateSQL in try PredicateSQL(predicate, on: Database.Connection.document, isPage: isPage, types: types) } }, sortedBy: sort, limit: limit)
+    }
+
+    /// A predicate as SQL, for a query that is sorted and limited or not, by the types the context knows.
+    private typealias Translation = (_ isPage: Bool, _ types: [String: Database.Schema]) throws -> PredicateSQL
+
+    /// `predicate`, on values of `type`, as SQL. The drafts are not held meanwhile, as it encodes the predicate's constants, whose own
+    /// `encode(to:)` may use the context.
+    private func translate<T: Codable>(_ predicate: Translation?, of type: T.Type, isPage: Bool = false) throws -> PredicateSQL? {
+        try predicate?(isPage, drafts.connection.withLock { (drafts: inout Database.Connection) -> [String: Database.Schema] in
+            _ = drafts.types[type]
+            return drafts.types
+        })
+    }
+
+    private func fetch<T: Codable & Identifiable>(_ type: T.Type, where predicate: Translation?, sortedBy sort: [SortDescriptor<T>], limit: Int?) -> [T] where T.ID: Encodable {
+        read { () throws -> [T] in
+            // SQLite reads a negative limit as none, where `prefix(_:)` traps: neither is what a caller meant.
+            if let limit, limit < 0 {
+                throw DatabaseError(code: SQLITE_MISUSE, message: "A fetch of \(T.self) asked for a negative limit, \(limit).")
             }
-            throw error
+            let isPage: Bool = !sort.isEmpty && limit != nil
+            let condition: PredicateSQL? = try translate(predicate, of: type, isPage: isPage)
+            let order: [String] = try sort.map { (descriptor: SortDescriptor<T>) throws -> String in
+                guard let term: String = descriptor.sql(on: Database.Connection.document) else {
+                    throw DatabaseError(code: SQLITE_MISUSE, message: "A SortDescriptor<\(T.self)> sorts by a value the database cannot order as Swift does, such as a computed property or an enum.")
+                }
+                return term
+            }
+            let table: String = Database.tableName(for: type)
+            requestIndexes(on: table, for: condition, sortedBy: order, isPage: isPage)
+            let (values, isFar): ([T], Bool) = try drafts.connection.withLock { (drafts: inout Database.Connection) throws -> ([T], Bool) in
+                // One snapshot of the container for server merges and the query, so both read the same commit.
+                try drafts.snapshot { (drafts: inout Database.Connection) throws -> ([T], Bool) in
+                    let schema: Database.Schema = try update(type, drafts: &drafts)
+                    for (related, _): (String, [String]) in condition?.related ?? [] { if let schema: Database.Schema = drafts.types[related] { try update(schema, drafts: &drafts) } }
+                    let scope: Database.Relationship.Scope? = schema.relationships.isEmpty ? nil : Database.Relationship.Scope(value: (type: schema.table, id: "", relationships: schema.relationships), isDecoding: true)
+                    // Nothing else holds the values, as in `value(of:key:drafts:)`.
+                    nonisolated(unsafe) var values: [T] = []
+                    let isFar: Bool = try Database.Relationship.Scope.$current.withValue(scope) { () throws -> Bool in
+                        try Self.forEachValue(of: type, in: schema.table, where: condition, orderedBy: order, limit: limit, drafts: &drafts) { (_: Database.Row.ID, value: T) -> Void in values.append(value) }
+                    }
+                    return (values, isFar)
+                }
+            }
+            if isFar { for columns: [String] in condition?.alternatives ?? [] { container.index(columns, on: table) } }
+            return values
         }
     }
 
-    /// The `data_version` of `database`, `"main"` or an attached one: a number that changes whenever another
-    /// connection, in this process or another, commits to it, so a context learns its container moved without
-    /// reading a row.
-    mutating func dataVersion(of database: String) throws -> Int64 {
-        try pragma("\(database).data_version")
+    /// Counts matching values without decoding them. Unreadable ones count,
+    /// so this can exceed the number of values returned by an unlimited fetch.
+    ///
+    ///     let open: Int = context.fetchCount(Note.self, where: #Predicate { !$0.isDone })
+    ///
+    /// The second count of a shape in a launch asks for the index it reads through, as a list fetch does: the values it
+    /// tests for equality, then the first value it orders. A list fetch's index that begins with those serves it.
+    ///
+    /// It traps as ``fetch(_:where:sortedBy:limit:)`` does.
+    public func fetchCount<T: Codable & Identifiable>(_ type: T.Type, where predicate: Predicate<Fields<T>>? = nil) -> Int where T.ID: Encodable {
+        fetchCount(type, where: predicate.map { (predicate: Predicate<Fields<T>>) -> Translation in { (isPage: Bool, types: [String: Database.Schema]) throws -> PredicateSQL in try PredicateSQL(predicate, on: Database.Connection.document, isPage: isPage, types: types) } })
     }
 
-    /// The number the pragma `name` reads, such as `container.schema_version`.
-    mutating func pragma(_ name: String) throws -> Int64 {
-        let statement: OpaquePointer = try statement("PRAGMA \(name)")
-        defer { sqlite3_reset(statement) }
-        guard try step(statement) else { throw DatabaseError.misuse("PRAGMA \(name) reads nothing.") }
-        return sqlite3_column_int64(statement, 0)
+    /// As ``fetchCount(_:where:)``, for a predicate of Foundation's own, such as `#Predicate<Note> { … }`, whose type is not isolated to
+    /// an actor.
+    @_disfavoredOverload
+    public func fetchCount<T: Codable & Identifiable>(_ type: T.Type, where predicate: Predicate<T>?) -> Int where T.ID: Encodable {
+        fetchCount(type, where: predicate.map { (predicate: Predicate<T>) -> Translation in { (isPage: Bool, types: [String: Database.Schema]) throws -> PredicateSQL in try PredicateSQL(predicate, on: Database.Connection.document, isPage: isPage, types: types) } })
     }
 
-    /// The expression a list fetch filters and sorts on: a row's document, its `ours`, or `theirs` while it has no
-    /// change of its own, as ``Database/Row/value`` reads it but for a deletion, which the fetch tests for itself.
-    ///
-    ///     let query: PredicateSQL = try PredicateSQL(predicate, on: Database.Connection.document)
-    ///
-    /// Written out in every condition rather than named once in a subquery, because SQLite uses an index on an
-    /// expression only where a query spells that same expression on the table's own columns: an index on
-    /// `(coalesce(ours, theirs) ->> '$.lastName')` serves a sort by `lastName` written this way, and not one written
-    /// on an alias. Not `value`, which `json_each` names a column of its own, so a list's subquery would read that.
-    static let document: String = "coalesce(ours, theirs)"
+    private func fetchCount<T: Codable & Identifiable>(_ type: T.Type, where predicate: Translation?) -> Int where T.ID: Encodable {
+        read { () throws -> Int in
+            // As in `fetch(_:where:sortedBy:limit:)`.
+            let condition: PredicateSQL? = try translate(predicate, of: type)
+            let table: String = Database.tableName(for: type)
+            requestIndexes(on: table, for: condition)
+            return try drafts.connection.withLock { (drafts: inout Database.Connection) throws -> Int in
+                try drafts.snapshot { (drafts: inout Database.Connection) throws -> Int in
+                    for (related, _): (String, [String]) in condition?.related ?? [] { if let schema: Database.Schema = drafts.types[related] { try update(schema, drafts: &drafts) } }
+                    return try Self.count(in: update(type, drafts: &drafts).table, where: condition, drafts: &drafts)
+                }
+            }
+        }
+    }
+
+    /// The schema of `type`, with the container's rows waiting to merge settled for a list fetch.
+    func update<T: Codable>(_ type: T.Type, drafts: inout Database.Connection) throws -> Database.Schema {
+        let schema: Database.Schema = drafts.types[type]
+        try update(schema, drafts: &drafts)
+        return schema
+    }
+
+    /// Settles the container's rows of the type of `schema` that wait to merge, again only when the container committed since: the
+    /// drafts are read by the query itself, so they never call for settling.
+    private func update(_ schema: Database.Schema, drafts: inout Database.Connection) throws {
+        let version: Int64 = try drafts.dataVersion(of: "container")
+        guard drafts.checked[schema.table] != version else { return }
+        try Self.settle(schema, drafts: &drafts)
+        drafts.checked[schema.table] = version
+        drafts.built[schema.table] = nil
+    }
 }
 
-// MARK: - Fetching
+// MARK: - The query
 
 extension Database.Context {
     /// Settles in memory each row of the container's table for `schema` that waits for a merge the server left, and

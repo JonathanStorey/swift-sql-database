@@ -1,4 +1,10 @@
+#if canImport(SQLite3)
+import SQLite3
+#else
+import CSQLite
+#endif
 import Foundation
+import Synchronization
 import Versioning
 
 extension Database {
@@ -108,5 +114,39 @@ extension [String: Database.Schema] {
         // One made before the app had both sides starts at the side that has a `from:` now.
         guard let inverse: String = declared.inverse, let answer: Database.Relationship.Properties.Value = self[declared.target]?.relationships[inverse] else { return nil }
         return (end: relationship.source, rule: answer.deleteRule)
+    }
+}
+
+// MARK: - Table names
+
+extension Database {
+    /// The table that holds values of `type`: its name as Swift writes it, without the module, so nested types
+    /// keep their parent (`Order.Line`) and cannot collide.
+    ///
+    /// This is the one place table names come from.
+    static func tableName<T>(for type: T.Type) -> String {
+        let key: ObjectIdentifier = ObjectIdentifier(type)
+        if let name: String = tableNames.withLock({ (names: inout [ObjectIdentifier: String]) -> String? in names[key] }) { return name }
+        let reflected: String = String(reflecting: type)
+        let name: String = reflected.firstIndex(of: ".").map { (dot: String.Index) -> String in String(reflected[reflected.index(after: dot)...]) } ?? reflected
+        tableNames.withLock { (names: inout [ObjectIdentifier: String]) -> Void in names[key] = name }
+        return name
+    }
+
+    /// Each name made so far, as Swift takes about a microsecond to write one, and a fetch asks for a few.
+    private static let tableNames: Mutex<[ObjectIdentifier: String]> = Mutex([:])
+
+    /// Throws unless `table` is safe to write between double quotes in SQL and is not one SQLite or this database
+    /// reserves (`sqlite_…` and `_…`), for a name that comes from outside the app, such as from a server.
+    static func validate(_ table: String) throws {
+        // Byte by byte, as this runs for every record a server sends.
+        let bytes: String.UTF8View = table.utf8
+        // "sqlite_" in any case: each letter matches itself or, with the 0x20 bit cleared, its capital.
+        let reserved: Bool = bytes.count >= 7 && zip(bytes, "sqlite_".utf8).allSatisfy { (pair: (byte: UInt8, lower: UInt8)) -> Bool in
+            pair.byte == pair.lower || (pair.lower >= 0x61 && pair.byte == pair.lower & ~0x20)
+        }
+        guard let first: UInt8 = bytes.first, first != 0x5F, !reserved, !bytes.contains(0x22), !bytes.contains(0) else {
+            throw DatabaseError(code: SQLITE_MISUSE, message: "\"\(table)\" is not a valid table name.")
+        }
     }
 }
