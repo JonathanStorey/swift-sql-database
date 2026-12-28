@@ -1,0 +1,244 @@
+import Foundation
+import Synchronization
+
+// A list on screen follows each edit without running its query for each. The context keeps what every list shows, and an edit of a value
+// puts it where the predicate and the sort have it, in Swift. The query runs again only where Swift alone cannot tell.
+
+extension Database.Context {
+    /// What a list, or a count, asks, which tells it from every other: two views that ask the same follow one ``Followed``.
+    ///
+    /// `@unchecked`, as key paths are immutable, and only compared.
+    struct Query: Hashable, @unchecked Sendable {
+        /// The table of the type it asks for.
+        let table: String
+        /// Its predicate as SQL, empty without one, with the queries that finds related values by, and the constants they bind.
+        let condition: [String]
+        let arguments: [String]
+        /// Its sort as SQL.
+        let order: [String]
+        let limit: Int?
+        /// The relationships each value comes with.
+        let properties: [AnyKeyPath]
+        let isCount: Bool
+
+        init(_ table: String, where predicate: PredicateSQL?, sortedBy order: [String] = [], limit: Int? = nil, including properties: [AnyKeyPath] = [], isCount: Bool = false) {
+            self.table = table
+            condition = predicate.map { (predicate: PredicateSQL) -> [String] in [predicate.condition] + predicate.found } ?? []
+            // `Data` describes itself by its size alone.
+            arguments = predicate?.arguments.map { (argument: any Sendable) -> String in (argument as? Data)?.base64EncodedString() ?? "\(argument)" } ?? []
+            self.order = order
+            self.limit = limit
+            self.properties = properties
+            self.isCount = isCount
+        }
+    }
+
+    /// A list or a count that was fetched, and follows the edits made since: a ``List`` or a ``Count``. The drafts' connection keeps
+    /// them, under its lock.
+    protocol Followed: AnyObject {
+        /// Whether its readers were told of a change, and none has read it since.
+        var isTold: Bool { get set }
+        /// The tables of the other types it reads, through its predicate or for the values it comes with. A change there runs its query
+        /// again, as does any value or relationship more or less.
+        var related: Set<String> { get }
+        /// Follows the edit of the value with `id`, of its own type, and returns whether what it shows changed, or may have.
+        func follow(_ id: Database.Row.ID, in context: Database.Context, drafts: inout Database.Connection) throws -> Bool
+        /// Forgets what it shows, so its query runs again.
+        func forget()
+    }
+
+    /// The most ``Followed`` a context keeps. One past them is told of every edit, and runs its query again.
+    private static var followedLimit: Int { 256 }
+
+    /// Has whoever reads now told as an edit changes what `query` shows, and returns what follows it: `make()` the first time.
+    /// Nil when the context follows too many already.
+    func register<Kept: Followed>(_ query: Query, drafts: inout Database.Connection, _ make: () -> Kept) -> Kept? {
+        let kept: Kept? = drafts.followed[query] as? Kept
+        if kept == nil, drafts.followed.count >= Self.followedLimit {
+            // Those told and never read again are on no screen.
+            drafts.followed = drafts.followed.filter { (_: Query, followed: any Followed) -> Bool in !followed.isTold }
+            guard drafts.followed.count < Self.followedLimit else {
+                edited
+                return nil
+            }
+        }
+        register(query)
+        let followed: Kept = kept ?? make()
+        followed.isTold = false
+        drafts.followed[query] = followed
+        return followed
+    }
+
+    /// Has all that is followed take the changes in, and returns those whose readers to tell, once the drafts are released: `values`
+    /// changed, and with `isCounted` there are more or fewer values or relationships.
+    func follow(_ values: [Database.Relationship.End], isCounted: Bool, drafts: inout Database.Connection) throws -> [Query] {
+        var told: [Query] = []
+        for (query, followed): (Query, any Followed) in drafts.followed {
+            let isRelated: Bool = !followed.related.isEmpty && (isCounted || values.contains { (value: Database.Relationship.End) -> Bool in followed.related.contains(value.type) })
+            let own: [Database.Relationship.End] = values.filter { (value: Database.Relationship.End) -> Bool in value.type == query.table }
+            guard isRelated || !own.isEmpty else { continue }
+            // Its readers know already. Off screen, nothing reads it again, so it costs no more.
+            if followed.isTold { followed.forget(); continue }
+            // Many at once are quicker for its query to find.
+            if isRelated || own.count > 16 {
+                followed.forget()
+            } else {
+                var isChanged: Bool = false
+                for value: Database.Relationship.End in own where try followed.follow(value.id, in: self, drafts: &drafts) { isChanged = true }
+                guard isChanged else { continue }
+            }
+            followed.isTold = true
+            told.append(query)
+        }
+        return told
+    }
+}
+
+extension Database.Connection {
+    /// Runs the query of all that is followed again, as anything may have changed. What nothing read since the last change is dropped.
+    mutating func forgetFollowed() {
+        followed = followed.filter { (_: Database.Context.Query, followed: any Database.Context.Followed) -> Bool in !followed.isTold }
+        for followed: any Database.Context.Followed in followed.values {
+            followed.forget()
+            followed.isTold = true
+        }
+    }
+}
+
+// MARK: - Lists
+
+extension Database.Context {
+    /// What one list shows, which an edit changes in place where it can.
+    final class List<T: Codable & Identifiable>: Followed where T.ID: Encodable {
+        var isTold: Bool = false
+        let related: Set<String>
+        /// Whether its predicate selects a value.
+        private let matches: (T) -> Bool
+        private let sort: [SortDescriptor<T>]
+        private let limit: Int?
+        private let properties: [PartialKeyPath<T>]
+        /// What it shows, nil when its query must run.
+        private var values: [T]? = nil
+        /// The container's `data_version` that `values` were read at.
+        private var version: Int64 = 0
+        /// ``Database/Relationship/Owner/copies`` as `values` were read: one copied since must be fetched again.
+        private var copies: Int = 0
+        /// Where it found the last value edited, which is most often the next one too.
+        private var last: Int = 0
+        /// Whether it was fetched before. Only then are its values kept, so one fetched once, as most outside a view are, holds none.
+        private var isFetched: Bool = false
+
+        init(matches: @escaping (T) -> Bool, sortedBy sort: [SortDescriptor<T>], limit: Int?, including properties: [PartialKeyPath<T>], related: Set<String>) {
+            self.matches = matches
+            self.sort = sort
+            self.limit = limit
+            self.properties = properties
+            self.related = related
+        }
+
+        /// What it shows while the container is at `version`, or nil when its query must run.
+        func values(at version: Int64) -> [T]? { version == self.version && copies == Database.Relationship.Owner.copies.load(ordering: .relaxed) ? values : nil }
+
+        /// Keeps `values`, what its query found while the container was at `version`. Those of a class are not kept, as the app can change
+        /// one without inserting it.
+        func keep(_ values: [T], at version: Int64) {
+            if isFetched, !(T.self is AnyObject.Type) { (self.values, self.version, copies) = (values, version, Database.Relationship.Owner.copies.load(ordering: .relaxed)) }
+            isFetched = true
+        }
+
+        func forget() { values = nil }
+
+        private func compare(_ value: T, _ other: T) -> ComparisonResult {
+            for descriptor: SortDescriptor<T> in sort {
+                let order: ComparisonResult = descriptor.compare(value, other)
+                if order != .orderedSame { return order }
+            }
+            return .orderedSame
+        }
+
+        func follow(_ id: Database.Row.ID, in context: Database.Context, drafts: inout Database.Connection) throws -> Bool {
+            guard var values: [T] = values else { return true }
+            // One owner, so a change in place copies nothing that no view holds.
+            self.values = nil
+            // Read back, as the query would find it.
+            let read: T? = try context.value(of: T.self, key: id, drafts: &drafts)
+            let value: T? = read.flatMap { (value: T) -> T? in Database.Row.matches(value, id: id) ? value : nil }
+            let index: Int?
+            if let value {
+                let key: T.ID = value.id
+                index = values.indices.contains(last) && values[last].id == key ? last : values.firstIndex { (shown: T) -> Bool in shown.id == key }
+            } else {
+                index = values.firstIndex { (shown: T) -> Bool in Database.Row.matches(shown, id: id) }
+            }
+            if let index { last = index }
+            // Then there may be more that it does not show.
+            let isFull: Bool = limit.map { (limit: Int) -> Bool in values.count >= limit } ?? false
+
+            guard let value, matches(value) else {
+                guard let index else { self.values = values; return false }
+                // The next one takes its place.
+                if isFull { return true }
+                values.remove(at: index)
+                self.values = values
+                return true
+            }
+            if let index, sort.isEmpty || compare(values[index], value) == .orderedSame {
+                try context.include(properties, in: [value], drafts: &drafts)
+                values[index] = value
+                self.values = values
+                return true
+            }
+            // Without a sort, only the query places it.
+            if sort.isEmpty {
+                guard isFull else { return true }
+                self.values = values
+                return false
+            }
+
+            let old: T? = index.map { (index: Int) -> T in values.remove(at: index) }
+            var place: Int = 0
+            var end: Int = values.count
+            while place < end {
+                let middle: Int = (place + end) / 2
+                switch compare(values[middle], value) {
+                case .orderedAscending: place = middle + 1
+                case .orderedDescending: end = middle
+                // Only the database knows how their ids sort.
+                case .orderedSame: return true
+                }
+            }
+            if isFull, place == values.count {
+                guard let old else { self.values = values; return false }
+                // Moved past the last, where one it does not show may come first.
+                if compare(old, value) == .orderedAscending { return true }
+            }
+            try context.include(properties, in: [value], drafts: &drafts)
+            values.insert(value, at: place)
+            last = place
+            if let limit, values.count > limit { values.removeLast() }
+            self.values = values
+            return true
+        }
+    }
+
+    /// The count of the values a predicate selects, told as an edited one starts or stops being one of them.
+    final class Count<T: Codable & Identifiable>: Followed where T.ID: Encodable {
+        var isTold: Bool = false
+        let related: Set<String>
+        private let matches: (T) -> Bool
+        /// Whether each value edited since is counted. The first edit of one tells, as nothing knows what it was before.
+        private var isCounted: [Database.Row.ID: Bool] = [:]
+
+        init(matches: @escaping (T) -> Bool, related: Set<String>) {
+            self.matches = matches
+            self.related = related
+        }
+
+        func forget() { isCounted.removeAll() }
+
+        func follow(_ id: Database.Row.ID, in context: Database.Context, drafts: inout Database.Connection) throws -> Bool {
+            let isNow: Bool = try context.value(of: T.self, key: id, drafts: &drafts).map(matches) ?? false
+            return isCounted.updateValue(isNow, forKey: id) != isNow
+        }
+    }
+}

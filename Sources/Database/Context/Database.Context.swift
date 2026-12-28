@@ -34,9 +34,9 @@ extension Database {
     /// Every save that writes the database, from any context, a server's included, reaches the main context: on the main thread,
     /// its drafts merge with what was saved, as ``save()`` would merge them, and then its observers are told. The context is
     /// `Observable`, so a SwiftUI view that reads through it in its `body` shows the latest saved data with the app's own
-    /// edits on top. Before a save, an edit tells only what read that value by its id, as ``fetch(_:id:)`` does, or through a
-    /// relationship, so an editor follows each keystroke and no list runs its query again. A value or relationship more or less tells
-    /// lists and counts too. Another process's save tells no one.
+    /// edits on top. Before a save, an edit tells only what read that value by its id, as ``fetch(_:id:)`` does, through a
+    /// relationship, or in a list, which takes the edited value in without running its query again wherever it can. A value or relationship
+    /// more or less tells counts too. Another process's save tells no one.
     ///
     ///     @Environment(Database.Context.self) private var context
     ///
@@ -66,8 +66,10 @@ extension Database {
         let registrar: ObservationRegistrar = ObservationRegistrar()
         /// What the observers track, for its key path alone: all that is read here, as any of it may change in a save or a rollback.
         var saved: Void { registrar.access(self, keyPath: \.saved) }
-        /// As ``saved``, what lists and counts track: how many values and relationships there are, whatever an edit makes of one.
+        /// As ``saved``, what a count of all track: how many values and relationships there are, whatever an edit makes of one.
         var count: Void { registrar.access(self, keyPath: \.count) }
+        /// As ``saved``, what a list or count tracks that is one too many to follow: every edit. See ``followedLimit``.
+        var edited: Void { registrar.access(self, keyPath: \.edited) }
 
         /// A new, empty context for `container`, separate from its ``Database/mainContext``, as
         /// `ModelContext(container)` is: it keeps `container` alive for as long as the context lives.
@@ -355,7 +357,7 @@ extension Database.Context {
     /// until save or rollback. Other IDs continue to follow the container's latest commit.
     ///
     /// A view that calls it in its `body` updates as the value is inserted or deleted here, before any save, even one that
-    /// was nil. A list, or a count, updates as there are more or fewer values, and shows an edit once it is saved.
+    /// was nil.
     ///
     /// A type with no schema, or an id that cannot encode, is a programmer error and traps. So does a closed database, or a file
     /// that cannot be read, as they do for ``insert(_:)``.

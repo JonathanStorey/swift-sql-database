@@ -3,8 +3,8 @@ import Foundation
 import Observation
 import Testing
 
-/// Who is told of a change before any save, in the context it was made in: of an edit, what read that value by its id or through a
-/// relationship, and of a value or relationship more or less, lists and counts too.
+/// Who is told of a change before any save, in the context it was made in: of an edit, what read that value by its id, through a
+/// relationship or in a list, and of a value or relationship more or less, counts too. ``LiveListTests`` has more of lists.
 @MainActor @Suite struct EditObservationTests {
     typealias Watch = MainContextTests.Watch
     typealias Author = DeleteRuleTests.Author
@@ -53,7 +53,7 @@ import Testing
             try watch("n1", in: background),
             try watch("n2"),
             try Watch { _ = context.fetch(DeleteRuleTests.Tag.self, id: "n1") },
-            try Watch { _ = context.fetch(Note.self) },
+            try Watch { _ = context.fetch(DeleteRuleTests.Tag.self) },
             try Watch { _ = context.fetchCount(Note.self) },
             try Watch { _ = context.failure(of: Note.self, id: "n1") },
             try Watch { _ = context.failures(of: Note.self) },
@@ -69,7 +69,7 @@ import Testing
         #expect(reads[0].isTold && !here.isTold)
     }
 
-    /// Of a value more or less, and never of an edit, however the value came to be a draft.
+    /// Of a value more or less, however it came to be a draft, and a list of an edit too.
     @Test func listsAndCountsAreToldOfNewAndDeletedValues() throws {
         let edits: [(edit: () -> Void, isTold: Bool)] = [
             ({ () -> Void in context.insert(Note(id: "n1", title: "Edited")) }, false),
@@ -83,17 +83,12 @@ import Testing
             ({ () -> Void in context.insert(Note(id: "n2", title: "Again")) }, true),
             ({ () -> Void in context.insert(Note(id: "n2", title: "Edited")) }, false),
             ({ () -> Void in context.insert([Note(id: "n1", title: "Many"), Note(id: "n3", title: "Again")]) }, true),
-            // A list may read other types through its predicate.
-            ({ () -> Void in context.insert(Book(id: "Emma")) }, true),
         ]
         for (index, step): (Int, (edit: () -> Void, isTold: Bool)) in edits.enumerated() {
-            let reads: [Watch] = [
-                try Watch { _ = context.fetch(Note.self) },
-                try Watch { _ = context.fetch(Note.self, where: #Predicate { $0.title == "New" }, sortedBy: [SortDescriptor(\.title)], limit: 1) },
-                try Watch { _ = context.fetchCount(Note.self) },
-            ]
+            let list: Watch = try Watch { _ = context.fetch(Note.self) }
+            let count: Watch = try Watch { _ = context.fetchCount(Note.self) }
             step.edit()
-            #expect(reads.allSatisfy { (read: Watch) -> Bool in read.isTold == step.isTold }, "Edit \(index)")
+            #expect(list.isTold && count.isTold == step.isTold, "Edit \(index)")
         }
     }
 
@@ -278,18 +273,20 @@ import Testing
         }
     }
 
-    /// As a list does not follow edits of its own values, it follows none of those they come with, only which they are.
-    @Test func aListIncludingOthersIsNotToldOfTheirEdits() throws {
+    /// A list is told of an edit of a value its own come with, and without those only of its own.
+    @Test func aListIncludingOthersIsToldOfTheirEdits() throws {
         let book: Book = Book(id: "Emma")
         let jane: Author = Author(id: 1)
         context.insert(book)
         context.insert(jane, into: book.author)
-        let list: Watch = try Watch { _ = context.fetch(Book.self, including: \.author) }
+        for edit: () -> Void in [{ () -> Void in context.insert(jane) }, { () -> Void in context.remove(jane, from: book.author) }] {
+            let list: Watch = try Watch { _ = context.fetch(Book.self, including: \.author) }
+            edit()
+            #expect(list.isTold)
+        }
+        let list: Watch = try Watch { _ = context.fetch(Book.self) }
         context.insert(jane)
-        context.insert(jane, into: book.author)
         #expect(!list.isTold)
-        context.remove(jane, from: book.author)
-        #expect(list.isTold)
     }
 
     @Test func aRollbackTellsEveryRead() throws {

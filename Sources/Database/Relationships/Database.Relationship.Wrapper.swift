@@ -135,6 +135,9 @@ extension Database.Relationship {
 
         private typealias State = (value: Value?, property: String?, isAmbiguous: Bool)
 
+        /// How many became ambiguous since launch, so what a context keeps of a list is fetched again then.
+        static let copies: Atomic<Int> = Atomic(0)
+
         private let state: Mutex<State>
         /// By property, the values a fetch included, each an array of the property's `Target`. Written only before the
         /// fetch returns the value this belongs to, so reading it needs no lock.
@@ -154,7 +157,10 @@ extension Database.Relationship {
         func adopt(_ value: Value, property: String?) {
             state.withLock { (state: inout State) -> Void in
                 if let known: Value = state.value {
-                    if known.type != value.type || known.id != value.id { state.isAmbiguous = true }
+                    if known.type != value.type || known.id != value.id, !state.isAmbiguous {
+                        state.isAmbiguous = true
+                        Self.copies.add(1, ordering: .relaxed)
+                    }
                     return
                 }
                 state.value = value
