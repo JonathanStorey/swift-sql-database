@@ -93,24 +93,29 @@ extension Database.Connection {
     }
 
     /// Writes `ours` and `modified` over the row with `id` in `table`, in one statement that reads nothing back,
-    /// and returns whether there was such a row to write: what a context does to a draft it already keeps.
+    /// and returns whether that row held a value rather than a deletion, or nil when there was no such row to write: what a context
+    /// does to a draft it already keeps.
     ///
-    ///     if try !drafts.update(ours: ours, modified: Date(), id: id, in: table) { /* the first touch */ }
+    ///     if try drafts.update(ours: ours, modified: Date(), id: id, in: table) == nil { /* the first touch */ }
     ///
     /// A row stamped with a failure is left alone and reported as missing, so the caller makes it afresh. A missing
     /// table means no rows rather than an error.
-    mutating func update(ours: Data, modified: Date, id: Database.Row.ID, in table: String) throws -> Bool {
+    mutating func update(ours: Data, modified: Date, id: Database.Row.ID, in table: String) throws -> Bool? {
         guard let handle: OpaquePointer = handle else { throw DatabaseError.closed }
-        let sql: String = #"UPDATE main."\#(table)" SET modified = ?2, ours = ?3 WHERE id = ?1 AND failure IS NULL"#
-        guard let statement: OpaquePointer = try self.statement(ifTablesExist: sql) else { return false }
-        defer { sqlite3_reset(statement); sqlite3_clear_bindings(statement) }
-        try bind(id, to: statement, at: 1)
-        try bind(modified, to: statement, at: 2)
-        try bind(ours, to: statement, at: 3)
-        try step(statement)
-        guard sqlite3_changes(handle) > 0 else { return false }
-        changed.insert(table)
-        return true
+        // Nothing tells what an update wrote over, so a deletion, the rare one, takes a second.
+        for (hadValue, condition): (Bool, String) in [(true, "ours != x'00'"), (false, "ours = x'00'")] {
+            let sql: String = #"UPDATE main."\#(table)" SET modified = ?2, ours = ?3 WHERE id = ?1 AND failure IS NULL AND \#(condition)"#
+            guard let statement: OpaquePointer = try self.statement(ifTablesExist: sql) else { return nil }
+            defer { sqlite3_reset(statement); sqlite3_clear_bindings(statement) }
+            try bind(id, to: statement, at: 1)
+            try bind(modified, to: statement, at: 2)
+            try bind(ours, to: statement, at: 3)
+            try step(statement)
+            guard sqlite3_changes(handle) > 0 else { continue }
+            changed.insert(table)
+            return hadValue
+        }
+        return nil
     }
 
     /// Writes `upload` over the row with `id` in `table`, and nothing else: how

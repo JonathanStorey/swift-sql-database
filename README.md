@@ -376,8 +376,16 @@ NoteList().environment(database.mainContext)
 A property wrapper that conforms to `DynamicProperty` and reads the context from the environment updates its view the
 same way. A save by another process, such as an app extension, is not observed.
 
-A view that fetches one value by its id also updates as that value is inserted or deleted, before any save. So an editor
-follows each keystroke, while lists, counts and `fetch(book.author)` wait for the save:
+Before any save, a view also updates with the drafts it shows:
+
+| A view that reads | Updates before a save as |
+|---|---|
+| `fetch(Book.self, id: id)` | that book is inserted or deleted |
+| `fetch(Book.self, id: id, including: \.author)`, `fetch(book.author)`, `fetch(book.tags)` | the book or a value it comes with is, or the book gets another |
+| a list, `fetchCount(Book.self)`, `fetchCount(book.tags)` | there are more or fewer values, or relationships, of any type |
+| `hasChanges` | it turns true |
+
+So an editor follows each keystroke, which never runs a list's query again:
 
 ```swift
 struct NoteTitle: View {
@@ -390,9 +398,14 @@ struct NoteTitle: View {
 }
 ```
 
-One that fetches it `including:` some of its relationships follows those too. With
-`context.fetch(Book.self, id: id, including: \.author, \.tags)` it updates as the book, its author or one of its tags is
-edited, and as the book gets another author or tag.
+A list shows, sorts and filters by an edit once it is saved. For a row that follows each keystroke, fetch its value by id in
+a view of its own. To animate a list, put the insert or delete in `withAnimation`, and for an edit the save.
+
+None of this needs SwiftUI. Any code can follow a fetch:
+
+```swift
+for await title: String? in Observations({ context.fetch(Note.self, id: id)?.title }) { print(title ?? "Deleted") }
+```
 
 ## When a save cannot merge
 

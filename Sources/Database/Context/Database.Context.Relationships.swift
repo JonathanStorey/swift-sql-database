@@ -23,17 +23,23 @@ extension Database.Context {
     /// As ``fetch(_:including:)`` with the properties one by one, for a list of them kept elsewhere.
     public func fetch<Target: Codable & Identifiable>(_ reference: @autoclosure () -> Target?, including properties: [PartialKeyPath<Target>]) -> Target? where Target.ID: Codable {
         read { () throws -> Target? in
-            guard let place: Database.Relationship.Place = Database.Relationship.Scope.place(of: reference)?.place else { return nil }
+            guard let place: Database.Relationship.Place = Database.Relationship.Scope.place(of: reference)?.place else {
+                // The value holding it may be inserted yet.
+                count
+                return nil
+            }
+            register(Database.Relationship.End(type: place.side.type, id: place.id))
             return try drafts.connection.withLock { (drafts: inout Database.Connection) throws -> sending Target? in
                 func fetch(_ drafts: inout Database.Connection) throws -> sending Target? {
                     // It brings the type of the value holding it, when that refers back.
-                    _ = drafts.types[Target.self]
+                    let schema: Database.Schema = drafts.types[Target.self]
                     let inverse: Database.Relationship.Side? = drafts.types.inverse(of: place.side)
                     guard let id: String = try drafts.targets(of: place, inverse: inverse).first else { return nil }
+                    register(Database.Relationship.End(type: schema.table, id: id))
                     // Nothing else holds it, as in `value(of:key:drafts:)`.
                     nonisolated(unsafe) let value: Target? = try value(of: Target.self, key: id, drafts: &drafts)
                     guard let target: Target = value, Database.Row.matches(target, id: id) else { return nil }
-                    try include(properties, in: [target], drafts: &drafts)
+                    try include(properties, in: [target], isRegistered: true, drafts: &drafts)
                     return value
                 }
                 // Alone, it needs no snapshot to begin and end.
@@ -55,14 +61,18 @@ extension Database.Context {
 
     /// As ``fetch(_:including:)`` with the properties one by one, for a list of them kept elsewhere.
     public func fetch<Target: Codable & Identifiable>(_ references: @autoclosure () -> [Target], including properties: [PartialKeyPath<Target>]) -> [Target] where Target.ID: Codable {
-        // Told of the next save even when it refers to none, as the value may be inserted by then.
         read { () throws -> [Target] in
-            guard let place: Database.Relationship.Place = Database.Relationship.Scope.place(of: references)?.place else { return [] }
+            guard let place: Database.Relationship.Place = Database.Relationship.Scope.place(of: references)?.place else {
+                // As in `fetch(_:including:)` of one value.
+                count
+                return []
+            }
+            register(Database.Relationship.End(type: place.side.type, id: place.id))
             return try drafts.connection.withLock { (drafts: inout Database.Connection) throws -> [Target] in
                 try drafts.snapshot { (drafts: inout Database.Connection) throws -> [Target] in
                     // Nothing else holds them, as in `value(of:key:drafts:)`.
-                    nonisolated(unsafe) let values: [Target] = try values(of: Target.self, as: Target.self, at: [place], drafts: &drafts)[0]
-                    try include(properties, in: values, drafts: &drafts)
+                    nonisolated(unsafe) let values: [Target] = try values(of: Target.self, as: Target.self, at: [place], isRegistered: true, drafts: &drafts)[0]
+                    try include(properties, in: values, isRegistered: true, drafts: &drafts)
                     return values
                 }
             }
@@ -97,7 +107,7 @@ extension Database.Context {
     public func fetch<T: Codable & Identifiable>(_ type: T.Type, id: T.ID, including properties: [PartialKeyPath<T>]) -> T? where T.ID: Encodable {
         read { () throws -> T? in
             let key: Database.Row.ID = Database.Row.ID(key: id, of: type)
-            register(id: key)
+            register(Database.Relationship.End(type: Database.tableName(for: type), id: key))
             return try drafts.connection.withLock { (drafts: inout Database.Connection) throws -> T? in
                 try drafts.snapshot { (drafts: inout Database.Connection) throws -> T? in
                     // As in `fetch(_:id:)`. Nothing else holds it, as in `value(of:key:drafts:)`.
@@ -145,6 +155,7 @@ extension Database.Context {
     /// It traps as ``fetch(_:including:)`` does.
     public func fetchCount<Target: Codable & Identifiable>(_ references: @autoclosure () -> [Target]) -> Int where Target.ID: Codable {
         read { () throws -> Int in
+            count
             guard let place: Database.Relationship.Place = Database.Relationship.Scope.place(of: references)?.place else { return 0 }
             return try drafts.connection.withLock { (drafts: inout Database.Connection) throws -> Int in
                 try drafts.snapshot { (drafts: inout Database.Connection) throws -> Int in
@@ -247,49 +258,47 @@ extension Database.Context {
             others.append(other)
             values.append(value)
         }
-        do {
-            try drafts.connection.withLock { (drafts: inout Database.Connection) throws -> Void in
-                // One transaction for all it reads and writes, which costs as much as several reads. Nothing throws once it writes, as
-                // `snapshot(_:)` asks.
-                try drafts.snapshot { (drafts: inout Database.Connection) throws -> Void in
-                    let holder: Database.Relationship.End = Database.Relationship.End(type: place.side.type, id: place.id)
-                    let inverse: Database.Relationship.Side? = drafts.types.inverse(of: place.side)
-                    var changed: [Encoded] = []
-                    var ended: Set<UUID> = []
-                    var made: [(id: UUID, ours: Data)] = []
-                    // Only `added` keeps the order, so no two may share it.
-                    let now: Date = Date()
-                    for (index, other): (Int, Database.Relationship.End) in others.enumerated() {
-                        let value: Encoded = values[index]
-                        let draft: Database.Row? = drafts.changed.contains(schema.table) ? try drafts.fetch(id: value.id, in: schema.table) : nil
-                        let shown: Database.Row? = try draft ?? drafts.fetch(id: value.id, in: schema)
-                        if shown?.value != value.ours || draft?.failure != nil {
-                            // Over a failure a save stamped on the draft, even the same value is the app's answer to it.
-                            changed.append(value)
-                        }
-                        let found: (isRelated: Bool, ids: Set<UUID>) = try Self.relationships(of: place, to: other.id, inverse: inverse, drafts: &drafts)
-                        // Asked for again, it stays as it is.
-                        guard !found.isRelated else { continue }
-                        ended.formUnion(found.ids)
-                        // The source is the side without `from:`.
-                        let added: Date = now.addingTimeInterval(Double(index) / 1_000_000)
-                        let relationship: Database.Relationship = drafts.types[place.side.type]?.relationships[place.side.property]?.inverse.map { (property: String) -> Database.Relationship in Database.Relationship(source: other, property: property, target: holder, added: added) }
-                            ?? Database.Relationship(source: holder, property: place.side.property, target: other, added: added)
-                        made.append((id: relationship.id, ours: try JSONBEncoder().encode(relationship)))
+        let holder: Database.Relationship.End = Database.Relationship.End(type: place.side.type, id: place.id)
+        edit { (drafts: inout Database.Connection) throws -> (values: [Database.Relationship.End], isCounted: Bool) in
+            var isCounted: Bool = false
+            // One transaction for all it reads and writes, which costs as much as several reads. Nothing throws once it writes, as
+            // `snapshot(_:)` asks.
+            try drafts.snapshot { (drafts: inout Database.Connection) throws -> Void in
+                let inverse: Database.Relationship.Side? = drafts.types.inverse(of: place.side)
+                var changed: [Encoded] = []
+                var ended: Set<UUID> = []
+                var made: [(id: UUID, ours: Data)] = []
+                // Only `added` keeps the order, so no two may share it.
+                let now: Date = Date()
+                for (index, other): (Int, Database.Relationship.End) in others.enumerated() {
+                    let value: Encoded = values[index]
+                    let draft: Database.Row? = drafts.changed.contains(schema.table) ? try drafts.fetch(id: value.id, in: schema.table) : nil
+                    let shown: Database.Row? = try draft ?? drafts.fetch(id: value.id, in: schema)
+                    if shown?.value != value.ours || draft?.failure != nil {
+                        // Over a failure a save stamped on the draft, even the same value is the app's answer to it.
+                        changed.append(value)
                     }
-                    for (id, ours): Encoded in changed { Self.insert(ours: ours, id: id, as: Target.self, drafts: &drafts) }
-                    try Self.endRelationships(ended, declaredBy: relationships, drafts: &drafts)
-                    for (id, ours): (UUID, Data) in made { Self.insert(ours: ours, id: id.text, as: Database.Relationship.self, drafts: &drafts) }
-                    // The app keeps them all, whatever let go of one before.
-                    drafts.released.subtract(others + [holder])
+                    let found: (isRelated: Bool, ids: Set<UUID>) = try Self.relationships(of: place, to: other.id, inverse: inverse, drafts: &drafts)
+                    // Asked for again, it stays as it is.
+                    guard !found.isRelated else { continue }
+                    ended.formUnion(found.ids)
+                    // The source is the side without `from:`.
+                    let added: Date = now.addingTimeInterval(Double(index) / 1_000_000)
+                    let relationship: Database.Relationship = drafts.types[place.side.type]?.relationships[place.side.property]?.inverse.map { (property: String) -> Database.Relationship in Database.Relationship(source: other, property: property, target: holder, added: added) }
+                        ?? Database.Relationship(source: holder, property: place.side.property, target: other, added: added)
+                    made.append((id: relationship.id, ours: try JSONBEncoder().encode(relationship)))
                 }
+                isCounted = !ended.isEmpty || !made.isEmpty
+                for (id, ours): Encoded in changed where Self.insert(ours: ours, id: id, using: schema, drafts: &drafts) { isCounted = true }
+                try Self.endRelationships(ended, declaredBy: relationships, drafts: &drafts)
+                for (id, ours): (UUID, Data) in made { Self.insert(ours: ours, id: id.text, as: Database.Relationship.self, drafts: &drafts) }
+                // The app keeps them all, whatever let go of one before.
+                drafts.released.subtract(others + [holder])
             }
-        } catch {
-            preconditionFailure("A context could not keep drafts: \(error)")
+            // Every relationship that began or ended has `holder` or one of `others` at one end, and whoever reads the other end with it
+            // registered both.
+            return (values: others + [holder], isCounted: isCounted)
         }
-        for value: Encoded in values { notify(id: value.id) }
-        // Every relationship that began or ended has it or one of `values` at one end, and whoever reads the other end with it registered both.
-        notify(id: place.id)
     }
 
     /// Ends the relationships of the value and property at `source` to `targets`, or to all it
@@ -298,25 +307,21 @@ extension Database.Context {
         precondition(container.isOpen, "The database is closed.")
         guard let (place, relationships): (Database.Relationship.Place, Database.Relationship.Properties) = source else { return }
         let ids: [String]? = targets?.map { (target: Target) -> String in Database.Row.ID(key: target.id, of: Target.self) }
-        do {
-            try drafts.connection.withLock { (drafts: inout Database.Connection) throws -> Void in
-                // One transaction, as in `relate(_:at:)`.
-                try drafts.snapshot { (drafts: inout Database.Connection) throws -> Void in
-                    _ = drafts.types[Target.self]
-                    let inverse: Database.Relationship.Side? = drafts.types.inverse(of: place.side)
-                    var ended: Set<UUID> = []
-                    for id: String in try ids ?? drafts.targets(of: place, inverse: inverse) {
-                        let found: (isRelated: Bool, ids: Set<UUID>) = try Self.relationships(of: place, to: id, inverse: inverse, drafts: &drafts)
-                        if found.isRelated { ended.formUnion(found.ids) }
-                    }
-                    try Self.endRelationships(ended, declaredBy: relationships, drafts: &drafts)
+        edit { (drafts: inout Database.Connection) throws -> (values: [Database.Relationship.End], isCounted: Bool) in
+            var ended: Set<UUID> = []
+            // One transaction, as in `relate(_:at:)`.
+            try drafts.snapshot { (drafts: inout Database.Connection) throws -> Void in
+                _ = drafts.types[Target.self]
+                let inverse: Database.Relationship.Side? = drafts.types.inverse(of: place.side)
+                for id: String in try ids ?? drafts.targets(of: place, inverse: inverse) {
+                    let found: (isRelated: Bool, ids: Set<UUID>) = try Self.relationships(of: place, to: id, inverse: inverse, drafts: &drafts)
+                    if found.isRelated { ended.formUnion(found.ids) }
                 }
+                try Self.endRelationships(ended, declaredBy: relationships, drafts: &drafts)
             }
-        } catch {
-            preconditionFailure("A context could not keep drafts: \(error)")
+            // Enough, as in `relate(_:at:)`.
+            return ended.isEmpty ? (values: [], isCounted: false) : (values: [Database.Relationship.End(type: place.side.type, id: place.id)], isCounted: true)
         }
-        // Enough, as in `relate(_:at:)`.
-        notify(id: place.id)
     }
 
     /// How many values in `table` a property that refers to many shows, as ``targets(of:inverse:)`` finds them. One whose value has not
@@ -447,7 +452,7 @@ extension Database.Context {
             ids = targets.joined().filter { (id: String) -> Bool in seen.insert(id).inserted }
         }
         // One that shows no value may get one.
-        if isRegistered { for id: String in ids { register(id: id) } }
+        if isRegistered { for id: String in ids { register(Database.Relationship.End(type: schema.table, id: id)) } }
         var values: [Target] = []
         values.reserveCapacity(ids.count)
         // Where the value of each id is in `values`, asked only for several sources.
