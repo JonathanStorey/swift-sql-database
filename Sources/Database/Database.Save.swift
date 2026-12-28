@@ -15,6 +15,9 @@ extension Database {
         // The context's lock first, then the database's, as every save takes them.
         try context.drafts.connection.withLock { (drafts: inout Connection) throws -> Void in
             guard drafts.handle != nil else { throw DatabaseError.closed }
+            // What nothing refers to any more goes too, now that the app has moved all it meant to. Before the transaction, as a
+            // container in memory cannot be read beside one.
+            try Context.deleteOrphans(drafts: &drafts)
             // The draft that failed to merge, to stamp once the save has rolled back.
             var failed: (table: String, id: Row.ID)? = nil
             do {
@@ -23,26 +26,21 @@ extension Database {
                     guard !drafts.changed.isEmpty else { return }
                     // What the relationships must follow once every value has merged.
                     var deleted: [(table: String, id: Row.ID)] = []
-                    var removed: [Data] = []
                     var added: [Row.ID] = []
                     for table: String in drafts.changed {
                         guard let schema: Schema = drafts.types[table] else { preconditionFailure("A context learns the type of each draft.") }
                         try drafts.forEachRow(in: table) { (draft: Row) throws -> Void in
-                            let stored: Row? = try connection.fetch(id: draft.id, in: table)
-                            if table == Relationship.table {
-                                if draft.value != nil { added.append(draft.id) } else if let value: Data = stored?.value { removed.append(value) }
-                            } else if draft.value == nil {
-                                // One made and deleted here before any save may have given others an owner.
-                                deleted.append((table: table, id: draft.id))
-                            }
                             failed = (table: table, id: draft.id)
-                            try connection.merge(draft, over: stored, into: table, using: schema)
+                            try connection.merge(draft, over: connection.fetch(id: draft.id, in: table), into: table, using: schema)
                             failed = nil
+                            if table != Relationship.table {
+                                if draft.value == nil { deleted.append((table: table, id: draft.id)) }
+                            } else if draft.value != nil {
+                                added.append(draft.id)
+                            }
                         }
                     }
-                    if !deleted.isEmpty || !removed.isEmpty || !added.isEmpty {
-                        try connection.settleRelationships(deleted: deleted, removed: removed, added: added, using: drafts.types, history: drafts.history)
-                    }
+                    if !deleted.isEmpty || !added.isEmpty { try connection.settleRelationships(deleted: deleted, added: added, using: drafts.types) }
                 }
             } catch let failure as Failure {
                 // Rolled back, every draft kept; the one that failed says why.
@@ -68,6 +66,7 @@ extension Database {
     /// |---|---|
     /// | None | The server's version, or nothing for a deletion. |
     /// | In sync, or deleted here and on the server | The server's version, in sync. |
+    /// | Deleted here | The deletion, which uploads over the server's version. |
     /// | Edited here | Both, with the version the edit was made from, even when the two are equal, as both may have added one like. |
     /// | Edited here, its upload in flight | Both, until the answer: only that says whether the server's version holds what was sent. |
     ///
@@ -89,7 +88,6 @@ extension Database {
         return try transaction { (connection: inout Connection) throws -> [Row.ID] in
             // What the relationships must follow once every value is written.
             var deleted: [(table: String, id: Row.ID)] = []
-            var contested: [(table: String, id: Row.ID)] = []
             var removed: [Data] = []
             var arrived: [Row.ID] = []
 
@@ -97,12 +95,13 @@ extension Database {
             func write(_ row: Row, over stored: Row?, in table: String, refusal: Failure? = nil) throws {
                 var row: Row = row
                 if row.needsMerge, let base: Data = row.base {
-                    // Where one side changed nothing, or both deleted the value, there is nothing to merge, whatever the type.
+                    // Where one side changed nothing, or this one deleted the value, there is nothing to merge, whatever the type: a
+                    // deletion made here stays one, and uploads over the server's edit.
                     let ancestor: Data? = base == Row.tombstone ? nil : base
                     if row.value == ancestor || (row.value == nil && row.theirs == nil) {
                         row.ours = nil
                         row.base = nil
-                    } else if row.theirs == ancestor {
+                    } else if row.theirs == ancestor || (row.value == nil && table != Relationship.table) {
                         row.base = nil
                     }
                 }
@@ -128,10 +127,8 @@ extension Database {
                 }
                 if table == Relationship.table {
                     if theirs != nil { arrived.append(id) } else if let value: Data = stored?.value { removed.append(value) }
-                } else if theirs == nil {
-                    if stored != nil { deleted.append((table: table, id: id)) }
-                } else if let stored, stored.value == nil {
-                    contested.append((table: table, id: id))
+                } else if theirs == nil, stored != nil {
+                    deleted.append((table: table, id: id))
                 }
                 // Asked before this version's files arrive: with all others here, the one missing is one the app saved, and
                 // only the app answers for it.
@@ -222,7 +219,7 @@ extension Database {
                     try connection.removeTags(of: value)
                 }
             }
-            arrived += try connection.settleRelationships(deleted: deleted, contested: contested, removed: removed)
+            arrived += try connection.settleRelationships(deleted: deleted, removed: removed)
             // The token, with the changes it ends.
             if let token: Data? = batch.token { try connection.setServer("token", to: token) }
             return arrived

@@ -129,8 +129,7 @@ base branch as `Scenario <name>`. A test with arguments keeps one entry per argu
 - `bothDevicesDeletingTheSameNoteSendOneDeletion`
 - `anEditAgainstADeletionThatSyncedFirstWaitsForTheAppToRestoreIt`
 - `anEditAgainstADeletionThatSyncedFirstCanBeLetGo`
-- `aDeletionAgainstAnEditThatSyncedFirstWaitsForTheAppToConfirmIt`
-- `aDeletionAgainstAnEditThatSyncedFirstCanBeTakenBack`
+- `aDeletionAgainstAnEditThatSyncedFirstWins`
 - `aNoteDeletedAndCreatedAgainReachesTheOtherDevice`
 - `aNoteCreatedAndDeletedElsewhereBeforeThisDeviceSyncedNeverAppears`
 
@@ -141,7 +140,7 @@ base branch as `Scenario <name>`. A test with arguments keeps one entry per argu
 - `aDraftShowsBothChangesOnlyAfterSave`
 - `aValueHeldBeforeADownloadSavesOnlyItsOwnChanges`
 - `likesDraftedOnTwoDevicesAddUp`
-- `aDraftedDeletionOfANoteEditedElsewhereFailsToSave`
+- `aDraftedDeletionOfANoteEditedElsewhereDeletesIt`
 - `aDraftedEditOfANoteDeletedElsewhereIsRestoredOnSave`
 - `aRefreshedDraftShowsBothChangesBeforeSave`
 - `aRefreshedDraftKeepsAFieldOnlyTheNewerAppKnows`

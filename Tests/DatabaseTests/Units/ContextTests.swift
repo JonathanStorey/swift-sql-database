@@ -475,15 +475,14 @@ import Versioning
         let notes: [Note] = (0..<3).map { (index: Int) -> Note in Note(id: "n\(index)", title: "Title") }
         app.insert(notes)
         try app.save()
-        app.delete(Note.self, id: "n0")
-        app.delete(Note.self, id: "n1")
-        sync.insert(notes.map { (note: Note) -> Note in Note(id: note.id, title: "Theirs") })
-        try sync.save()
-        #expect(throws: Database.Failure.localMergeConflict) { try app.save() }
+        app.insert(Note(id: "n0", title: "Edited"))
+        // A body the app cannot read, so the edit does not merge with it.
+        try Inbox.receive(#"{"id":"n0","title":"Title","body":"","likes":0}"#, #"{"id":"n0","title":"Title","body":5,"likes":0}"#, id: "n0", in: database)
+        #expect(throws: Database.Failure.schemaMismatch) { try app.save() }
         #expect(!app.failures(of: Note.self).isEmpty)
         app.insert(notes.map { (note: Note) -> Note in Note(id: note.id, title: "Kept") } + [Note(id: "n3", title: "New")])
-        #expect(app.failures(of: Note.self).isEmpty)
         try app.save()
+        #expect(app.failures(of: Note.self).isEmpty)
         #expect(sync.fetch(Note.self, sortedBy: [SortDescriptor(\.id)]).map(\.title) == ["Kept", "Kept", "Kept", "New"])
     }
 
@@ -494,22 +493,19 @@ import Versioning
         context.insert(Note(id: "n2", title: "Second"))
         try context.save()
 
-        // Deleted here, edited elsewhere: the save throws without saying which note, and `failures(of:)` does.
-        context.delete(Note.self, id: "n1")
-        context.insert(Note(id: "n2", title: "Fine"))
-        let other: Database.Context = Database.Context(database)
-        other.insert(Note(id: "n1", title: "Edited"))
-        try other.save()
-        #expect(throws: Database.Failure.localMergeConflict) { try context.save() }
-        #expect(context.hasChanges)
-        #expect(context.failures(of: Note.self) == ["n1": .localMergeConflict])
-        #expect(other.failures(of: Note.self).isEmpty)
+        // Edited here, and made unreadable elsewhere: the save throws without saying which note, and `failures(of:)` does.
+        let editing: Database.Context = Database.Context(database)
+        editing.insert(Note(id: "n1", title: "Edited"))
+        editing.insert(Note(id: "n2", title: "Fine"))
+        try Inbox.receive(#"{"id":"n1","title":"First","body":"","likes":0}"#, #"{"id":"n1","title":"First","body":5,"likes":0}"#, id: "n1", in: database)
+        #expect(throws: Database.Failure.schemaMismatch) { try editing.save() }
+        #expect(editing.hasChanges)
+        #expect(editing.failures(of: Note.self) == ["n1": .schemaMismatch])
 
         // The app's answer saves, and nothing is stuck.
-        context.delete(Note.self, id: "n1")
-        #expect(context.failures(of: Note.self).isEmpty)
-        try context.save()
-        #expect(context.failures(of: Note.self).isEmpty)
+        editing.delete(Note.self, id: "n1")
+        try editing.save()
+        #expect(editing.failures(of: Note.self).isEmpty)
     }
 
     /// Refused, unreadable, waiting to merge or deleted elsewhere, known before or not: the plural tells what the

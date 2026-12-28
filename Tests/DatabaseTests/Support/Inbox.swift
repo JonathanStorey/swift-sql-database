@@ -48,6 +48,17 @@ final class Inbox {
     func rollback() {
         batch = Database.Batch()
     }
+
+    /// Receives and saves each of `versions` of the note with `id`, one after another. The first brings a note saved here with the same
+    /// fields in sync, so that a later one is a change of the server's alone.
+    static func receive(_ versions: String..., id: Database.Row.ID, in database: Database) throws {
+        try database.learn(Note.self)
+        for (index, json): (Int, String) in versions.enumerated() {
+            let inbox: Inbox = Inbox(database)
+            inbox.insert(json: json, id: id, tag: Data([UInt8(index + 1)]), type: "Note")
+            try inbox.save()
+        }
+    }
 }
 
 extension Database {

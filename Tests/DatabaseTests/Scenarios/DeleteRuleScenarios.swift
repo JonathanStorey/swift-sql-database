@@ -118,22 +118,24 @@ extension Scenarios {
             }
         }
 
-        /// The phone deletes an author the mac renamed, and its save says so. Inserting them again keeps them, with their books: that is the
-        /// app's answer, not a new author.
-        @Test func anAuthorKeptAfterAConflictKeepsTheirBooks() async throws {
+        /// The phone deletes an author, and before it saves hears that the mac renamed them, edited a book of theirs and gave them another. The
+        /// deletion is still one, of all the phone saw. The book it never saw stays, with no author.
+        @Test func aDeletionNotSavedYetWinsOverWhatArrives() async throws {
             try await Scenarios.play {
                 let (server, phone, mac): (TestServer, TestDevice, TestDevice) = try await Self.library()
                 phone.app.delete(RuledAuthor.self, id: "ann")
-                mac.app.insert(RuledAuthor(id: "ann", name: "Anne"))
+                #expect(phone.app.fetch(RuledBook.self).map(\.id) == ["b3"])
+                let ann: RuledAuthor = RuledAuthor(id: "ann", name: "Anne")
+                mac.app.insert(ann)
+                mac.app.insert(RuledBook(id: "b1", title: "Edited"))
+                mac.app.insert(RuledBook(id: "late"), into: ann.books)
                 try mac.save()
                 try await mac.sync()
                 try await phone.sync()
-                #expect(throws: Database.Failure.localMergeConflict) { try phone.save() }
-                let ann: RuledAuthor = RuledAuthor(id: "ann", name: "Anne")
-                phone.app.insert(ann)
-                #expect(phone.app.fetch(ann.books).map(\.id).sorted() == ["b1", "b2"])
+                #expect(phone.app.fetch(RuledBook.self).map(\.id).sorted() == ["b3", "late"])
+                #expect(phone.app.failures(of: RuledAuthor.self).isEmpty)
                 try phone.save()
-                try await Self.settle(server, phone, mac, phoneFirst: true, ["ann: b1 b2", "bob: b3", "b1: one two", "b2: ", "b3: two", "one", "two"])
+                try await Self.settle(server, phone, mac, phoneFirst: true, ["bob: b3", "b3: two", "late: ", "- late", "two"])
             }
         }
 
@@ -194,34 +196,32 @@ extension Scenarios {
             }
         }
 
-        /// The mac edits a book the phone's rule deletes. The edit waits for the app, as it does when the app deletes the book.
-        @Test(arguments: [true, false]) func aBookEditedElsewhereWaitsForTheApp(phoneFirst: Bool) async throws {
+        /// The mac edits a book the phone's rule deletes. Where the deletion arrives over the edit, that waits for the app. An edit that
+        /// arrives where the book is deleted loses to it.
+        @Test(arguments: [true, false]) func aBookEditedElsewhereWaitsWhereItWasEdited(phoneFirst: Bool) async throws {
             try await Scenarios.play(variant: "\(phoneFirst)") {
-                let (_, phone, mac): (TestServer, TestDevice, TestDevice) = try await Self.library()
+                let (server, phone, mac): (TestServer, TestDevice, TestDevice) = try await Self.library()
                 phone.app.delete(RuledAuthor.self, id: "ann")
                 try phone.save()
                 mac.app.insert(RuledBook(id: "b1", title: "Edited"))
                 try mac.save()
-                for device: TestDevice in phoneFirst ? [phone, mac, phone] : [mac, phone, mac] { try await device.sync() }
-                let waiting: TestDevice = phoneFirst ? mac : phone
-                #expect(waiting.app.failures(of: RuledBook.self) == ["b1": phoneFirst ? .deletedOnServer : .localMergeConflict])
+                guard phoneFirst else { return try await Self.settle(server, phone, mac, phoneFirst: false, ["bob: b3", "b3: two", "two"]) }
+                for device: TestDevice in [phone, mac, phone] { try await device.sync() }
+                #expect(mac.app.failures(of: RuledBook.self) == ["b1": .deletedOnServer])
                 // The app keeps it. The author and the tag that only it had are gone.
-                waiting.app.insert(RuledBook(id: "b1", title: "Edited"))
-                try waiting.save()
-                for _ in 0..<4 { for device: TestDevice in [phone, mac] { try await device.sync() } }
-                for device: TestDevice in [phone, mac] {
-                    #expect(try device.library() == ["bob: b3", "b1: two", "- b1", "b3: two", "two"])
-                    #expect(device.app.fetch(RuledBook.self, id: "b1")?.title == "Edited")
-                }
+                mac.app.insert(RuledBook(id: "b1", title: "Edited"))
+                try mac.save()
+                try await Self.settle(server, phone, mac, phoneFirst: true, ["bob: b3", "b1: two", "- b1", "b3: two", "two"])
+                for device: TestDevice in [phone, mac] { #expect(device.app.fetch(RuledBook.self, id: "b1")?.title == "Edited") }
             }
         }
 
         // MARK: A deletion taken back
 
-        /// The phone deletes an author the mac edits. Whichever hears of it asks its app, and keeping the author keeps their books,
-        /// while letting the author go leaves the books with none.
-        @Test(arguments: [true, false], [true, false]) func anAuthorKeptHasTheirBooks(phoneFirst: Bool, isKept: Bool) async throws {
-            try await Scenarios.play(variant: "\(phoneFirst) \(isKept)") {
+        /// The phone deletes an author the mac edits, and syncs first, so the mac asks its app: keeping the author keeps their books, while
+        /// letting the author go leaves the books with none.
+        @Test(arguments: [true, false]) func anAuthorKeptHasTheirBooks(isKept: Bool) async throws {
+            try await Scenarios.play(variant: "\(isKept)") {
                 let (server, phone, mac): (TestServer, TestDevice, TestDevice) = try await Linking.pair()
                 for (id, author): (String, String) in [("b2", "ann"), ("b3", "ann")] {
                     phone.app.insert(LinkedBook(id: id, title: id))
@@ -234,17 +234,16 @@ extension Scenarios {
                 phone.app.remove(LinkedAuthor(id: "ann", name: "ann"), from: book.author)
                 try phone.save()
                 try await Task.sleep(for: .milliseconds(3))
-                if phoneFirst { try await phone.sync(); try await mac.sync() }
+                for device: TestDevice in [phone, mac] { try await device.sync() }
                 phone.app.delete(LinkedAuthor.self, id: "ann")
                 try phone.save()
                 #expect(try phone.relationships().isEmpty)
                 mac.app.insert(LinkedAuthor(id: "ann", name: "Ann"))
                 try mac.save()
-                for device: TestDevice in phoneFirst ? [phone, mac, phone] : [mac, phone, mac] { try await device.sync() }
-                let waiting: TestDevice = phoneFirst ? mac : phone
-                #expect(waiting.app.failures(of: LinkedAuthor.self) == ["ann": phoneFirst ? .deletedOnServer : .localMergeConflict])
-                if isKept { waiting.app.insert(LinkedAuthor(id: "ann", name: "Ann")) } else { waiting.app.delete(LinkedAuthor.self, id: "ann") }
-                try waiting.save()
+                for device: TestDevice in [phone, mac, phone] { try await device.sync() }
+                #expect(mac.app.failures(of: LinkedAuthor.self) == ["ann": .deletedOnServer])
+                if isKept { mac.app.insert(LinkedAuthor(id: "ann", name: "Ann")) } else { mac.app.delete(LinkedAuthor.self, id: "ann") }
+                try mac.save()
                 for _ in 0..<2 { for device: TestDevice in [phone, mac] { try await device.sync() } }
                 for device: TestDevice in [phone, mac] {
                     #expect(device.app.fetch(LinkedAuthor.self, id: "ann")?.name == (isKept ? "Ann" : nil))

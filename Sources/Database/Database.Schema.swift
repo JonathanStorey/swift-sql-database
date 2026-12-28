@@ -96,4 +96,13 @@ extension [String: Database.Schema] {
         guard let relationships: Database.RelationshipProperties = self[side.type]?.relationships, let target: String = relationships[side.property]?.target else { return nil }
         return Database.inverse(of: side, in: relationships, answeredBy: self[target]?.relationships ?? [:])
     }
+
+    /// The value that the property of `holder` in `relationship` refers to, and the property's rule.
+    func held(by holder: Database.Relationship.End, in relationship: Database.Relationship.Undated) -> (end: Database.Relationship.End, rule: DeleteRule)? {
+        guard let declared: Database.RelationshipProperties.Value = self[relationship.source.type]?.relationships[relationship.property] else { return nil }
+        if holder == relationship.source { return (end: relationship.target, rule: declared.deleteRule) }
+        // One made before the app had both sides starts at the side that has a `from:` now.
+        guard let inverse: String = declared.inverse, let answer: Database.RelationshipProperties.Value = self[declared.target]?.relationships[inverse] else { return nil }
+        return (end: relationship.source, rule: answer.deleteRule)
+    }
 }

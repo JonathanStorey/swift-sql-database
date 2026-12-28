@@ -172,20 +172,18 @@ import Versioning
         #expect(context.fetch(Note.self).count == 1)
     }
 
-    /// A deletion here of a value edited elsewhere cannot merge: it is known at once, before saving throws it.
+    /// An edit here of a value that changed elsewhere to what the app cannot read does not merge: it is known at once, before saving throws it.
     @Test func aConflictIsKnownBeforeSaving() async throws {
         let database: Database = try Database()
         let context: Database.Context = database.mainContext
-        let other: Database.Context = Database.Context(database)
         context.insert(Note(id: "n1", title: "Title"))
         try context.save()
-        context.delete(Note.self, id: "n1")
+        context.insert(Note(id: "n1", title: "Edited"))
         let watch: Watch = try Watch { _ = context.failures(of: Note.self) }
-        other.insert(Note(id: "n1", title: "Edited"))
-        try other.save()
+        try Inbox.receive(#"{"id":"n1","title":"Title","body":"","likes":0}"#, #"{"id":"n1","title":"Title","body":5,"likes":0}"#, id: "n1", in: database)
         await turn()
         #expect(watch.isTold)
-        #expect(context.failures(of: Note.self) == ["n1": .localMergeConflict])
+        #expect(context.failures(of: Note.self) == ["n1": .schemaMismatch])
     }
 
     @Test func aDatabaseGoneBeforeItsMainContextMergesIsLetGo() async throws {

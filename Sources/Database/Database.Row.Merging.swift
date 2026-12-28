@@ -106,7 +106,7 @@ extension Database.Row {
     /// | any | unmodified | Fast-forward: the draft as it is, a value or a tombstone. |
     /// | deleted | deleted | Nothing to write, unless a merge with the server failed: then the tombstone. |
     /// | updated | deleted | Restore: the draft as it is, so an edit is not lost to a delete. |
-    /// | deleted | updated | ``Database/Failure/localMergeConflict``, so a delete does not lose an edit. |
+    /// | deleted | updated | The draft as it is: a deletion stays one. |
     /// | updated | updated | Three-way merge from the base, the draft winning each conflict; nothing if it equals this row. |
     /// | inserted | inserted | Two-way merge, as both created the id; the draft wins; nothing if it equals this row. |
     ///
@@ -120,7 +120,7 @@ extension Database.Row {
     /// `failure` is clear, and so is `base` when this row had a failure: writing over a merge with the server that
     /// failed settles it as the app chose.
     /// `directory` is the folder of the files its `@Asset` properties name, nil for a type known to have none.
-    /// - Throws: ``Database/Failure/localMergeConflict``; ``Database/Failure/schemaMismatch`` when the result does
+    /// - Throws: ``Database/Failure/schemaMismatch`` when the result does
     ///   not decode as the app's type; or an error decoding or encoding the JSONB being merged.
     ///
     /// `entry` is the draft's type, as its context learned it: its schema guides the merge, and it decodes the
@@ -128,7 +128,7 @@ extension Database.Row {
     func merging(_ draft: Database.Row, using entry: Database.Schema, in directory: URL?) throws -> Database.Row? {
         // A stored row whose server version names another record stays failed: an app's save neither clears that nor
         // merges the other record's fields into this one.
-        if failure == .schemaMismatch, let theirs, mismatches(theirs, using: entry) {
+        if isAnother(using: entry) {
             throw Database.Failure.schemaMismatch
         }
         // The version the app checked out.
@@ -179,7 +179,7 @@ extension Database.Row {
         switch Outcome(ours: draft.status, theirs: theirChange) {
         case .theirs:
             // Nothing new, unless a merge with the server failed under this row: the app writing its version again,
-            // such as deleting again over a local merge conflict, settles that merge as the app chose. So does writing it over a
+            // such as deleting a value whose merge failed, settles that merge as the app chose. So does writing it over a
             // server's version that could not be read, which it replaces.
             guard failure != nil, failure != .missingFile, base != nil || failure == .invalidData else { return nil }
             value = draft.value
@@ -188,8 +188,8 @@ extension Database.Row {
             value = draft.value
         case .deletedOverEdit:
             // A relationship made again outlives a removal: see `merge(using:)`.
-            guard entry.table == Database.Relationship.table else { throw Database.Failure.localMergeConflict }
-            return nil
+            if entry.table == Database.Relationship.table { return nil }
+            value = nil
         case .merge:
             guard let ours: Data = draft.value, let stored: Data = self.value else {
                 preconditionFailure("An inserted or updated row has a value.")
@@ -247,8 +247,8 @@ extension Database.Row {
     ///     let rebased: Database.Row? = try draft.rebased(onto: stored, using: schema)   // nil: drop the draft
     ///
     /// The value is the one saving the draft now would write, merged by ``merging(_:using:in:)``, and `base` becomes the
-    /// value of `stored`, so the draft holds the same edit against the newer version. A merge that fails, such as a
-    /// deletion of a value edited since, leaves the draft as it was made and stamps why.
+    /// value of `stored`, so the draft holds the same change against the newer version, and a deletion is still one. A merge that
+    /// fails leaves the draft as it was made and stamps why.
     /// - Throws: An error decoding or encoding the JSONB being merged.
     func rebased(onto stored: Database.Row?, using entry: Database.Schema, in directory: URL?) throws -> Database.Row? {
         // A missing row merges as a deletion, as when saving.
@@ -283,6 +283,12 @@ extension Database.Row {
     private func mismatches(_ bytes: Data, using entry: Database.Schema) -> Bool {
         guard let json: JSONRepresentation = try? JSONBDecoder().decode(JSONRepresentation.self, from: bytes) else { return false }
         return !entry.identity.matches(json, id: id)
+    }
+
+    /// Whether the server's version names another record, which no save changes until the server sends the right one.
+    func isAnother(using entry: Database.Schema) -> Bool {
+        guard failure == .schemaMismatch, let theirs else { return false }
+        return mismatches(theirs, using: entry)
     }
 
     /// Whether the row must be settled before `entry`'s type reads it: stamped with another schema or none, waiting
@@ -388,11 +394,11 @@ extension Database.Row {
     /// | any | unmodified | `ours` as it is. |
     /// | deleted | deleted | Both deleted: `ours` clears. |
     /// | updated | deleted | ``Database/Failure/deletedOnServer``, so an edit is not lost to a delete. |
-    /// | deleted | updated | ``Database/Failure/localMergeConflict``, so a delete does not lose an edit. |
+    /// | deleted | updated | `ours` as it is: a deletion stays one. |
     /// | updated | updated | Three-way merge from `base`. |
     /// | inserted | inserted | Two-way merge, as both created the id: `base` is a ``tombstone``. |
     ///
-    /// A relationship is the exception: one made again on either side outlives the other's removal, so neither failure waits.
+    /// A relationship is the exception: one made again on either side outlives the other's removal.
     ///
     /// The resolver validates the candidate before accepting it. Failure leaves the versions intact.
     private mutating func merge(using entry: Database.Schema, in directory: URL?) throws(Database.Failure) {
@@ -415,8 +421,7 @@ extension Database.Row {
             guard isRelationship else { throw .deletedOnServer }
             merged = value
         case .deletedOverEdit:
-            guard isRelationship else { throw .localMergeConflict }
-            merged = theirs
+            merged = isRelationship ? theirs : nil
         case .merge:
             guard let ours: Data = value, let theirs: Data = theirs else {
                 preconditionFailure("An inserted or updated side has a value.")

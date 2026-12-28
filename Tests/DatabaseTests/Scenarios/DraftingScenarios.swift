@@ -105,26 +105,21 @@ extension Scenarios {
             }
         }
 
-        @Test func aDraftedDeletionOfANoteEditedElsewhereFailsToSave() async throws {
+        @Test func aDraftedDeletionOfANoteEditedElsewhereDeletesIt() async throws {
             try await Scenarios.play {
                 let (server, phone, mac): (TestServer, TestDevice, TestDevice) = try await Editing.synced()
                 phone.draftDeletion(of: "n1")
                 try mac.edit(note: "n1") { $0.title = "Mac's title" }
                 try await mac.sync()
                 try await phone.pull()
-                #expect(throws: Database.Failure.localMergeConflict) { try phone.save() }
-                #expect(try phone.drafts().first?.failure == .localMergeConflict)
-                // The app takes the other device's version back, read through a context without the failed draft,
-                // and the save goes through.
-                guard let kept: Note = Database.Context(phone.database).fetch(Note.self, id: "n1") else {
-                    Issue.record("The phone lost the note.")
-                    return
-                }
-                phone.draft(kept)
+                // A deletion is still one over the newer version.
+                #expect(try phone.note("n1") == nil)
                 try phone.save()
                 #expect(try phone.drafts().isEmpty)
                 try await phone.sync()
-                #expect(try server.note("n1")?.title == "Mac's title")
+                #expect(server.json("n1") == nil)
+                try await mac.sync()
+                #expect(try mac.note("n1") == nil)
             }
         }
 

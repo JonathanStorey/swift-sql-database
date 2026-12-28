@@ -348,13 +348,8 @@ step("One deletes it while the other edits it") {
     context.insert(book)
 }
 try context.save()
-do {
-    try other.save()
-    check(false, "The deletion should not have been saved")
-} catch let failure as Database.Failure {
-    check(failure == .localMergeConflict, "The deletion throws \(failure.rawValue), so that no edit is lost")
-    other.rollback()
-}
+try other.save()
+check(context.fetch(Book.self, id: book.id) == nil, "The deletion stays one")
 
 //: ## 8. Launching again
 

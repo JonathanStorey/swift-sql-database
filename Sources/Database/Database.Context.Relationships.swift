@@ -176,9 +176,7 @@ extension Database.Context {
                     let holder: Database.Relationship.End = Database.Relationship.End(type: place.side.type, id: place.id)
                     let inverse: Database.Side? = drafts.types.inverse(of: place.side, learning: types)
                     var changed: [Encoded] = []
-                    var deleted: [Encoded] = []
-                    var ended: [UUID] = []
-                    var kept: [UUID] = []
+                    var ended: Set<UUID> = []
                     var made: [(id: UUID, ours: Data)] = []
                     // Only `added` keeps the order, so no two may share it.
                     let now: Date = Date()
@@ -186,16 +184,14 @@ extension Database.Context {
                         let value: Encoded = values[index]
                         let draft: Database.Row? = drafts.changed.contains(schema.table) ? try drafts.fetch(id: value.id, in: schema.table) : nil
                         let shown: Database.Row? = try draft ?? drafts.fetch(id: value.id, in: schema.table, of: "container")?.resolved(using: schema, in: drafts.assetsDirectory)
-                        if drafts.history.isDeleted(other) {
-                            deleted.append(value)
-                        } else if shown?.value != value.ours || draft?.failure != nil {
+                        if shown?.value != value.ours || draft?.failure != nil {
                             // Over a failure a save stamped on the draft, even the same value is the app's answer to it.
                             changed.append(value)
                         }
                         let found: (isRelated: Bool, ids: Set<UUID>) = try Self.relationships(of: place, to: other.id, inverse: inverse, drafts: &drafts)
                         // Asked for again, it stays as it is.
-                        guard !found.isRelated else { kept += found.ids; continue }
-                        ended += found.ids
+                        guard !found.isRelated else { continue }
+                        ended.formUnion(found.ids)
                         // The source is the side without `from:`.
                         let added: Date = now.addingTimeInterval(Double(index) / 1_000_000)
                         let relationship: Database.Relationship = drafts.types[place.side.type]?.relationships[place.side.property]?.inverse.map { (property: String) -> Database.Relationship in Database.Relationship(source: other, property: property, target: holder, added: added) }
@@ -203,14 +199,10 @@ extension Database.Context {
                         made.append((id: relationship.id, ours: try JSONBEncoder().encode(relationship)))
                     }
                     for (id, ours): Encoded in changed { Self.insert(ours: ours, id: id, as: Target.self, drafts: &drafts) }
-                    // The app keeps them all, so none goes with a value deleted before.
-                    drafts.history.keep(holder)
-                    for other: Database.Relationship.End in others { drafts.history.keep(other) }
-                    for id: UUID in kept { drafts.history.keep(Database.Relationship.End(type: Database.Relationship.table, id: id.text)) }
-                    for id: UUID in ended { Self.insert(ours: Database.Row.tombstone, id: id.text, as: Database.Relationship.self, drafts: &drafts) }
+                    try Self.endRelationships(ended, drafts: &drafts)
                     for (id, ours): (UUID, Data) in made { Self.insert(ours: ours, id: id.text, as: Database.Relationship.self, drafts: &drafts) }
-                    // Those deleted here are related first: the insert then ends only the relationships made before.
-                    for (id, ours): Encoded in deleted { Self.insert(ours: ours, id: id, as: Target.self, drafts: &drafts) }
+                    // The app keeps them all, whatever let go of one before.
+                    drafts.released.subtract(others + [holder])
                 }
             }
         } catch {
@@ -234,7 +226,7 @@ extension Database.Context {
                         let found: (isRelated: Bool, ids: Set<UUID>) = try Self.relationships(of: place, to: id, inverse: inverse, drafts: &drafts)
                         if found.isRelated { ended.formUnion(found.ids) }
                     }
-                    for id: UUID in ended { Self.insert(ours: Database.Row.tombstone, id: id.text, as: Database.Relationship.self, drafts: &drafts) }
+                    try Self.endRelationships(ended, drafts: &drafts)
                 }
             }
         } catch {
@@ -242,27 +234,77 @@ extension Database.Context {
         }
     }
 
-    /// Ends every relationship of the value at `end`, of the type of `ending`, that a new value now replaces, and deletes the
-    /// others its `.cascade` properties refer to, but none the app made since the deletion, `order` in the drafts' history. The save
-    /// finds the orphans, as it does when the app removes one.
-    static func endRelationships(of end: Database.Relationship.End, as ending: Database.Schema, deletedAt order: Int, drafts: inout Database.Connection) throws {
-        let ended: [Database.Relationship.Undated] = try drafts.relationships(touching: end).filter { (relationship: Database.Relationship.Undated) -> Bool in !drafts.history.isInserted(relationship.id, after: order) }
-        let others: Set<Database.Relationship.End> = Set(ended.map { (relationship: Database.Relationship.Undated) -> Database.Relationship.End in relationship.source == end ? relationship.target : relationship.source })
-        for (property, declared): (String, Database.RelationshipProperties.Value) in ending.relationships where declared.deleteRule == .cascade {
-            // Inferred with the type that refers to it.
-            guard let schema: Database.Schema = drafts.types[declared.target] else { continue }
-            let side: Database.Side = (type: end.type, property: property, isToOne: declared.isToOne)
-            let inverse: Database.Side? = drafts.types.inverse(of: side)
-            for target: String in try drafts.targets(of: (id: end.id, side: side), inverse: inverse) {
-                let other: Database.Relationship.End = Database.Relationship.End(type: schema.table, id: target)
-                guard other != end, others.contains(other), !drafts.history.isInserted(other, after: order) else { continue }
-                if try drafts.hasValue(id: target, in: schema.table) ?? drafts.hasValue(id: target, in: schema.table, of: "container") ?? false {
-                    insert(ours: Database.Row.tombstone, id: target, using: schema, at: order, drafts: &drafts)
+    /// Drafts the deletion of the value at `end`, and all that goes with it: every value a `.cascade` property of it refers to, each by its
+    /// own rules, and every relationship of any of them. What a `.deleteOrphans` property lets go of waits for the save.
+    static func delete(_ end: Database.Relationship.End, drafts: inout Database.Connection) throws {
+        typealias End = Database.Relationship.End
+        // In the order found, each followed by those its rules delete.
+        var gone: [End] = [end]
+        var found: Set<End> = [end]
+        var next: Int = 0
+        while next < gone.count {
+            let end: End = gone[next]
+            next += 1
+            guard let schema: Database.Schema = drafts.types[end.type] else { continue }
+            let ended: [Database.Relationship.Undated] = try drafts.relationships(touching: end)
+            for (property, declared): (String, Database.RelationshipProperties.Value) in ended.isEmpty ? [:] : schema.relationships where declared.deleteRule == .cascade {
+                guard let target: Database.Schema = drafts.types[declared.target] else { continue }
+                let side: Database.Side = (type: end.type, property: property, isToOne: declared.isToOne)
+                for id: String in try drafts.targets(of: (id: end.id, side: side), inverse: drafts.types.inverse(of: side)) {
+                    let other: End = End(type: target.table, id: id)
+                    guard !found.contains(other), try isDeletable(other, drafts: &drafts) else { continue }
+                    found.insert(other)
+                    gone.append(other)
                 }
             }
+            for relationship: Database.Relationship.Undated in ended {
+                let other: End = relationship.source == end ? relationship.target : relationship.source
+                if let held: (end: End, rule: DeleteRule) = drafts.types.held(by: end, in: relationship), held.rule == .deleteOrphans { drafts.released.insert(held.end) }
+                // All those of a value that goes too end with it.
+                for id: UUID in try [relationship.id] + (found.contains(other) ? [] : drafts.older(than: relationship, leaving: end, using: drafts.types)) {
+                    insert(ours: Database.Row.tombstone, id: id.text, as: Database.Relationship.self, drafts: &drafts)
+                }
+            }
+            insert(ours: Database.Row.tombstone, id: end.id, using: schema, drafts: &drafts)
         }
-        for relationship: Database.Relationship.Undated in ended {
-            insert(ours: Database.Row.tombstone, id: relationship.id.text, as: Database.Relationship.self, at: order, drafts: &drafts)
+    }
+
+    /// Drafts the deletion of each value a `.deleteOrphans` property let go of that nothing refers to, and then of each that only
+    /// those kept, as a save starts.
+    static func deleteOrphans(drafts: inout Database.Connection) throws {
+        guard !drafts.released.isEmpty else { return }
+        try drafts.snapshot { (drafts: inout Database.Connection) throws -> Void in
+            var orphans: [Database.Relationship.End]
+            repeat {
+                orphans = try drafts.released.filter { (end: Database.Relationship.End) throws -> Bool in try !drafts.isReferred(to: end) }
+                drafts.released.subtract(orphans)
+                for orphan: Database.Relationship.End in orphans where try isDeletable(orphan, drafts: &drafts) { try delete(orphan, drafts: &drafts) }
+            } while !orphans.isEmpty
+        }
+    }
+
+    /// Whether a rule may delete the value at `end`: one a context shows. One a server sent under another record's name stays, waiting for
+    /// the app, rather than fail the save.
+    private static func isDeletable(_ end: Database.Relationship.End, drafts: inout Database.Connection) throws -> Bool {
+        if let isHere: Bool = try drafts.hasValue(id: end.id, in: end.type) { return isHere }
+        guard let schema: Database.Schema = drafts.types[end.type], let stored: Database.Row = try drafts.fetch(id: end.id, in: end.type, of: "container"), stored.value != nil else { return false }
+        return !stored.resolved(using: schema, in: drafts.assetsDirectory).isAnother(using: schema)
+    }
+
+    /// Drafts the end of the relationships with `ids`, which the app took out or put others in the place of. Of those a save knows, a
+    /// `.deleteOrphans` property lets go of its value.
+    private static func endRelationships(_ ids: Set<UUID>, drafts: inout Database.Connection) throws {
+        guard !ids.isEmpty else { return }
+        let hasOrphans: Bool = drafts.types.values.contains { (schema: Database.Schema) -> Bool in schema.relationships.values.contains { $0.deleteRule == .deleteOrphans } }
+        for id: UUID in ids {
+            if hasOrphans, let saved: Data = try drafts.fetch(id: id.text, in: Database.Relationship.table, of: "container")?.value, let relationship: Database.Relationship = try? JSONBDecoder().decode(Database.Relationship.self, from: saved) {
+                for end: Database.Relationship.End in [relationship.source, relationship.target] {
+                    if let held: (end: Database.Relationship.End, rule: DeleteRule) = drafts.types.held(by: end, in: (id: id, source: relationship.source, property: relationship.property, target: relationship.target)), held.rule == .deleteOrphans {
+                        drafts.released.insert(held.end)
+                    }
+                }
+            }
+            insert(ours: Database.Row.tombstone, id: id.text, as: Database.Relationship.self, drafts: &drafts)
         }
     }
 

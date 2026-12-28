@@ -238,19 +238,18 @@ Use `.cascade` for what belongs to one value, such as the notes in a folder, and
 as tags. A type whose property cascades traps on its first use unless the other type has a matching `@Reference(from:)`, as
 a value with two owners would be deleted with the first.
 
-The rules run as the context saves, all or nothing, and an orphan is looked for when all else is done, so a tag moved from one book
-to another in one save stays. Only the device that deletes a value runs its rules, and what they delete syncs. A book
+`.cascade` runs at once: `context.fetch(Book.self)` no longer shows the author's books, and `rollback()` brings them all back. An
+orphan is looked for as the save starts, so a tag moved from one book to another before it stays. Only the device that deletes a value runs its rules, and what they delete syncs. A book
 that another device gave the author meanwhile stays, with no author, while one that device moved to another author is deleted, as
 the rule deleted the book itself.
 
 Deleting a value and inserting one with its id again before saving does what it does with a save between: the new value has no
-relationships but those made since, and the rules run for the old one. `rollback()` takes a deletion back.
+relationships but those made since. So does a book that went with its author: inserted again it stays, without the tags it had.
 
-No rule deletes what the app inserts or relates after the deletion: a book inserted once its author is deleted stays.
-
-When one device deletes an author that another edits, the app is asked which it is: see
-`Database.Failure.deletedOnServer` and `localMergeConflict`. An author it keeps has their relationships again. Books
-that a rule deleted with the author stay deleted.
+A deletion stays one. An edit another context or device made meanwhile does not bring the value back, whether the app deleted it or
+a rule did. When the deletion comes from the server and the edit was made here, the app is asked which it is: see
+`Database.Failure.deletedOnServer`. An author it keeps has their relationships again. Books that a rule deleted with the
+author stay deleted.
 
 ### Limits
 

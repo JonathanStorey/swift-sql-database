@@ -72,44 +72,20 @@ extension Scenarios {
             }
         }
 
-        @Test func aDeletionAgainstAnEditThatSyncedFirstWaitsForTheAppToConfirmIt() async throws {
-            try await Scenarios.play {
+        /// A deletion stays one, whatever another device did meanwhile, whether or not this one has used the type since it launched.
+        @Test(arguments: [true, false]) func aDeletionAgainstAnEditThatSyncedFirstWins(isRelaunched: Bool) async throws {
+            try await Scenarios.play(variant: "\(isRelaunched)") {
                 let (server, phone, mac): (TestServer, TestDevice, TestDevice) = try await Editing.synced()
                 try mac.edit(note: "n1") { $0.title = "Mac" }
                 try await mac.sync()
                 try phone.delete(note: "n1")
+                if isRelaunched { try phone.relaunch() }
                 try await phone.sync()
-                // The deletion is kept, but waits: the server's edit is not lost to it unseen.
-                #expect(try phone.note("n1") == nil)
-                #expect(try phone.row("n1")?.failure == .localMergeConflict)
-                #expect(try phone.waiting().isEmpty)
-                #expect(try server.note("n1")?.title == "Mac")
-
-                // The app deletes again, so the deletion wins over the edit.
-                try phone.delete(note: "n1")
-                try await phone.sync()
-                try await mac.sync()
-                #expect(server.json("n1") == nil)
                 #expect(try phone.row("n1") == nil)
-                #expect(try mac.note("n1") == nil)
-            }
-        }
-
-        @Test func aDeletionAgainstAnEditThatSyncedFirstCanBeTakenBack() async throws {
-            try await Scenarios.play {
-                let (server, phone, mac): (TestServer, TestDevice, TestDevice) = try await Editing.synced()
-                try mac.edit(note: "n1") { $0.title = "Mac" }
+                #expect(server.json("n1") == nil)
                 try await mac.sync()
-                try phone.delete(note: "n1")
-                try await phone.sync()
-                // The app takes the deletion back by saving the server's version, which it reads from the row.
-                let theirs: Note = try #require(try phone.row("n1")?.theirs.map { (value: Data) throws -> Note in try JSONBDecoder().decode(Note.self, from: value) })
-                try phone.insert(theirs)
-                try await phone.sync()
-                #expect(try phone.note("n1")?.title == "Mac")
-                #expect(try phone.waiting().isEmpty)
-                #expect(try phone.row("n1")?.failure == nil)
-                #expect(try server.note("n1")?.title == "Mac")
+                #expect(try mac.note("n1") == nil)
+                #expect(try mac.waiting().isEmpty)
             }
         }
 

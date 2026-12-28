@@ -148,8 +148,7 @@ extension Scenarios {
                     default: try await device.sync()
                     }
                     if Bool.random(using: &random) {
-                        // A deletion of a note edited elsewhere is let go.
-                        do { try device.save() } catch Database.Failure.localMergeConflict { device.app.rollback() }
+                        try device.save()
                     }
 
                     let shown: [Note] = try ids.compactMap { (id: String) throws -> Note? in try device.note(id) }

@@ -18,15 +18,13 @@ struct SeededGenerator: RandomNumberGenerator {
 
 extension TestDevice {
     /// Settles every note whose merge waits for the app, as an app that keeps edits over deletions does: an edit the
-    /// server deleted is restored, and a deletion the server edited is taken back for the server's version.
+    /// server deleted is restored.
     func resolve() throws {
         for row: Database.Row in try rows() where row.failure != nil {
             let id: String = row.id
             switch row.failure {
             case .deletedOnServer?:
                 if let restored: Note = try note(id) { try insert(restored) }
-            case .localMergeConflict?:
-                if let theirs: Data = row.theirs { try insert(try JSONBDecoder().decode(Note.self, from: theirs)) }
             default:
                 Issue.record("Note \(id) has a failure no scenario expects: \(String(describing: row.failure))")
             }
@@ -129,15 +127,8 @@ extension Scenarios {
                     try device.edit(note: id) { $0.likes.rawValue += 1 }
                     trace.append("\(step): device \(index) likes \(id)")
                 case .delete:
-                    do {
-                        try device.delete(note: id)
-                        trace.append("\(step): device \(index) deletes \(id)")
-                    } catch Database.Failure.localMergeConflict {
-                        // A draft held here checked the note out before a newer version arrived, and deleting it
-                        // would lose that version's edit: the app gives up its drafts.
-                        device.app.rollback()
-                        trace.append("\(step): device \(index) cannot delete \(id) over a newer edit and drops its drafts")
-                    }
+                    try device.delete(note: id)
+                    trace.append("\(step): device \(index) deletes \(id)")
                 case .resolve:
                     try device.resolve()
                     trace.append("\(step): device \(index) resolves")
