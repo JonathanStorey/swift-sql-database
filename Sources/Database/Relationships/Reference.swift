@@ -87,7 +87,7 @@ public struct Reference<Target: Identifiable> where Target.ID: Codable {
     }
 
     /// The value this refers to, when its value was fetched `including:` this property, and otherwise nil:
-    /// ``Database/Context/fetch(_:)`` reads it.
+    /// ``Database/Context/fetch(_:including:)`` reads it.
     public var wrappedValue: Target? {
         Database.Relationship.Scope.current?.read.append(self)
         return included?.first

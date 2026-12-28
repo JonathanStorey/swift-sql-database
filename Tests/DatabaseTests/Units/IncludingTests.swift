@@ -2,7 +2,7 @@ import Foundation
 @testable import Database
 import Testing
 
-/// `fetch(_:id:including:)`: a value fetched with the values its relationships refer to.
+/// `including:`, on each fetch that takes it: values fetched with the values its relationships refer to.
 @Suite struct IncludingTests {
     typealias Author = ReferencesTests.Author
     typealias Book = ReferencesTests.Book
@@ -94,6 +94,66 @@ import Testing
         #expect(holder?.passport?.id == 9 && holder?.passport?.owner == nil)
         let passport: Passport? = context.fetch(Passport.self, id: 9, including: \.owner)
         #expect(passport?.owner?.id == 1 && passport?.owner?.passport == nil)
+    }
+
+    // MARK: Lists
+
+    @Test(arguments: [false, true]) func aListReadsWhatEachRefersTo(isSaved: Bool) throws {
+        let other: Book = Book(title: "Persuasion")
+        let alone: Book = Book(title: "Sanditon")
+        context.insert([other, alone])
+        context.insert(Author(id: 1, name: "Ann"), into: other.author)
+        context.insert(Tag(id: "short"), into: other.tags)
+        if isSaved { try context.save() }
+        let byTitle: [SortDescriptor<Book>] = [SortDescriptor(\.title)]
+        let books: [Book] = context.fetch(Book.self, sortedBy: byTitle, including: \.author, \.tags)
+        #expect(books.map(\.title) == ["Emma", "Persuasion", "Sanditon"])
+        #expect(books.map(\.author?.name) == ["Ann", "Ann", nil])
+        #expect(books.map { (book: Book) -> [String] in book.tags.map(\.id) } == [["fiction", "classic"], ["short"], []])
+        // As an array, with a predicate and a limit, and with one of Foundation's own.
+        let shown: [PartialKeyPath<Book>] = [\.author, \.tags]
+        #expect(context.fetch(Book.self, where: #Predicate { $0.title != "Sanditon" }, sortedBy: byTitle, limit: 1, including: shown) == [books[0]])
+        let foundation: Predicate<Book> = Foundation.Predicate<Book> { PredicateExpressions.build_Equal(lhs: PredicateExpressions.build_KeyPath(root: PredicateExpressions.build_Arg($0), keyPath: \.title), rhs: PredicateExpressions.build_Arg("Persuasion")) }
+        #expect(context.fetch(Book.self, where: foundation, including: \.author, \.tags) == [books[1]])
+        #expect(context.fetch(Book.self, where: foundation, including: shown) == [books[1]])
+        // A predicate through the relationship it includes.
+        #expect(context.fetch(Book.self, where: #Predicate { $0.author == nil }, including: \.author) == [alone])
+        // Nothing named, or nothing found.
+        #expect(context.fetch(Book.self, sortedBy: byTitle) == [book, other, alone])
+        #expect(context.fetch(Book.self, where: #Predicate { $0.title == "None" }, including: \.author).isEmpty)
+    }
+
+    /// Few are read one by one, and more in one statement.
+    @Test(arguments: [1, 4, 5, 40]) func aListOfAnyNumber(count: Int) throws {
+        let books: [Book] = (0..<count).map { (index: Int) -> Book in Book(title: "\(index)") }
+        for (index, book): (Int, Book) in books.enumerated() {
+            context.insert(book)
+            context.insert(Author(id: index + 10, name: "\(index)"), into: book.author)
+            // Some saved, some drafts.
+            if index == count / 2 { try context.save() }
+        }
+        let found: [Book] = context.fetch(Book.self, where: #Predicate { $0.title != "Emma" }, including: \.author)
+        #expect(found.count == count && found.allSatisfy { (book: Book) -> Bool in book.author?.name == book.title })
+        let ann: Author = try #require(context.fetch(Author.self, id: 1))
+        context.insert(books, into: ann.books)
+        #expect(context.fetch(Author.self, id: 1, including: \.books)?.books.map(\.title) == ["Emma"] + books.map(\.title))
+    }
+
+    // MARK: Relationships
+
+    @Test func aRelationshipReadsTheNextLevel() throws {
+        let author: Author? = context.fetch(book.author, including: \.books)
+        #expect(author?.name == "Ann" && author?.books.map(\.id) == [book.id])
+        let tags: [Tag] = context.fetch(book.tags, including: \.books)
+        #expect(tags.map(\.id) == ["fiction", "classic"] && tags.allSatisfy { (tag: Tag) -> Bool in tag.books.map(\.id) == [book.id] })
+        let shown: [PartialKeyPath<Tag>] = [\.books]
+        #expect(context.fetch(book.tags, including: shown) == tags)
+        #expect(context.fetch(book.author, including: [\.books]) == author)
+        // From a value that is included, and from one no context knows.
+        let full: Book = try fetch(\.author)
+        #expect(context.fetch(full.author, including: \.books) == author)
+        let new: Book = Book(title: "New")
+        #expect(context.fetch(new.tags, including: \.books).isEmpty)
     }
 
     // MARK: What it leaves as it was

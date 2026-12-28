@@ -360,7 +360,7 @@ import Versioning
         #expect(context.fetch(bob.books) == [books[2], books[0]])
         context.removeAll(from: ann.books)
         try context.save()
-        #expect(context.fetch(\.author, of: books) == [books[0].id: bob, books[2].id: bob])
+        #expect(context.fetch(Book.self, sortedBy: [SortDescriptor(\.title)], including: \.author).map(\.author) == [bob, nil, bob])
         #expect(context.fetchCount(Book.self) == 3)
         #expect(try Self.relationships(database).count == 2)
     }
@@ -647,7 +647,7 @@ import Versioning
         context.insert(Book(id: book.id, title: "Emma, revised"))
         let author: Author = try #require(context.fetch(Author.self, id: 1))
         #expect(context.fetch(author.books).map(\.title) == ["Emma, revised"])
-        #expect(context.fetch(\.books, of: [author])[1]?.map(\.title) == ["Emma, revised"])
+        #expect(context.fetch(Author.self, including: \.books).first?.books.map(\.title) == ["Emma, revised"])
         // What it returns knows its own relationships.
         let first: Book = try #require(context.fetch(author.books).first)
         #expect(context.fetch(first.author)?.id == 1)
@@ -665,21 +665,12 @@ import Versioning
             // Some saved, some drafts.
             if index == 9 { try context.save() }
         }
-        let authors: [Book.ID: Author] = context.fetch(\.author, of: books)
-        let tagged: [Book.ID: [Tag]] = context.fetch(\.tags, of: books)
-        #expect(authors.count == 15)
-        #expect(tagged.count == 20)
-        for book: Book in books {
-            #expect(authors[book.id] == context.fetch(book.author))
-            #expect(tagged[book.id] == context.fetch(book.tags))
+        let found: [Book] = context.fetch(Book.self, including: \.author, \.tags)
+        #expect(found.count == 20 && found.filter { (book: Book) -> Bool in book.author != nil }.count == 15)
+        for book: Book in found {
+            #expect(book.author == context.fetch(book.author))
+            #expect(book.tags == context.fetch(book.tags))
         }
-        #expect(context.fetch(\.author, of: [Book]()).isEmpty)
-        #expect(context.fetch(\.tags, of: [books[3], books[3]]) == [books[3].id: Array(tags.prefix(3))])
-        // One not inserted yet refers to none, among others or alone.
-        let new: Book = Book(title: "New")
-        #expect(context.fetch(\.author, of: [new, books[0]]) == context.fetch(\.author, of: [books[0]]))
-        #expect(context.fetch(\.tags, of: [new, books[3]]) == [new.id: [], books[3].id: Array(tags.prefix(3))])
-        #expect(context.fetch(\.tags, of: [new]) == [new.id: []])
     }
 
     /// Past every size of the query that reads values by id.
@@ -693,8 +684,8 @@ import Versioning
         try context.save()
         #expect(context.fetch(first.follows).map(\.id) == people.map(\.id))
         #expect(context.fetchCount(first.follows) == count)
-        let followers: [Int: [Person]] = context.fetch(\.followers, of: people)
-        #expect(followers.count == count && followers.values.allSatisfy { (followers: [Person]) -> Bool in followers == [first] })
+        let followed: [Person] = context.fetch(Person.self, where: #Predicate { $0.id > 0 }, including: \.followers)
+        #expect(followed.count == count && followed.allSatisfy { (person: Person) -> Bool in person.followers == [first] })
     }
 
     struct Seat: Codable, Equatable, Identifiable, Sendable {
@@ -767,7 +758,7 @@ import Versioning
         #expect(context.fetch(author.books) == [book])
         context.insert(Tag(id: "new"), into: reopened.tags)
         try context.save()
-        #expect(context.fetch(\.tags, of: [reopened])[book.id]?.map(\.id) == ["fiction", "short", "funny", "classic", "new"])
+        #expect(context.fetch(Book.self, including: \.tags).first?.tags.map(\.id) == ["fiction", "short", "funny", "classic", "new"])
         #expect(try Self.relationships(database).count == 6)
     }
 
@@ -831,7 +822,7 @@ import Versioning
         #expect(Set(first.fetch(shared.tags).map(\.id)).count == 200)
         // The book they fought over is on one list, the one it says.
         let author: Author = try #require(first.fetch(shared.author) as Author?)
-        #expect(first.fetch(\.books, of: [ann, bob]).filter { $0.value.contains(shared) }.keys.map { $0 } == [author.id])
+        #expect(first.fetch(Author.self, including: \.books).filter { $0.books.contains(shared) }.map(\.id) == [author.id])
         // Each save leaves one link of the shared book, so 200 books, 200 tags and that one.
         #expect(try Self.relationships(database).count == 401)
     }
@@ -889,8 +880,8 @@ import Versioning
                 context.rollback()
                 (written, tagged) = saved
             }
-            let byAuthor: [Int: [Book]] = context.fetch(\.books, of: authors)
-            let onBook: [UUID: [Tag]] = context.fetch(\.tags, of: books)
+            let byAuthor: [Int: [Book]] = Dictionary(uniqueKeysWithValues: context.fetch(Author.self, including: \.books).map { (author: Author) -> (Int, [Book]) in (author.id, author.books) })
+            let onBook: [UUID: [Tag]] = Dictionary(uniqueKeysWithValues: context.fetch(Book.self, including: \.tags).map { (book: Book) -> (UUID, [Tag]) in (book.id, book.tags) })
             for author: Int in 0..<2 {
                 let expected: [Book] = written.filter { $0.author == author }.map { books[$0.book] }
                 #expect(byAuthor[authors[author].id] == expected)

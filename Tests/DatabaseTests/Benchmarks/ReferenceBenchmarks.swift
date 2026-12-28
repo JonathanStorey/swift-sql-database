@@ -169,8 +169,8 @@ extension Benchmarks {
             let fetch: Double = Benchmark.nanoseconds(3) { for owner: Owner in sample { found += context.fetch(owner.items).count } }
             #expect(found == 5 * 3 * sample.count * size)
             Benchmark.check("\(name): fetch(owner.items), per value", nanoseconds: fetch / each)
-            let together: Double = Benchmark.nanoseconds(3) { found += context.fetch(\.items, of: Array(sample)).count }
-            Benchmark.check("\(name): fetch(\\.items, of: owners), per value", nanoseconds: together / each)
+            let together: Double = Benchmark.nanoseconds(3) { found += context.fetch(Owner.self, limit: sample.count, including: \.items).count }
+            Benchmark.check("\(name): fetch(Owner.self, including: \\.items), per value", nanoseconds: together / each)
             let including: Double = Benchmark.nanoseconds(3) { for owner: Owner in sample { found += context.fetch(Owner.self, id: owner.id, including: \.items)?.items.count ?? 0 } }
             Benchmark.check("\(name): fetch(Owner.self, id:, including: \\.items), per value", nanoseconds: including / each)
             let counted: Double = Benchmark.nanoseconds(3) { for owner: Owner in sample { found += context.fetchCount(owner.items) } }
@@ -180,8 +180,11 @@ extension Benchmarks {
             let rows: [Item] = stride(from: 0, to: count, by: count / 100).map { (index: Int) -> Item in items[index] }
             let one: Double = Benchmark.nanoseconds(10) { for row: Item in rows where context.fetch(row.owner) != nil { found += 1 } }
             Benchmark.check("\(name): 100 owners, fetch(item.owner) each", nanoseconds: one)
-            let all: Double = Benchmark.nanoseconds(10) { found += context.fetch(\.owner, of: rows).count }
-            Benchmark.check("\(name): 100 owners, fetch(\\.owner, of: items)", nanoseconds: all)
+            let ids: [UUID] = rows.map(\.id)
+            let listed: Double = Benchmark.nanoseconds(10) { found += context.fetch(Item.self, where: #Predicate { ids.contains($0.id) }).count }
+            Benchmark.check("\(name): 100 items, fetch(Item.self)", nanoseconds: listed)
+            let all: Double = Benchmark.nanoseconds(10) { found += context.fetch(Item.self, where: #Predicate { ids.contains($0.id) }, including: \.owner).count }
+            Benchmark.check("\(name): 100 items, fetch(Item.self, including: \\.owner)", nanoseconds: all)
         }
 
         /// Its articles go with it.

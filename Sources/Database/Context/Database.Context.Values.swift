@@ -27,7 +27,7 @@ extension Database.Context {
     /// Lists and counts reuse pending server merges in memory until the container commits. Drafts take priority.
     ///
     /// `predicate` can read through a relationship, as `$0.author?.name == "Ann"` or `$0.tags.contains(fiction)`, where it finds
-    /// what ``fetch(_:)`` of the relationship shows. A value compared with one there is compared by its id alone. What it tests of the
+    /// what ``fetch(_:including:)`` of the relationship shows. A value compared with one there is compared by its id alone. What it tests of the
     /// other type is indexed too, as below. A value's own id, as in `$0.id == id` or `ids.contains($0.id)`, finds its row directly.
     ///
     /// The second fetch of a shape in a launch, the same stored values tested for equality, the same sort, and with
@@ -41,19 +41,41 @@ extension Database.Context {
     /// It traps as ``fetch(_:id:)`` does. It also traps, with the reason, when the database cannot run `predicate` or a descriptor
     /// of `sort` exactly as Swift does, such as one that reads a computed property or sorts by an enum, or when `limit` is
     /// negative. Those are programmer errors, so the first run of the fetch shows them, not a list that is quietly wrong.
+    ///
+    /// Each value comes with the values `properties` of it refer to, read together, so an author of many books is read once:
+    ///
+    ///     let books: [Book] = context.fetch(Book.self, sortedBy: [SortDescriptor(\.title)], limit: 50, including: \.author, \.tags)
+    ///     let name: String? = books.first?.author?.name
+    ///
+    /// ``fetch(_:id:including:)`` tells what they read.
     public func fetch<T: Codable & Identifiable>(
-        _ type: T.Type, where predicate: Predicate<Fields<T>>? = nil, sortedBy sort: [SortDescriptor<T>] = [], limit: Int? = nil
+        _ type: T.Type, where predicate: Predicate<Fields<T>>? = nil, sortedBy sort: [SortDescriptor<T>] = [], limit: Int? = nil, including properties: PartialKeyPath<T>...
     ) -> [T] where T.ID: Encodable {
-        fetch(type, where: predicate.map { (predicate: Predicate<Fields<T>>) -> Translation in { (isPage: Bool, types: [String: Database.Schema]) throws -> PredicateSQL in try PredicateSQL(predicate, on: Database.Connection.document, isPage: isPage, types: types) } }, sortedBy: sort, limit: limit)
+        fetch(type, where: predicate, sortedBy: sort, limit: limit, including: properties)
     }
 
-    /// As ``fetch(_:where:sortedBy:limit:)``, for a predicate of Foundation's own, such as `#Predicate<Note> { … }`, whose type is not
+    /// As ``fetch(_:where:sortedBy:limit:including:)`` with the properties one by one, for a list of them kept elsewhere.
+    public func fetch<T: Codable & Identifiable>(
+        _ type: T.Type, where predicate: Predicate<Fields<T>>? = nil, sortedBy sort: [SortDescriptor<T>] = [], limit: Int? = nil, including properties: [PartialKeyPath<T>]
+    ) -> [T] where T.ID: Encodable {
+        fetch(type, where: predicate.map { (predicate: Predicate<Fields<T>>) -> Translation in { (isPage: Bool, types: [String: Database.Schema]) throws -> PredicateSQL in try PredicateSQL(predicate, on: Database.Connection.document, isPage: isPage, types: types) } }, sortedBy: sort, limit: limit, including: properties)
+    }
+
+    /// As ``fetch(_:where:sortedBy:limit:including:)``, for a predicate of Foundation's own, such as `#Predicate<Note> { … }`, whose type is not
     /// isolated to an actor.
     @_disfavoredOverload
     public func fetch<T: Codable & Identifiable>(
-        _ type: T.Type, where predicate: Predicate<T>?, sortedBy sort: [SortDescriptor<T>] = [], limit: Int? = nil
+        _ type: T.Type, where predicate: Predicate<T>?, sortedBy sort: [SortDescriptor<T>] = [], limit: Int? = nil, including properties: PartialKeyPath<T>...
     ) -> [T] where T.ID: Encodable {
-        fetch(type, where: predicate.map { (predicate: Predicate<T>) -> Translation in { (isPage: Bool, types: [String: Database.Schema]) throws -> PredicateSQL in try PredicateSQL(predicate, on: Database.Connection.document, isPage: isPage, types: types) } }, sortedBy: sort, limit: limit)
+        fetch(type, where: predicate, sortedBy: sort, limit: limit, including: properties)
+    }
+
+    /// As ``fetch(_:where:sortedBy:limit:including:)`` with the properties one by one, for a predicate of Foundation's own.
+    @_disfavoredOverload
+    public func fetch<T: Codable & Identifiable>(
+        _ type: T.Type, where predicate: Predicate<T>?, sortedBy sort: [SortDescriptor<T>] = [], limit: Int? = nil, including properties: [PartialKeyPath<T>]
+    ) -> [T] where T.ID: Encodable {
+        fetch(type, where: predicate.map { (predicate: Predicate<T>) -> Translation in { (isPage: Bool, types: [String: Database.Schema]) throws -> PredicateSQL in try PredicateSQL(predicate, on: Database.Connection.document, isPage: isPage, types: types) } }, sortedBy: sort, limit: limit, including: properties)
     }
 
     /// A predicate as SQL, for a query that is sorted and limited or not, by the types the context knows.
@@ -68,7 +90,7 @@ extension Database.Context {
         })
     }
 
-    private func fetch<T: Codable & Identifiable>(_ type: T.Type, where predicate: Translation?, sortedBy sort: [SortDescriptor<T>], limit: Int?) -> [T] where T.ID: Encodable {
+    private func fetch<T: Codable & Identifiable>(_ type: T.Type, where predicate: Translation?, sortedBy sort: [SortDescriptor<T>], limit: Int?, including properties: [PartialKeyPath<T>]) -> [T] where T.ID: Encodable {
         read { () throws -> [T] in
             // SQLite reads a negative limit as none, where `prefix(_:)` traps: neither is what a caller meant.
             if let limit, limit < 0 {
@@ -95,6 +117,7 @@ extension Database.Context {
                     let isFar: Bool = try Database.Relationship.Scope.$current.withValue(scope) { () throws -> Bool in
                         try Self.forEachValue(of: type, in: schema.table, where: condition, orderedBy: order, limit: limit, drafts: &drafts) { (_: Database.Row.ID, value: T) -> Void in values.append(value) }
                     }
+                    try include(properties, in: values, drafts: &drafts)
                     return (values, isFar)
                 }
             }
@@ -111,7 +134,7 @@ extension Database.Context {
     /// The second count of a shape in a launch asks for the index it reads through, as a list fetch does: the values it
     /// tests for equality, then the first value it orders. A list fetch's index that begins with those serves it.
     ///
-    /// It traps as ``fetch(_:where:sortedBy:limit:)`` does.
+    /// It traps as ``fetch(_:where:sortedBy:limit:including:)`` does.
     public func fetchCount<T: Codable & Identifiable>(_ type: T.Type, where predicate: Predicate<Fields<T>>? = nil) -> Int where T.ID: Encodable {
         fetchCount(type, where: predicate.map { (predicate: Predicate<Fields<T>>) -> Translation in { (isPage: Bool, types: [String: Database.Schema]) throws -> PredicateSQL in try PredicateSQL(predicate, on: Database.Connection.document, isPage: isPage, types: types) } })
     }
@@ -125,7 +148,7 @@ extension Database.Context {
 
     private func fetchCount<T: Codable & Identifiable>(_ type: T.Type, where predicate: Translation?) -> Int where T.ID: Encodable {
         read { () throws -> Int in
-            // As in `fetch(_:where:sortedBy:limit:)`.
+            // As in `fetch(_:where:sortedBy:limit:including:)`.
             let condition: PredicateSQL? = try translate(predicate, of: type)
             let table: String = Database.tableName(for: type)
             requestIndexes(on: table, for: condition)
@@ -538,22 +561,20 @@ extension Database.Context {
     }
 
     /// Runs `body` on each value of `type` a context shows in `table` whose id is one of `ids`, as a relationship holds them, in their
-    /// order and with the id's place, or on nil for one it does not show.
+    /// order and with the id's place, or on nil for one it does not show. `body` checks that a value has that id.
     ///
     ///     try drafts.forEachValue(of: Tag.self, ids: ["fiction", "classic"], in: "Tag") { (_: Int, tag: Tag?) in … }
     ///
     /// One statement, bound and stepped once for each: faster than one query for all of them, which would keep their order and
     /// find each again by its id.
-    static func forEachValue<T: Decodable & Identifiable>(of type: T.Type, ids: [String], in table: String, drafts: inout Database.Connection, _ body: (Int, T?) -> Void) throws where T.ID: Encodable {
+    static func forEachValue<T: Decodable>(of type: T.Type, ids: [String], in table: String, drafts: inout Database.Connection, _ body: (Int, T?) -> Void) throws {
         let decoder: JSONBDecoder = JSONBDecoder(assetsDirectory: drafts.assetsDirectory)
         let scope: Database.Relationship.Scope? = Database.Relationship.Scope.current
         try forEachRow(ids: ids, in: table, selecting: Database.Connection.document, drafts: &drafts) { (index: Int, row: OpaquePointer?) -> Void in
             scope?.value?.id = ids[index]
             // As in `forEachValue(of:in:where:orderedBy:limit:_:)`.
-            guard let row, let bytes: UnsafeRawPointer = UnsafeRawPointer(bitPattern: Int(bitPattern: sqlite3_column_blob(row, 0))),
-                  let value: T = try? decoder.decode(type, from: UnsafeRawBufferPointer(start: bytes, count: Int(sqlite3_column_bytes(row, 0)))),
-                  (try? Database.Row.ID(id: value.id)) == ids[index] else { return body(index, nil) }
-            body(index, value)
+            guard let row, let bytes: UnsafeRawPointer = UnsafeRawPointer(bitPattern: Int(bitPattern: sqlite3_column_blob(row, 0))) else { return body(index, nil) }
+            body(index, try? decoder.decode(type, from: UnsafeRawBufferPointer(start: bytes, count: Int(sqlite3_column_bytes(row, 0)))))
         }
     }
 

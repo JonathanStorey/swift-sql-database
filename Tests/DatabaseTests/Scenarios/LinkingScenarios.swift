@@ -49,9 +49,9 @@ extension TestDevice {
     /// What the app sees of every film: `"f1": "shelf: genre genre"`, having checked that the shelves and the genres show the
     /// same from their side, one at a time and all at once.
     func films() throws -> [String: String] {
-        let films: [LinkedFilm] = app.fetch(LinkedFilm.self)
-        let shelves: [String: LinkedShelf] = app.fetch(\.shelf, of: films)
-        let genres: [String: [LinkedGenre]] = app.fetch(\.genres, of: films)
+        let films: [LinkedFilm] = app.fetch(LinkedFilm.self, including: \.shelf, \.genres)
+        let shelves: [String: LinkedShelf] = Dictionary(uniqueKeysWithValues: films.compactMap { (film: LinkedFilm) -> (String, LinkedShelf)? in film.shelf.map { (shelf: LinkedShelf) -> (String, LinkedShelf) in (film.id, shelf) } })
+        let genres: [String: [LinkedGenre]] = Dictionary(uniqueKeysWithValues: films.map { (film: LinkedFilm) -> (String, [LinkedGenre]) in (film.id, film.genres) })
         var onShelves: Set<String> = []
         for shelf: LinkedShelf in app.fetch(LinkedShelf.self) {
             let held: [LinkedFilm] = app.fetch(shelf.films)

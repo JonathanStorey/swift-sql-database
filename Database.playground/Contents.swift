@@ -273,8 +273,8 @@ let byJane: [Book] = step("Find books by the author's name") { context.fetch(Boo
 check(byJane.map(\.title) == ["Emma"], "It finds Emma")
 let tagged: [Book] = step("Find books with a tag") { context.fetch(Book.self, where: #Predicate { $0.tags.contains(fiction) }) }
 check(tagged.map(\.title) == ["Emma"], "It finds Emma")
-let authors: [Book.ID: Author] = step("Fetch the authors of many books together") { context.fetch(\.author, of: [emma] + long) }
-check(authors.count == 1, "Only one of the 11 has an author")
+let written: [Book] = step("Fetch every book with its author") { context.fetch(Book.self, including: \.author) }.filter { $0.author != nil }
+check(written.map(\.author?.name) == ["Jane"], "Only Emma has an author, and it is there to read")
 
 //: ## 5. Delete rules
 
