@@ -109,7 +109,7 @@ import Versioning
         }
     }
 
-    @Test func onlyASaveIsTold() async throws {
+    @Test func aListIsToldOnlyOfASave() async throws {
         let database: Database = try Database()
         let context: Database.Context = database.mainContext
         let other: Database.Context = Database.Context(database)
@@ -121,9 +121,7 @@ import Versioning
         let elsewhere: Watch = try Watch { _ = other.fetch(Note.self) }
         context.insert(Note(id: "n2", title: "A draft"))
         context.delete(Note.self, id: "n1")
-        context.rollback()
         // Saves that write nothing: nothing waits, or what waits changes nothing.
-        try context.save()
         try other.save()
         other.insert(Note(id: "n1", title: "Title"))
         try other.save()

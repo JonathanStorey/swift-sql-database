@@ -358,7 +358,7 @@ what was merged.
 ## SwiftUI
 
 A context is `Observable`. Put the main context in the environment, and any view that reads through it in its `body`
-updates after every save:
+updates after every save and `rollback()`:
 
 ```swift
 struct NoteList: View {
@@ -374,8 +374,21 @@ NoteList().environment(database.mainContext)
 ```
 
 A property wrapper that conforms to `DynamicProperty` and reads the context from the environment updates its view the
-same way. An insert or delete updates no view until it is saved. A save by another process, such as an app extension, is
-not observed.
+same way. A save by another process, such as an app extension, is not observed.
+
+A view that fetches one value by its id also updates as that value is inserted or deleted, before any save. So an editor
+follows each keystroke, while lists, counts and relationships wait for the save:
+
+```swift
+struct NoteTitle: View {
+    @Environment(Database.Context.self) private var context
+    let id: Note.ID
+
+    var body: some View {
+        Text(context.fetch(Note.self, id: id)?.title ?? "")
+    }
+}
+```
 
 ## When a save cannot merge
 

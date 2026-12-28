@@ -94,6 +94,7 @@ extension Database.Context {
     public func fetch<T: Codable & Identifiable>(_ type: T.Type, id: T.ID, including properties: [PartialKeyPath<T>]) -> T? where T.ID: Encodable {
         read { () throws -> T? in
             let key: Database.Row.ID = Database.Row.ID(key: id, of: type)
+            register(id: key)
             return try drafts.connection.withLock { (drafts: inout Database.Connection) throws -> T? in
                 try drafts.snapshot { (drafts: inout Database.Connection) throws -> T? in
                     // As in `fetch(_:id:)`. Nothing else holds it, as in `value(of:key:drafts:)`.
@@ -283,6 +284,7 @@ extension Database.Context {
         } catch {
             preconditionFailure("A context could not keep drafts: \(error)")
         }
+        for value: Encoded in values { notify(id: value.id) }
     }
 
     /// Ends the relationships of the value and property at `source` to `targets`, or to all it
@@ -328,8 +330,10 @@ extension Database.Context {
     }
 
     /// Drafts the deletion of the value at `end`, and all that goes with it: every value a `.cascade` property of it refers to, each by its
-    /// own rules, and every relationship of any of them. What a `.deleteOrphans` property lets go of waits for the save.
-    static func delete(_ end: Database.Relationship.End, drafts: inout Database.Connection) throws {
+    /// own rules, and every relationship of any of them. What a `.deleteOrphans` property lets go of waits for the save. Returns the values
+    /// deleted, `end` first.
+    @discardableResult
+    static func delete(_ end: Database.Relationship.End, drafts: inout Database.Connection) throws -> [Database.Relationship.End] {
         typealias End = Database.Relationship.End
         // In the order found, each followed by those its rules delete.
         var gone: [End] = [end]
@@ -360,6 +364,7 @@ extension Database.Context {
             }
             insert(ours: Database.Row.tombstone, id: end.id, using: schema, drafts: &drafts)
         }
+        return gone
     }
 
     /// Drafts the deletion of each value a `.deleteOrphans` property let go of that nothing refers to, and then of each that only

@@ -34,7 +34,8 @@ extension Database {
     /// Every save that writes the database, from any context, a server's included, reaches the main context: on the main thread,
     /// its drafts merge with what was saved, as ``save()`` would merge them, and then its observers are told. The context is
     /// `Observable`, so a SwiftUI view that reads through it in its `body` shows the latest saved data with the app's own
-    /// edits on top. An insert or delete alone tells no one, nor does another process's save.
+    /// edits on top. An insert or delete tells only what read that one value by its id, as ``fetch(_:id:)`` does, so an editor follows
+    /// each keystroke while a list waits for the save. Another process's save tells no one.
     ///
     ///     @Environment(Database.Context.self) private var context
     ///
@@ -44,7 +45,7 @@ extension Database {
     ///     }
     ///
     /// Any other context's drafts hold still until it saves, which merges them, so background work is never changed midway,
-    /// and it tells its observers nothing.
+    /// and no save tells its observers.
     public final class Context: Observable, Sendable {
         /// The database the context commits to.
         ///
@@ -60,9 +61,11 @@ extension Database {
         /// A draft holds its value in `ours` and the container's value it was made from in `base`. Its connection's `types`
         /// keep each type the app used here, learned once, under the one lock that guards the drafts.
         let drafts: Database
-        /// The observers of what is read through this context, told by ``Context/update()``.
+        /// The observers of what is read through this context, told by ``Context/notify()``.
         let registrar: ObservationRegistrar = ObservationRegistrar()
-        /// What the observers track, for its key path alone: all that is read here, as any of it may change in a save.
+        /// The observers of values read by id, told by ``Context/notify(id:)``: each registrar has those of many ids.
+        let registrars: [ObservationRegistrar] = (0..<256).map { (_: Int) -> ObservationRegistrar in ObservationRegistrar() }
+        /// What the observers track, for its key path alone: all that is read here, as any of it may change in a save or a rollback.
         var saved: Void { registrar.access(self, keyPath: \.saved) }
 
         /// A new, empty context for `container`, separate from its ``Database/mainContext``, as
@@ -180,11 +183,12 @@ extension Database.Context {
         if Thread.isMainThread { container.update() }
     }
 
-    /// Drops every draft waiting in the context, as `ModelContext.rollback()` does.
+    /// Drops every draft waiting in the context, as `ModelContext.rollback()` does, and its views update.
     ///
     /// The drafts are in memory, so this works on a closed database too.
     public func rollback() {
         drafts.connection.withLock { (drafts: inout Database.Connection) -> Void in drafts.removeAll() }
+        notify()
     }
 
     // MARK: Following saves
@@ -194,7 +198,7 @@ extension Database.Context {
     func update() {
         // A draft that cannot be read or merged now stays as it was, and its own save throws the reason.
         try? refresh()
-        registrar.withMutation(of: self, keyPath: \.saved) {}
+        notify()
     }
 
     /// Brings every draft in the context up to date with the container's last commit, keeping the app's edits: every
@@ -258,6 +262,7 @@ extension Database.Context {
         precondition(container.isOpen, "The database is closed.")
         let (id, ours): Encoded = encode(value, using: learn(T.self))
         insert(ours: ours, id: id, as: T.self)
+        notify(id: id)
     }
 
     /// Keeps each of `values` as a draft, in order, as ``insert(_:)`` keeps one, but faster: they are written together.
@@ -279,6 +284,7 @@ extension Database.Context {
         } catch {
             preconditionFailure("A context could not keep drafts: \(error)")
         }
+        for (id, _): Encoded in encoded { notify(id: id) }
     }
 
     /// A value as its draft keeps it: its id and its JSONB.
@@ -322,12 +328,13 @@ extension Database.Context {
         let key: Database.Row.ID = Database.Row.ID(key: id, of: type)
         let schema: Database.Schema = learn(type)
         do {
-            try drafts.connection.withLock { (drafts: inout Database.Connection) throws -> Void in
+            let deleted: [Database.Relationship.End] = try drafts.connection.withLock { (drafts: inout Database.Connection) throws -> [Database.Relationship.End] in
                 // One transaction, as in `insert(_:)` of several.
-                try drafts.snapshot { (drafts: inout Database.Connection) throws -> Void in
+                try drafts.snapshot { (drafts: inout Database.Connection) throws -> [Database.Relationship.End] in
                     try Self.delete(Database.Relationship.End(type: schema.table, id: key), drafts: &drafts)
                 }
             }
+            for end: Database.Relationship.End in deleted { notify(id: end.id) }
         } catch {
             preconditionFailure("A context could not keep drafts: \(error)")
         }
@@ -344,11 +351,15 @@ extension Database.Context {
     /// Fetching never checks out a record. Once inserted or deleted, that ID shows only its draft
     /// until save or rollback. Other IDs continue to follow the container's latest commit.
     ///
+    /// A view that calls it in its `body` updates as the value is inserted or deleted here, before any save, even one that
+    /// was nil.
+    ///
     /// A type with no schema, or an id that cannot encode, is a programmer error and traps. So does a closed database, or a file
     /// that cannot be read, as they do for ``insert(_:)``.
     public func fetch<T: Codable & Identifiable>(_ type: T.Type, id: T.ID) -> T? where T.ID: Encodable {
         read { () throws -> T? in
             let key: Database.Row.ID = Database.Row.ID(key: id, of: type)
+            register(id: key)
             let decoded: T? = try drafts.connection.withLock { (drafts: inout Database.Connection) throws -> T? in try value(of: type, key: key, drafts: &drafts) }
             // A mismatched server envelope must never return another ID.
             return decoded?.id == id ? decoded : nil
@@ -391,6 +402,7 @@ extension Database.Context {
     public func failure<T: Codable & Identifiable>(of type: T.Type, id: T.ID) -> Database.Failure? where T.ID: Encodable {
         read { () throws -> Database.Failure? in
             let key: Database.Row.ID = Database.Row.ID(key: id, of: type)
+            register(id: key)
             return try drafts.connection.withLock { (drafts: inout Database.Connection) throws -> Database.Failure? in
                 let schema: Database.Schema = drafts.types[type]
                 if drafts.changed.contains(schema.table), let failure: Database.Failure = try drafts.fetch(id: key, in: schema.table)?.failure {

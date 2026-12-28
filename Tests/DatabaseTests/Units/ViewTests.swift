@@ -6,7 +6,7 @@ import SwiftUI
 import Testing
 
 /// Views and a property wrapper written as an app writes them, with a plain `import Database`: a context passed through
-/// the environment, read in a `body`, that updates when any context saves.
+/// the environment, read in a `body`, that updates when any context saves, or as the one value it reads is edited.
 @MainActor @Suite(.serialized) struct ViewTests {
     struct Item: Codable, Equatable, Identifiable, Sendable {
         var id: Int
@@ -119,11 +119,15 @@ import Testing
         #expect(log.editor == "Item 1")
         #expect(!log.hasChanges)
 
-        // An edit waits, and shows nowhere, until a save.
+        // An edit shows at once where the item is read by its id, and in the list only once a save comes.
         log.type("Typed")
-        try await Task.sleep(for: .milliseconds(100))
-        window.contentView?.layoutSubtreeIfNeeded()
+        try await update(window) { log.editor == "Typed" }
+        #expect(log.editor == "Typed")
+        #expect(log.list == ["Item 0", "Item 1", "Item 2"])
+        context.rollback()
+        try await update(window) { log.editor == "Item 1" }
         #expect(log.editor == "Item 1")
+        log.type("Typed")
         // Another context's save, on another thread, shows with the edit on top of it, still a draft.
         try await Task.detached {
             let background: Database.Context = Database.Context(database)
