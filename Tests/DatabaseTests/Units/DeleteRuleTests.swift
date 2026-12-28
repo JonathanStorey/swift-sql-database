@@ -522,11 +522,11 @@ import Versioning
     }
 
     @Test func aTypeSaysItsRules() throws {
-        let book: Database.RelationshipProperties = try Database.relationships(of: Book.self)
+        let book: Database.Relationship.Properties = try Database.Relationship.properties(of: Book.self)
         #expect(book.mapValues(\.deleteRule) == ["author": .nullify, "chapters": .cascade, "tags": .deleteOrphans, "cover": .deleteOrphans])
-        #expect(try Database.relationships(of: Folder.self).mapValues(\.deleteRule) == ["folders": .cascade, "parent": .nullify])
-        #expect(try Database.relationships(of: Person.self).mapValues(\.deleteRule) == ["passport": .cascade])
-        #expect(try Database.relationships(of: Mixed.self).mapValues(\.deleteRule) == ["plain": .nullify, "tags": .deleteOrphans])
+        #expect(try Database.Relationship.properties(of: Folder.self).mapValues(\.deleteRule) == ["folders": .cascade, "parent": .nullify])
+        #expect(try Database.Relationship.properties(of: Person.self).mapValues(\.deleteRule) == ["passport": .cascade])
+        #expect(try Database.Relationship.properties(of: Mixed.self).mapValues(\.deleteRule) == ["plain": .nullify, "tags": .deleteOrphans])
     }
 
     struct Label: Codable, Identifiable, Sendable { var id: String }
@@ -570,7 +570,7 @@ import Versioning
     /// Only a value with one owner may go with it.
     @Test func cascadeNeedsOneOwner() throws {
         for type: any Decodable.Type in [Shared.self, Many.self] {
-            let error: DatabaseError? = #expect(throws: DatabaseError.self) { _ = try Database.relationships(of: type) }
+            let error: DatabaseError? = #expect(throws: DatabaseError.self) { _ = try Database.Relationship.properties(of: type) }
             #expect(error?.message.contains("must belong to one") == true)
         }
     }

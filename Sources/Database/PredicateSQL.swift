@@ -50,6 +50,8 @@ struct PredicateSQL {
     fileprivate(set) var arguments: [any Sendable] = []
     /// The predicate's input type, such as `Note`, which each error names.
     private let input: Any.Type
+    /// The types the context knows, the input's and all it refers to among them, whose relationships the predicate can read.
+    private let types: [String: Database.Schema]
     /// Where each variable's value is.
     fileprivate var scopes: [PredicateExpressions.VariableID: Scope] = [:]
     /// How many lists' elements are open, naming the next one's `e<depth>`.
@@ -74,17 +76,17 @@ struct PredicateSQL {
     /// again opens every row to do so.
     private(set) var testsValue: Bool = false
     /// For an `||` with ``alternatives``, how `condition` spells it, to search their indexes, and how it is spelled to test each value
-    /// read some other way instead: see ``Database/Connection/way(through:where:orderedBy:limit:isCount:)``.
+    /// read some other way instead: see ``Database/Context/way(through:where:orderedBy:limit:isCount:drafts:)``.
     private var page: (searched: String, walked: String)? = nil
-    /// Each type the predicate reads through a relationship, once for each test it makes of it, with the columns of the index that
+    /// The table of each type the predicate reads through a relationship, once for each test it makes of it, with the columns of the index that
     /// serves the test.
-    private(set) var related: [(type: any Codable.Type, columns: [String])] = []
+    private(set) var related: [(table: String, columns: [String])] = []
     /// The queries for the related values that meet a test, each of their ids as a relationship holds them, which `condition` reads as
     /// `found0` and on. A query names each once, however many times it spells the condition.
     private(set) var found: [String] = []
     /// Each test of the predicate's own relationships, as `condition` spells it, which lists every value that meets it first, with that
     /// list's query, and as it can be spelled instead, to test each value a query comes to: see
-    /// ``Database/Connection/way(through:where:orderedBy:limit:isCount:)``. One `isWhole` lists from every relationship of the property, as
+    /// ``Database/Context/way(through:where:orderedBy:limit:isCount:drafts:)``. One `isWhole` lists from every relationship of the property, as
     /// nothing says which could meet it.
     private(set) var choices: [(listed: String, list: String, tested: String, isWhole: Bool)] = []
     /// The variable whose stored values an index can keep: the predicate's own, or inside a relationship's test the related
@@ -108,21 +110,22 @@ struct PredicateSQL {
     /// must not be one of `json_each`'s columns, such as `value`, which a list's subquery would read instead.
     ///
     /// `isPage` says that the query is sorted and limited. An `||` can then be tested along the sort's index too, which stops at the
-    /// limit: see ``walking``.
+    /// limit: see ``walking``. `types` are those the context knows, `Input` among them.
     ///
     /// - Throws: A ``DatabaseError`` naming the first part SQLite cannot run as Swift does.
-    init<Input: Decodable>(_ predicate: Predicate<Input>, on document: String, isPage: Bool = false) throws {
-        try self.init(predicate.expression, of: predicate.variable.key, as: Input.self, on: document, isPage: isPage)
+    init<Input: Decodable>(_ predicate: Predicate<Input>, on document: String, isPage: Bool = false, types: [String: Database.Schema]) throws {
+        try self.init(predicate.expression, of: predicate.variable.key, as: Input.self, on: document, isPage: isPage, types: types)
     }
 
     /// As ``init(_:on:isPage:)``, for a predicate that reads its value through ``Fields``.
-    init<Input: Decodable>(_ predicate: Predicate<Fields<Input>>, on document: String, isPage: Bool = false) throws {
-        try self.init(predicate.expression, of: predicate.variable.key, as: Input.self, on: document, isPage: isPage)
+    init<Input: Decodable>(_ predicate: Predicate<Fields<Input>>, on document: String, isPage: Bool = false, types: [String: Database.Schema]) throws {
+        try self.init(predicate.expression, of: predicate.variable.key, as: Input.self, on: document, isPage: isPage, types: types)
     }
 
     /// `expression`, a predicate's own, which reads its value, of `type`, as `variable`.
-    private init<Input: Decodable>(_ expression: Any, of variable: PredicateExpressions.VariableID, as type: Input.Type, on document: String, isPage: Bool) throws {
+    private init<Input: Decodable>(_ expression: Any, of variable: PredicateExpressions.VariableID, as type: Input.Type, on document: String, isPage: Bool, types: [String: Database.Schema]) throws {
         input = type
+        self.types = types
         self.isPage = isPage
         self.variable = variable
         scopes[variable] = Scope(
@@ -185,6 +188,7 @@ extension PredicateSQL {
         self.condition = condition
         self.arguments = arguments
         input = Database.Row.ID.self
+        types = [:]
         variable = nil
     }
 }
@@ -205,9 +209,9 @@ extension PredicateSQL {
         let level: Int
     }
 
-    /// A relationship an expression reads: the type it is of, the property and its other side, the type it refers to, and the SQL of
-    /// the id of the value it is of, with that value's ``Scope/level``.
-    fileprivate typealias Relation = (type: any Codable.Type, side: Database.Side, inverse: Database.Side?, target: any Codable.Type, id: String, level: Int)
+    /// A relationship an expression reads: the property and its other side, the table of the type it refers to, and the SQL of the id
+    /// of the value it is of, with that value's ``Scope/level``.
+    fileprivate typealias Relation = (side: Database.Relationship.Side, inverse: Database.Relationship.Side?, target: String, id: String, level: Int)
 
     /// A stored value an expression reads: the variable it starts from, and the key path from that variable's value.
     fileprivate typealias Read = (variable: PredicateExpressions.VariableID, keyPath: AnyKeyPath)
@@ -606,71 +610,42 @@ extension PredicateSQL {
     /// or, for ``Purpose/value``, the one value read.
     fileprivate typealias RelatedTest = (inout PredicateSQL, String) throws -> [String]
 
-    /// The relationship at a key path, of a value of the first type, without where in a query the value is.
-    private typealias Property = (type: any Codable.Type, side: Database.Side, inverse: Database.Side?, target: any Codable.Type)
+    /// What a key path from a whole value reads: a relationship, by its type's table and its property, the value's id, or anything else.
+    private enum Kind { case relationship(table: String, property: String), id, other }
 
-    /// What a key path from a whole value reads.
-    private enum Kind { case relationship(Property), id, other }
-
-    /// A ``Kind`` as ``kinds`` keeps it, for any thread to read: a relationship by its sides, as its types are the key path's own.
-    private enum Found: Sendable { case relationship(side: Database.Side, inverse: Database.Side?), id, other }
-
-    /// What each key path looked up so far reads. For a relationship each lookup makes placeholders of both types, which costs more
-    /// than many queries, and what it finds never changes.
-    private static let kinds: Mutex<[AnyKeyPath: Found]> = Mutex([:])
-
-    /// `found` for `keyPath`, with the types a relationship is between read from the key path: its root, and the type its value
-    /// refers to. Read where the predicate is, as the types may be used only there.
-    private static func kind(_ found: Found, of keyPath: AnyKeyPath) -> Kind {
-        switch found {
-        case .id: return .id
-        case .other: return .other
-        case .relationship(let side, let inverse):
-            let value: Any.Type = Self.unwrapped(Swift.type(of: keyPath).valueType)
-            guard let type: any Codable.Type = Swift.type(of: keyPath).rootType as? any Codable.Type,
-                  let target: any Codable.Type = ((value as? any ArrayType.Type)?.elementType ?? value) as? any Codable.Type else { return .other }
-            return .relationship((type: type, side: side, inverse: inverse, target: target))
-        }
-    }
+    /// What each key path looked up so far reads. Each lookup of a relationship makes a placeholder, which costs more than many
+    /// queries, and what it finds never changes.
+    private static let kinds: Mutex<[AnyKeyPath: Kind]> = Mutex([:])
 
     /// What `read` reads of a whole value, whose row's id the SQL `id` is, or nil when it reads from anything else.
-    /// - Throws: A ``DatabaseError`` when a `from:` of either type is wrong.
     private func kind(of read: Read) throws -> (kind: Kind, id: String, level: Int)? {
         guard let scope: Scope = scopes[read.variable], let id: String = scope.id else { return nil }
-        if let found: Found = Self.kinds.withLock({ (kinds: inout [AnyKeyPath: Found]) -> Found? in kinds[read.keyPath] }) { return (Self.kind(found, of: read.keyPath), id, scope.level) }
+        if let known: Kind = Self.kinds.withLock({ (kinds: inout [AnyKeyPath: Kind]) -> Kind? in kinds[read.keyPath] }) { return (known, id, scope.level) }
         func find<T: Codable>(in type: T.Type) throws -> Kind {
             guard let keyPath: PartialKeyPath<T> = read.keyPath as? PartialKeyPath<T> else { return .other }
             let value: Any.Type = Swift.type(of: keyPath).valueType
             if let type = type as? any Identifiable.Type, let path: JSONRepresentation.Path = JSONRepresentation.Path(keyPath: keyPath), !path.isEmpty, path == Self.idPath(of: type) { return .id }
             guard Self.unwrapped(value) is any Identifiable.Type || value is any IdentifiableArray.Type else { return .other }
             // Reading the property of a placeholder names it, as an autoclosure given to a context does.
-            let (placeholder, declared): (T, [String: Database.Declaration]) = try Database.declarations(of: type)
-            guard !declared.isEmpty else { return .other }
-            let relationshipScope: Database.Relationship.Scope = Database.Relationship.Scope()
-            _ = Database.Relationship.Scope.$current.withValue(relationshipScope) { () -> Any in placeholder[keyPath: keyPath] }
-            let relationships: Database.RelationshipProperties = try Database.relationships(of: type)
-            guard relationshipScope.read.count == 1, let property: String = relationshipScope.read[0].property, let relationship: Database.RelationshipProperties.Value = relationships[property],
-                  let target: any Codable.Type = declared[property]?.type,
-                  // The `first` of many reads the property too.
-                  relationship.isToOne == value is any OptionalType.Type else { return .other }
-            let side: Database.Side = (type: Database.tableName(for: type), property: property, isToOne: relationship.isToOne)
-            return .relationship((type: type, side: side, inverse: Database.inverse(of: side, in: relationships, answeredBy: try Database.relationships(of: target)), target: target))
+            let placeholder: T = try Database.Relationship.declarations(of: type).value
+            let reading: Database.Relationship.Scope = Database.Relationship.Scope()
+            _ = Database.Relationship.Scope.$current.withValue(reading) { () -> Any in placeholder[keyPath: keyPath] }
+            // The `first` of many reads the property too.
+            guard reading.read.count == 1, let property: String = reading.read[0].property, Swift.type(of: reading.read[0]).isToOne == value is any OptionalType.Type else { return .other }
+            return .relationship(table: Database.tableName(for: type), property: property)
         }
         let kind: Kind = try (type(of: read.keyPath).rootType as? any Codable.Type).map { (root: any Codable.Type) throws -> Kind in try find(in: root) } ?? .other
-        let found: Found = switch kind {
-        case .relationship(let property): .relationship(side: property.side, inverse: property.inverse)
-        case .id: .id
-        case .other: .other
-        }
-        Self.kinds.withLock { (kinds: inout [AnyKeyPath: Found]) -> Void in kinds[read.keyPath] = found }
+        Self.kinds.withLock { (kinds: inout [AnyKeyPath: Kind]) -> Void in kinds[read.keyPath] = kind }
         return (kind, id, scope.level)
     }
 
-    /// The relationship `read` reads, or nil when it reads something else.
-    /// - Throws: As ``kind(of:)``.
+    /// The relationship `read` reads, as the context's `types` tell of it, or nil when it reads something else.
     fileprivate func relation(_ read: Read) throws -> Relation? {
-        guard let (kind, id, level): (Kind, String, Int) = try kind(of: read), case .relationship(let property) = kind else { return nil }
-        return (type: property.type, side: property.side, inverse: property.inverse, target: property.target, id: id, level: level)
+        guard let (kind, id, level): (Kind, String, Int) = try kind(of: read), case .relationship(let table, let property) = kind,
+              let declared: Database.Relationship.Properties.Value = types[table]?.relationships[property] else { return nil }
+        guard types[declared.target] != nil else { throw unsupported(because: "reads \(table).\(property), and \(declared.target) cannot be stored") }
+        let side: Database.Relationship.Side = (type: table, property: property, isToOne: declared.isToOne)
+        return (side: side, inverse: types.inverse(of: side), target: declared.target, id: id, level: level)
     }
 
     /// Whether a value `expression` refers to meets `test`, which reads it as `variable`, for a relationship's property or one
@@ -715,26 +690,27 @@ extension PredicateSQL {
         values = [:]
         isRelated = true
         reach = .max
-        func path<T: Decodable>(in type: T.Type) -> (AnyKeyPath) -> JSONRepresentation.Path? {
-            { (keyPath: AnyKeyPath) -> JSONRepresentation.Path? in (keyPath as? PartialKeyPath<T>).flatMap { (keyPath: PartialKeyPath<T>) -> JSONRepresentation.Path? in JSONRepresentation.Path(keyPath: keyPath) } }
+        /// The path of what `keyPath` reads in the JSON of a value of its root type.
+        func path(_ keyPath: AnyKeyPath) -> JSONRepresentation.Path? {
+            func path<Root: Decodable>(in type: Root.Type) -> JSONRepresentation.Path? { (keyPath as? PartialKeyPath<Root>).flatMap { (keyPath: PartialKeyPath<Root>) -> JSONRepresentation.Path? in JSONRepresentation.Path(keyPath: keyPath) } }
+            return (type(of: keyPath).rootType as? any Decodable.Type).flatMap { (root: any Decodable.Type) -> JSONRepresentation.Path? in path(in: root) }
         }
         if let variable {
-            scopes[variable] = Scope(path: path(in: relation.target), prefix: [], document: "coalesce(\(related).ours, \(related).theirs)", id: "\(related).id", level: level)
+            scopes[variable] = Scope(path: path, prefix: [], document: "coalesce(\(related).ours, \(related).theirs)", id: "\(related).id", level: level)
         }
         let written: [String] = try withoutUnwrapping { (query: inout PredicateSQL) throws -> [String] in try test(&query, "\(related).id") }
-        self.related.append((type: relation.target, columns: equalities + orderings.prefix(1)))
+        self.related.append((table: relation.target, columns: equalities + orderings.prefix(1)))
         let isOwn: Bool = reach >= level
         (self.variable, equalities, orderings, values, isRelated) = (outside.variable, outside.equalities, outside.orderings, outside.values, outside.isRelated)
         reach = min(outside.reach, isOwn ? .max : reach, relation.level)
 
-        let target: String = Database.tableName(for: relation.target)
-        let shown: String = Self.shown(target)
+        let shown: String = Self.shown(relation.target)
         let links: String = Self.shown(Database.Relationship.table)
         let met: String = written.isEmpty ? "" : " AND " + written.joined(separator: " AND ")
         /// The ends of a relationship as this property reads it, from the value it is of, near, to the one it refers to, far, and the
         /// side that is its source: the property itself, then the other side.
-        typealias Ends = (near: String, far: String, source: Database.Side)
-        let ends: [Ends] = [("source", "target", relation.side)] + (relation.inverse.map { (inverse: Database.Side) -> [Ends] in [("target", "source", inverse)] } ?? [])
+        typealias Ends = (near: String, far: String, source: Database.Relationship.Side)
+        let ends: [Ends] = [("source", "target", relation.side)] + (relation.inverse.map { (inverse: Database.Relationship.Side) -> [Ends] in [("target", "source", inverse)] } ?? [])
         /// What makes the row `name`, searched for by its `end`, a relationship of this property that counts: of those of a side that
         /// refers to one value, only the newest does.
         func tests(_ name: String, _ ends: Ends, by end: String, isNewest: Bool = true) -> String {
@@ -742,7 +718,7 @@ extension PredicateSQL {
             /// holds it.
             func isOfProperty(_ name: String, by end: String) -> String {
                 #"\#(name).property = '\#(ends.source.property)' AND \#(name)."source.type" = '\#(ends.source.type)'"#
-                    + (end == "target" ? #" AND \#(name)."target.type" = '\#(ends.near == "target" ? relation.side.type : target)'"# : "")
+                    + (end == "target" ? #" AND \#(name)."target.type" = '\#(ends.near == "target" ? relation.side.type : relation.target)'"# : "")
             }
             var tests: String = isOfProperty(name, by: end)
             for end: String in isNewest ? [relation.side.isToOne ? ends.near : nil, relation.inverse?.isToOne == true ? ends.far : nil].compactMap({ $0 }) : [] {

@@ -55,7 +55,7 @@ public final class Database: Sendable {
         /// fetch settles again only after the container commits.
         var checked: [String: Int64] = [:]
         /// On a context's drafts, the names of the indexes fetches built on each table of the container, read once after it commits:
-        /// see ``builtIndexes(on:)``.
+        /// see ``Context/builtIndexes(on:drafts:)``.
         var built: [String: [String]] = [:]
         /// On a context's drafts, the queries that named a table the container had not made yet, at that `schema_version` of
         /// its file: see ``statement(ifTablesExist:)``.
@@ -154,56 +154,16 @@ public final class Database: Sendable {
         // The collations and functions predicates and sorts call, on every connection, so a context's own queries
         // find them too.
         if tuned == SQLITE_OK { tuned = PredicateSQL.register(on: handle) }
-        // An index on text keeps rows in the order its collation gave when it was built: Swift's own `String` order,
-        // Foundation's lexical one, which an OS update can change, as a new Unicode version changes how some text
-        // normalizes, and on Apple platforms the localized ones, which also change with the user's locale. The index
-        // would then hand back pages in the old order. So the file keeps the version its indexes were built under, and
-        // an open under another rebuilds every index on those collations. A file in use by another process may refuse,
-        // and then the next open tries again. Drafts in memory have no indexes.
-        if tuned == SQLITE_OK, path != ":memory:" {
-            var statement: OpaquePointer? = nil
-            var built: Int32 = 0
-            if sqlite3_prepare_v2(handle, "PRAGMA user_version", -1, &statement, nil) == SQLITE_OK, sqlite3_step(statement) == SQLITE_ROW {
-                built = sqlite3_column_int(statement, 0)
-            }
-            sqlite3_finalize(statement)
-            if built != Database.collationVersion {
-                #if canImport(Darwin)
-                let collations: String = "REINDEX SWIFT; REINDEX LEXICAL; REINDEX LOCALIZED; REINDEX LOCALIZED_STANDARD"
-                #else
-                let collations: String = "REINDEX SWIFT; REINDEX LEXICAL"
-                #endif
-                sqlite3_exec(handle, "\(collations); PRAGMA user_version = \(Database.collationVersion)", nil, nil, nil)
-            }
-        }
         guard tuned == SQLITE_OK else {
             let message: String = String(cString: sqlite3_errmsg(handle))
             sqlite3_close(handle)
             throw DatabaseError(code: tuned, message: "\(message) (\(path))")
         }
-        connection = Mutex(Connection(handle: handle, assetsPath: assetsPath))
+        var opened: Connection = Connection(handle: handle, assetsPath: assetsPath)
+        // Drafts in memory have no indexes.
+        if path != ":memory:" { opened.rebuildStaleIndexes() }
+        connection = Mutex(opened)
     }
-
-    /// The version of the order the text collations give, which ``init(path:readOnlyURI:)`` keeps in a file's
-    /// `user_version`: a 32-bit FNV-1a hash of the operating system's version, which names its build, so every update
-    /// counts as a change, of this library's own collation code, numbered before it, and on Apple platforms of the
-    /// locale the localized collations follow, as the process launched with it.
-    ///
-    /// A locale changed while the app runs leaves localized indexes in the old order until the next open. iOS ends
-    /// apps when the language changes, and such an index only orders a page: no filter reads through it.
-    static let collationVersion: Int32 = {
-        var hash: UInt32 = 2_166_136_261
-        #if canImport(Darwin)
-        let locale: String = " \(Locale.current.identifier) \(Locale.current.collation.identifier)"
-        #else
-        let locale: String = ""
-        #endif
-        for byte: UInt8 in "2 \(ProcessInfo.processInfo.operatingSystemVersionString)\(locale)".utf8 {
-            hash = (hash ^ UInt32(byte)) &* 16_777_619
-        }
-        // Never 0, a new file's own `user_version`, so a new file is stamped as it opens.
-        return Int32(bitPattern: hash == 0 ? 1 : hash)
-    }()
 
     deinit {
         connection.withLock { (connection: inout Connection) -> Void in connection.close() }

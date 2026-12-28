@@ -101,7 +101,7 @@ struct Item: Codable, Equatable, Identifiable, Sendable {
     }
 
     /// Checks that SQLite refuses `predicate`, which it cannot run as Swift does.
-    static func refuses<T: Decodable>(_ predicate: Predicate<T>, sourceLocation: SourceLocation = #_sourceLocation) {
+    static func refuses<T: Codable>(_ predicate: Predicate<T>, sourceLocation: SourceLocation = #_sourceLocation) {
         #expect(throws: DatabaseError.self, sourceLocation: sourceLocation) { try PredicateSQL(predicate, on: "document") }
     }
 
