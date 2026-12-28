@@ -172,7 +172,7 @@ A list reads them together, and an author of many of the books once, which is fa
 
 A property you leave out still reads nil or empty, which does not mean that the book has none. What it includes are values, as the book
 is, so fetch again after relating or editing one. They come without the values they refer to themselves, but
-`context.fetch(author.books)` works on each as ever. Two copies of a book are equal only when these properties read the same in both.
+`context.fetch(author.books)` works on each as ever. Two copies of a book are equal only when both were fetched including the same properties and these read the same, so a book fetched with no author is not equal to one fetched without asking for it.
 
 A predicate reads through a relationship, at any depth:
 
