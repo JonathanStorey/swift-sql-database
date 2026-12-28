@@ -23,7 +23,7 @@ extension Database {
 
     /// A placeholder of `type`, and what each relationship property of it declares.
     static func declarations<T: Decodable>(of type: T.Type) throws -> (value: T, properties: [String: Declaration]) {
-        let scope: Database.Relationship.Scope = Database.Relationship.Scope(value: (type: tableName(for: type), id: ""), isDecoding: true, isLearning: true)
+        let scope: Database.Relationship.Scope = Database.Relationship.Scope(value: (type: tableName(for: type), id: "", relationships: [:]), isDecoding: true, isLearning: true)
         let value: T = try Database.Relationship.Scope.$current.withValue(scope) { () throws -> T in try JSONSchema.placeholder(for: type).value }
         // Swift ran the default of each, which told its arguments, in the order declared, and those of structs nested in the value after them.
         let declared: [Database.Relationship.Scope.Declared] = scope.declared ?? []
@@ -289,8 +289,9 @@ private extension String {
 extension Database.Relationship {
     /// Which value a relationship belongs to, shared by every copy of that value: empty until a context inserts or fetches it.
     final class Owner: Sendable {
-        /// A value as its relationships know it: its table, and its id as text.
-        typealias Value = (type: String, id: String)
+        /// A value as its relationships know it: its table, its id as text, and what its type declares, which is
+        /// the dictionary in its ``Database/Schema``, as a context that never used the type may be handed the value.
+        typealias Value = (type: String, id: String, relationships: Database.RelationshipProperties)
 
         private typealias State = (value: Value?, property: String?, isAmbiguous: Bool)
 
@@ -321,11 +322,11 @@ extension Database.Relationship {
         /// Where the property `property` of the value is, or the one property this is the owner of, or nil when no context
         /// has inserted or fetched the value. Traps when a copy of it was inserted under another id, as the two share this and nothing tells
         /// which is meant.
-        func place(at property: String?, isToOne: Bool) -> Database.Place? {
+        func place(at property: String?, isToOne: Bool) -> (place: Database.Place, relationships: Database.RelationshipProperties)? {
             let state: State = state.withLock { (state: inout State) -> State in state }
             guard let value: Value = state.value, let name: String = property ?? state.property else { return nil }
             precondition(!state.isAmbiguous, "The relationship belongs to a \(value.type) that was copied under another id. Fetch the value again.")
-            return (id: value.id, side: (type: value.type, property: name, isToOne: isToOne))
+            return (place: (id: value.id, side: (type: value.type, property: name, isToOne: isToOne)), relationships: value.relationships)
         }
     }
 
@@ -362,9 +363,9 @@ extension Database.Relationship {
             declared = isLearning ? [] : nil
         }
 
-        /// The relationship `property` reads, such as `book.author`, or nil
+        /// The relationship `property` reads, such as `book.author`, and what its value's type declares, or nil
         /// when no context has inserted or fetched that value. Traps when it does not read exactly one relationship.
-        static func place<Value>(of property: () -> Value) -> Database.Place? {
+        static func place<Value>(of property: () -> Value) -> (place: Database.Place, relationships: Database.RelationshipProperties)? {
             let scope: Scope = Scope()
             _ = $current.withValue(scope) { () -> Value in property() }
             precondition(scope.read.count == 1, scope.read.isEmpty

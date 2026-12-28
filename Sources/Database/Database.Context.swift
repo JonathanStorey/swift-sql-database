@@ -297,7 +297,7 @@ extension Database.Context {
         do {
             guard !schema.relationships.isEmpty else { return (id: id, ours: try JSONBEncoder(assetsDirectory: directory).encode(value)) }
             // Encoding tells each relationship which value it belongs to.
-            let scope: Database.Relationship.Scope = Database.Relationship.Scope(value: (type: schema.table, id: id))
+            let scope: Database.Relationship.Scope = Database.Relationship.Scope(value: (type: schema.table, id: id, relationships: schema.relationships))
             let ours: Data = try Database.Relationship.Scope.$current.withValue(scope) { () throws -> Data in try JSONBEncoder(assetsDirectory: directory).encode(value) }
             return (id: id, ours: ours)
         } catch {
@@ -370,7 +370,7 @@ extension Database.Context {
             return value
         }
         // Decoded here from the row's bytes alone, so nothing else holds it, which the compiler cannot see through a closure.
-        nonisolated(unsafe) let value: T? = Database.Relationship.Scope.$current.withValue(Database.Relationship.Scope(value: (type: schema.table, id: key), isDecoding: true)) { () -> T? in
+        nonisolated(unsafe) let value: T? = Database.Relationship.Scope.$current.withValue(Database.Relationship.Scope(value: (type: schema.table, id: key, relationships: schema.relationships), isDecoding: true)) { () -> T? in
             draft == nil ? row.read(type, using: schema, in: directory) : try? row.decode(type, assetsDirectory: directory)
         }
         return value
@@ -525,7 +525,7 @@ extension Database.Context {
                 try drafts.snapshot { (drafts: inout Database.Connection) throws -> ([T], Bool) in
                     let schema: Database.Schema = try update(type, drafts: &drafts)
                     for (related, _): (any Codable.Type, [String]) in condition?.related ?? [] { _ = try update(related, drafts: &drafts) }
-                    let scope: Database.Relationship.Scope? = schema.relationships.isEmpty ? nil : Database.Relationship.Scope(value: (type: schema.table, id: ""), isDecoding: true)
+                    let scope: Database.Relationship.Scope? = schema.relationships.isEmpty ? nil : Database.Relationship.Scope(value: (type: schema.table, id: "", relationships: schema.relationships), isDecoding: true)
                     // Nothing else holds the values, as in `value(of:key:drafts:)`.
                     nonisolated(unsafe) var values: [T] = []
                     let isFar: Bool = try Database.Relationship.Scope.$current.withValue(scope) { () throws -> Bool in

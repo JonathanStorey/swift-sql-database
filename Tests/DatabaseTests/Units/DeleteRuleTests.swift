@@ -535,22 +535,36 @@ import Versioning
         @References(deleteRule: .deleteOrphans) var labels: [Label]
     }
 
-    /// A context that never used the type declaring a rule does not know it, so what it takes out stays, as `.nullify` leaves it. One that did
-    /// deletes it.
-    @Test(arguments: [false, true]) func aRuleNeedsAContextThatUsedItsType(hasUsed: Bool) throws {
+    struct Crate: Codable, Identifiable, Sendable {
+        var id: Int
+        @Reference(deleteRule: .deleteOrphans) var label: Label?
+    }
+
+    /// A rule holds in a context that never used the type declaring it, and is only handed a value another context has: one it made, or
+    /// one it fetched.
+    @Test(arguments: [false, true]) func aRuleHoldsInAnotherContext(isFetched: Bool) throws {
         let database: Database = try Database()
         let first: Database.Context = Database.Context(database)
-        let parcel: Parcel = Parcel(id: 1)
+        var parcel: Parcel = Parcel(id: 1)
+        var crate: Crate = Crate(id: 1)
         first.insert(parcel)
-        first.insert(Label(id: "red"), into: parcel.labels)
+        first.insert(crate)
+        first.insert([Label(id: "red"), Label(id: "blue"), Label(id: "green")], into: parcel.labels)
+        first.insert(Label(id: "old"), into: crate.label)
         try first.save()
+        if isFetched {
+            parcel = try #require(first.fetch(Parcel.self, id: 1))
+            crate = try #require(first.fetch(Crate.self, id: 1))
+        }
         let second: Database.Context = Database.Context(database)
-        if hasUsed { _ = second.fetch(Parcel.self, id: 1) }
-        #expect(second.fetch(parcel.labels).map(\.id) == ["red"])
         second.remove(Label(id: "red"), from: parcel.labels)
+        second.insert(Label(id: "new"), into: crate.label)
         try second.save()
-        #expect(second.fetchCount(parcel.labels) == 0)
-        #expect(second.fetchCount(Label.self) == (hasUsed ? 0 : 1))
+        #expect(Set(second.fetch(Label.self).map(\.id)) == ["blue", "green", "new"])
+        let third: Database.Context = Database.Context(database)
+        third.removeAll(from: parcel.labels)
+        try third.save()
+        #expect(third.fetch(Label.self).map(\.id) == ["new"])
     }
 
     /// Only a value with one owner may go with it.
