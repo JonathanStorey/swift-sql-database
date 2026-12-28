@@ -1,6 +1,6 @@
 extension Database.Relationship {
-    /// What ``Reference`` and ``References`` share. Each only says what it declares. This file tells it which property of which value it
-    /// is, and a context what it declares, as the value is encoded and decoded.
+    /// What ``Reference`` and ``References`` share. Each only knows which property of which value it is, learned as a context encodes the value
+    /// to insert it, or decodes it to fetch it. What the property declares is in the ``Database/Schema`` of its type, once.
     protocol Wrapper<Target> {
         associatedtype Target: Identifiable where Target.ID: Codable
 
@@ -41,27 +41,10 @@ extension KeyedEncodingContainer {
 }
 
 extension Database.Relationship.Wrapper {
-    /// Teaches the context that encodes a value what its property `key` declares, or, when it knows the type, learns from it which
-    /// value this belongs to.
+    /// Learns which value it belongs to, as a context inserts that value: the property `key` names.
     fileprivate func encoded(at path: [any CodingKey], forKey key: any CodingKey) {
-        // One in a struct nested in the value is no context's.
-        guard path.isEmpty, let scope: Database.Relationship.Scope = Database.Relationship.Scope.current else { return }
-        if scope.isLearning {
-            scope.declared[key.stringValue] = declaration
-        } else if let value: Database.Relationship.Owner.Value = scope.value {
-            owner.adopt(value, property: property == nil ? key.stringValue : nil)
-        }
-    }
-
-    /// What the property declares.
-    private var declaration: Database.Declaration {
-        // The wrappers do not require it of `Target`, as `Reference` tells.
-        guard let type: any Codable.Type = Target.self as? any Codable.Type else {
-            preconditionFailure("\(Target.self) is not Codable, or is isolated to an actor this is not running on, so nothing can refer to it.")
-        }
-        return (target: Database.tableName(for: Target.self), type: type, isToOne: Self.isToOne, deleteRule: owner.deleteRule,
-                // Found later, as the two types may name each other.
-                inverse: owner.from.map { (keyPath: AnyKeyPath) -> (() throws -> Database.Inverse) in { () throws -> Database.Inverse in try Database.inverse(keyPath, of: type) } })
+        guard path.isEmpty, let scope: Database.Relationship.Scope = Database.Relationship.Scope.current, let value: Database.Relationship.Owner.Value = scope.value else { return }
+        owner.adopt(value, property: property == nil ? key.stringValue : nil)
     }
 }
 
@@ -85,14 +68,13 @@ extension Database.Relationship.Wrapper {
         self.init(owner: owner, property: key.stringValue)
     }
 
-    /// The owner of a property as declared, with `from:` or a `deleteRule:`, if any.
+    /// The owner of a property declared with `from: inverse` or `deleteRule`, if any. Neither is kept in a value: only a context that learns
+    /// the type hears them, for its ``Database/Schema``.
     static func declare(from inverse: AnyKeyPath? = nil, deleteRule: DeleteRule = .nullify) -> Database.Relationship.Owner {
-        // Swift gives a property its default before a decoded one replaces it, so only a type being learned needs one of its own.
-        let scope: Database.Relationship.Scope? = Database.Relationship.Scope.current
-        if let scope, let unused: Database.Relationship.Owner = scope.unused { return unused }
-        let owner: Database.Relationship.Owner = Database.Relationship.Owner(from: inverse, deleteRule: deleteRule)
-        if let scope, scope.isLearning { scope.defaults.append((type: Self.self, owner: owner)) }
-        return owner
+        // Swift gives a property its default before a decoded one replaces it, which is where a type tells them.
+        guard let scope: Database.Relationship.Scope = Database.Relationship.Scope.current, let unused: Database.Relationship.Owner = scope.unused else { return Database.Relationship.Owner() }
+        scope.declared?.append((wrapper: Self.self, from: inverse, deleteRule: deleteRule))
+        return unused
     }
 }
 

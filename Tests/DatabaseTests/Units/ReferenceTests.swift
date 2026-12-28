@@ -488,7 +488,7 @@ import Versioning
         @Reference var owner: Person?
     }
 
-    @Test func aReferenceItsTypeDoesNotEncodeThrows() throws {
+    @Test func aReferenceItsTypeLeavesOutThrows() throws {
         #expect(throws: DatabaseError.self) { try Database.relationships(of: Silent.self) }
     }
 
