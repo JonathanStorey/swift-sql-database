@@ -1,0 +1,283 @@
+@testable import Database
+import Foundation
+import Synchronization
+import Testing
+
+/// A list always shows what a query would find now, unsaved edits included, and an edit of what it shows runs none.
+@MainActor @Suite struct LiveListTests {
+    typealias Watch = MainContextTests.Watch
+
+    struct Author: Codable, Equatable, Identifiable, Sendable {
+        var id: Int
+        var name: String
+        var city: String
+        @References(deleteRule: .cascade) var books: [Book]
+    }
+
+    struct Tag: Codable, Equatable, Identifiable, Sendable { var id: String }
+
+    struct Book: Codable, Equatable, Identifiable, Sendable {
+        var id: Int
+        var title: String
+        var body: String = ""
+        var rank: Int = 0
+        var isDone: Bool = false
+        var due: Date? = nil
+        @Reference(from: \Author.books) var author: Author?
+        @References var tags: [Tag]
+    }
+
+    let database: Database
+    let context: Database.Context
+
+    init() throws {
+        database = try Database()
+        context = database.mainContext
+    }
+
+    /// What `fetch` shows, and what its query finds now, whose own lists are left as they were.
+    private func read<Value>(_ fetch: () -> Value) -> (shown: Value, found: Value) {
+        let shown: Value = fetch()
+        nonisolated(unsafe) var followed: [Database.Context.Query: any Database.Context.Followed] = [:]
+        context.drafts.connection.withLock { (drafts: inout Database.Connection) -> Void in (followed, drafts.followed) = (drafts.followed, [:]) }
+        let found: Value = fetch()
+        context.drafts.connection.withLock { (drafts: inout Database.Connection) -> Void in drafts.followed = followed }
+        return (shown: shown, found: found)
+    }
+
+    /// How many lists of books the context could show now without a query.
+    private var kept: Int {
+        context.drafts.connection.withLock { (drafts: inout Database.Connection) -> Int in
+            guard let version: Int64 = try? drafts.dataVersion(of: "container") else { return 0 }
+            return drafts.followed.values.count { (followed: any Database.Context.Followed) -> Bool in (followed as? Database.Context.List<Book>)?.values(at: version) != nil }
+        }
+    }
+
+    /// Everything a book shows, with what it was fetched with.
+    private func text(_ book: Book) -> String {
+        "\(book.id) \(book.title) \(book.body) \(book.rank) \(book.isDone) \(book.due?.description ?? "-") \(book.author?.name ?? "-") \(book.author?.city ?? "-") \(book.tags.map(\.id))"
+    }
+
+    /// Random edits, against lists of every kind. After each, a list shows exactly what its query finds, and it was told if that changed.
+    @Test func everyListShowsWhatItsQueryFinds() async throws {
+        func letter() -> String { String("abcdéfgH".randomElement()!) }
+        func book(_ id: Int) -> Book { Book(id: id, title: letter() + letter(), rank: Int.random(in: 0..<30), isDone: .random(), due: .random() ? nil : Date(timeIntervalSinceReferenceDate: Double(Int.random(in: 0..<9)))) }
+        func author(_ id: Int) -> Author { Author(id: id, name: ["Ann", "Bob", "Cy"].randomElement()!, city: letter()) }
+        let tags: [Tag] = ["x", "y", "z"].map { (id: String) -> Tag in Tag(id: id) }
+        let x: Tag = tags[0]
+        context.insert((0..<30).map(book))
+        context.insert((0..<4).map(author))
+        context.insert(tags)
+        try context.save()
+        await MainContextTests().turn()
+        let now: Date = Date(timeIntervalSinceReferenceDate: 4)
+        let reads: [(name: String, fetch: () -> [String])] = [
+            ("filter and sort", { () -> [String] in context.fetch(Book.self, where: #Predicate { !$0.isDone }, sortedBy: [SortDescriptor(\.rank)]).map(text) }),
+            ("all, two sorts", { () -> [String] in context.fetch(Book.self, sortedBy: [SortDescriptor(\.title, comparator: .lexical), SortDescriptor(\.id, order: .reverse)]).map(text) }),
+            ("filter, reverse, 5", { () -> [String] in context.fetch(Book.self, where: #Predicate { !$0.isDone }, sortedBy: [SortDescriptor(\.rank, order: .reverse)], limit: 5).map(text) }),
+            ("two sorts, 8", { () -> [String] in context.fetch(Book.self, sortedBy: [SortDescriptor(\.title, comparator: .lexical), SortDescriptor(\.rank)], limit: 8).map(text) }),
+            // In no set order.
+            ("filter alone", { () -> [String] in context.fetch(Book.self, where: #Predicate { $0.rank > 10 && $0.title < "e" }).map(text).sorted() }),
+            ("text or date, 6", { () -> [String] in context.fetch(Book.self, where: #Predicate { $0.title.contains("a") || ($0.due ?? now) < now }, sortedBy: [SortDescriptor(\.due), SortDescriptor(\.id)], limit: 6).map(text) }),
+            ("1", { () -> [String] in context.fetch(Book.self, sortedBy: [SortDescriptor(\.rank), SortDescriptor(\.id)], limit: 1).map(text) }),
+            ("more than there are", { () -> [String] in context.fetch(Book.self, where: #Predicate { $0.rank < 9 }, sortedBy: [SortDescriptor(\.rank), SortDescriptor(\.id)], limit: 25).map(text) }),
+            ("including, 5", { () -> [String] in context.fetch(Book.self, where: #Predicate { $0.rank < 20 }, sortedBy: [SortDescriptor(\.rank)], limit: 5, including: \.author, \.tags).map(text) }),
+            ("including", { () -> [String] in context.fetch(Book.self, sortedBy: [SortDescriptor(\.rank), SortDescriptor(\.id)], including: \.author, \.tags).map(text) }),
+            ("by the author's name, including", { () -> [String] in context.fetch(Book.self, where: #Predicate { $0.author?.name == "Ann" }, sortedBy: [SortDescriptor(\.rank)], limit: 5, including: \.author).map(text) }),
+            ("no author", { () -> [String] in context.fetch(Book.self, where: #Predicate { $0.author == nil }, sortedBy: [SortDescriptor(\.id)]).map(text) }),
+            ("tagged and done", { () -> [String] in context.fetch(Book.self, where: #Predicate { $0.isDone && $0.tags.contains(x) }, sortedBy: [SortDescriptor(\.id)]).map(text) }),
+            ("authors of a done book", { () -> [String] in context.fetch(Author.self, where: #Predicate { $0.books.contains { $0.isDone } }, sortedBy: [SortDescriptor(\.id)]).map { (author: Author) -> String in "\(author.id) \(author.name) \(author.city)" } }),
+            ("count of done", { () -> [String] in ["\(context.fetchCount(Book.self, where: #Predicate { $0.isDone }))"] }),
+            ("count by Ann", { () -> [String] in ["\(context.fetchCount(Book.self, where: #Predicate { $0.author?.name == "Ann" }))"] }),
+        ]
+        var isKept: Int = 0
+        for turn: Int in 0..<400 {
+            let before: [(shown: [String], watch: Watch)] = try reads.map { (read: (name: String, fetch: () -> [String])) throws -> (shown: [String], watch: Watch) in
+                var shown: [String] = []
+                let watch: Watch = try Watch { shown = read.fetch() }
+                return (shown: shown, watch: watch)
+            }
+            var edits: [Int] = []
+            for _: Int in 0..<Int.random(in: 1...3) {
+                let id: Int = Int.random(in: 0..<34)
+                let of: Int = Int.random(in: 0..<5)
+                let held: Book? = context.fetch(Book.self, id: id)
+                let edit: Int = Int.random(in: 0..<22)
+                edits.append(edit)
+                switch (edit, held) {
+                case (0, _): context.delete(Book.self, id: id)
+                case (1, _): if .random() { context.delete(Author.self, id: of) }
+                case (2, _): context.insert([book(id), book((id + 7) % 34)])
+                case (3, _): context.insert(author(of))
+                case (4, let held?): context.insert(author(of), into: held.author)
+                case (5, _): if let held: Author = context.fetch(Author.self, id: of) { context.insert(book(id), into: held.books) }
+                case (6, let held?): context.insert(tags.randomElement()!, into: held.tags)
+                case (7, let held?): context.removeAll(from: held.tags)
+                case (8...12, var held?): held.body += "x"; context.insert(held)
+                case (13...16, var held?): held.rank += Int.random(in: -1...1); context.insert(held)
+                case (17, var held?): held.title = letter() + letter(); context.insert(held)
+                case (18, var held?): held.isDone.toggle(); context.insert(held)
+                case (19, _): if turn % 20 == 0 { context.rollback() }
+                case (20, _): if turn % 20 == 0 { try context.save() }
+                default: context.insert(book(id))
+                }
+            }
+            isKept += kept
+            for (index, read): (Int, (name: String, fetch: () -> [String])) in reads.enumerated() {
+                let now: (shown: [String], found: [String]) = self.read(read.fetch)
+                #expect(now.shown == now.found, "\(read.name), turn \(turn), edits \(edits)")
+                #expect(before[index].watch.isTold || now.found == before[index].shown, "\(read.name) was not told, turn \(turn), edits \(edits)")
+            }
+        }
+        // Of the lists of books, 10 can be kept, and most are, most of the time.
+        #expect(isKept > 400 * 4, "Only \(isKept) lists were kept.")
+    }
+
+    /// From its second fetch on, typing in a detail, in what it sorts by, and in what it is filtered by.
+    @Test func typingRunsNoQuery() throws {
+        context.insert((0..<100).map { (id: Int) -> Book in Book(id: id, title: "Title \(id)", rank: id * 10) })
+        try context.save()
+        func fetch() -> [Book] { context.fetch(Book.self, where: #Predicate { !$0.isDone }, sortedBy: [SortDescriptor(\.rank)]) }
+        func page() -> [Book] { context.fetch(Book.self, where: #Predicate { !$0.isDone }, sortedBy: [SortDescriptor(\.rank)], limit: 10, including: \.author) }
+        _ = (fetch(), page(), fetch(), page())
+        #expect(kept == 2)
+        func edit(_ id: Int, _ body: (inout Book) -> Void) throws {
+            var book: Book = try #require(context.fetch(Book.self, id: id))
+            body(&book)
+            context.insert(book)
+        }
+        for (index, letter): (Int, Character) in "Emma".enumerated() {
+            try edit(5) { (book: inout Book) -> Void in book.body.append(letter) }
+            #expect(kept == 2)
+            #expect(fetch()[5].body == "Emma".prefix(index + 1) && page()[5].body == "Emma".prefix(index + 1))
+        }
+        // Moves up, within the page.
+        try edit(5) { (book: inout Book) -> Void in book.rank = 15 }
+        #expect(kept == 2)
+        #expect(fetch().prefix(4).map(\.id) == [0, 1, 5, 2] && page().prefix(4).map(\.id) == [0, 1, 5, 2])
+        // Comes into the page, whose last makes room.
+        try edit(50) { (book: inout Book) -> Void in book.rank = 5 }
+        #expect(kept == 2)
+        #expect(fetch().count == 100 && page().map(\.id) == [0, 50, 1, 5, 2, 3, 4, 6, 7, 8])
+        // Leaves both. Only the database knows what comes into the page then.
+        try edit(5) { (book: inout Book) -> Void in book.isDone = true }
+        #expect(kept == 1)
+        #expect(fetch().count == 99 && page().map(\.id) == [0, 50, 1, 2, 3, 4, 6, 7, 8, 9])
+        // As a tie does.
+        try edit(9) { (book: inout Book) -> Void in book.rank = 80 }
+        #expect(kept == 0)
+        #expect(page().suffix(2).map(\.id) == [8, 9])
+    }
+
+    /// Of an edit of what it shows alone, and once until it is read again.
+    @Test func aListIsToldOfWhatItShowsAlone() throws {
+        context.insert((0..<20).map { (id: Int) -> Book in Book(id: id, title: "Title \(id)", rank: id) })
+        try context.save()
+        func page() -> [Book] { context.fetch(Book.self, where: #Predicate { !$0.isDone }, sortedBy: [SortDescriptor(\.rank)], limit: 5) }
+        _ = (page(), page())
+        let edits: [(book: Book, isTold: Bool)] = [
+            (book: Book(id: 7, title: "Past the page", rank: 7), isTold: false),
+            (book: Book(id: 3, title: "In the page", rank: 3), isTold: true),
+            (book: Book(id: 30, title: "New, past the page", rank: 30), isTold: false),
+            (book: Book(id: 31, title: "New, and done", rank: -1, isDone: true), isTold: false),
+            (book: Book(id: 31, title: "Done no more", rank: -1), isTold: true),
+        ]
+        for (book, isTold): (Book, Bool) in edits {
+            let watch: Watch = try Watch { _ = page() }
+            context.insert(book)
+            #expect(watch.isTold == isTold, "\(book.title)")
+            #expect(page().contains(where: { (shown: Book) -> Bool in shown.title == book.title }) == isTold)
+        }
+        context.insert(Tag(id: "Another type"))
+        #expect(kept == 1)
+    }
+
+    /// The first edit of a value tells, as nothing knows whether it was counted.
+    @Test func aCountIsToldAsAValueStartsOrStopsToMatch() throws {
+        context.insert([Book(id: 1, title: "One"), Book(id: 2, title: "Two")])
+        func count() -> Int { context.fetchCount(Book.self, where: #Predicate { $0.isDone }) }
+        let steps: [(book: Book, isTold: Bool, count: Int)] = [
+            (book: Book(id: 1, title: "O"), isTold: true, count: 0),
+            (book: Book(id: 1, title: "On"), isTold: false, count: 0),
+            (book: Book(id: 1, title: "On", isDone: true), isTold: true, count: 1),
+            (book: Book(id: 1, title: "One", isDone: true), isTold: false, count: 1),
+        ]
+        for (index, step): (Int, (book: Book, isTold: Bool, count: Int)) in steps.enumerated() {
+            let watch: Watch = try Watch { _ = count() }
+            context.insert(step.book)
+            #expect(watch.isTold == step.isTold, "Step \(index)")
+            #expect(count() == step.count, "Step \(index)")
+        }
+    }
+
+    /// Any commit shows at once, before the main context is told of it, in a context of any kind.
+    @Test func anotherContextsSaveShowsAtOnce() throws {
+        context.insert(Book(id: 1, title: "One"))
+        try context.save()
+        let background: Database.Context = Database.Context(database)
+        for reader: Database.Context in [context, background] {
+            _ = (reader.fetch(Book.self), reader.fetch(Book.self))
+            let writer: Database.Context = Database.Context(database)
+            writer.insert(Book(id: 1, title: "Changed \(ObjectIdentifier(reader))"))
+            try writer.save()
+            #expect(reader.fetch(Book.self).map(\.title) == ["Changed \(ObjectIdentifier(reader))"])
+        }
+    }
+
+    /// The original and the copy share what tells whose they are, until the original is fetched again.
+    @Test func aListFetchedAfterACopyWasInsertedIsFresh() throws {
+        context.insert(Book(id: 1, title: "One"))
+        let one: Book = try #require(context.fetch(Book.self, id: 1))
+        context.insert(Tag(id: "x"), into: one.tags)
+        func fetch() -> [Book] { context.fetch(Book.self, where: #Predicate { $0.title == "One" }) }
+        _ = (fetch(), fetch())
+        var copy: Book = fetch()[0]
+        copy.id = 2
+        copy.title = "Two"
+        context.insert(copy)
+        #expect(context.fetch(fetch()[0].tags).map(\.id) == ["x"])
+    }
+
+    /// The app can change an object the list shows without inserting it.
+    @Test func objectsAreNotKept() throws {
+        final class Object: Codable, Identifiable {
+            var id: Int = 1
+            var title: String = "One"
+        }
+        context.insert(Object())
+        _ = (context.fetch(Object.self), context.fetch(Object.self))
+        context.fetch(Object.self)[0].title = "Never inserted"
+        #expect(context.fetch(Object.self)[0].title == "One")
+    }
+
+    /// A list past the most a context follows still updates, and so does one within, with what each read before never read again.
+    @Test func anyNumberOfListsAreTold() throws {
+        context.insert(Book(id: 1, title: "One"))
+        func fetch(_ rank: Int) -> [Book] { context.fetch(Book.self, where: #Predicate { $0.rank < rank }) }
+        let watches: [Watch] = try (1...300).map { (rank: Int) throws -> Watch in try Watch { _ = fetch(rank) } }
+        context.insert(Book(id: 1, title: "Edited"))
+        #expect(watches.allSatisfy { (watch: Watch) -> Bool in watch.isTold })
+        #expect(fetch(1).map(\.title) == ["Edited"] && fetch(300).map(\.title) == ["Edited"])
+        context.drafts.connection.withLock { (drafts: inout Database.Connection) -> Void in #expect(drafts.followed.count <= 256) }
+    }
+
+    /// A failed save deletes orphans and stamps failures, and one that succeeds clears the drafts.
+    @Test func aListFollowsSavesAndRollbacks() async throws {
+        context.insert(Book(id: 1, title: "One"))
+        try context.save()
+        func titles() -> [String] { context.fetch(Book.self).map(\.title) }
+        _ = (titles(), titles())
+        context.insert(Book(id: 1, title: "Edited"))
+        #expect(titles() == ["Edited"])
+        context.rollback()
+        #expect(titles() == ["One"])
+        // Nothing reads the list between the edit and the save, nor before the context is told of it more than once.
+        context.insert(Book(id: 1, title: "Saved"))
+        try context.save()
+        context.update()
+        context.update()
+        #expect(titles() == ["Saved"])
+        context.insert(Book(id: 1, title: "Typed"))
+        #expect(kept == 1 && titles() == ["Typed"])
+    }
+}

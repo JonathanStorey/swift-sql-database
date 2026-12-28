@@ -489,22 +489,26 @@ struct Benchmarks {
         let bySurname: Predicate<Person> = #Predicate<Person> { $0.lastName == surname }
         let translateEquality: Double = try nanoseconds(10_000) { sink &+= try PredicateSQL(bySurname, on: "document", types: types).arguments.count }
         let translateSort: Double = nanoseconds(10_000) { sink &+= SortDescriptor(\Person.lastName).sql(on: "document")?.utf8.count ?? 0 }
-        let filter: Double = nanoseconds(5) { sink &+= context.fetch(Person.self, where: predicate).count } / Double(count)
-        let filterDrafts: Double = nanoseconds(5) { sink &+= drafted.fetch(Person.self, where: predicate).count } / Double(count)
+        let filter: Double = nanoseconds(5) { context.forgetLists(); sink &+= context.fetch(Person.self, where: predicate).count } / Double(count)
+        let filterDrafts: Double = nanoseconds(5) { drafted.forgetLists(); sink &+= drafted.fetch(Person.self, where: predicate).count } / Double(count)
         let filterSwift: Double = try nanoseconds(1) {
+            context.forgetLists()
             for person: Person in context.fetch(Person.self) {
                 if try predicate.evaluate(person) { sink &+= 1 }
             }
         } / Double(count)
-        let sort: Double = nanoseconds(1) { sink &+= context.fetch(Person.self, sortedBy: [byName]).count } / Double(count)
-        let sortSwift: Double = nanoseconds(1) { sink &+= context.fetch(Person.self).sorted(using: byName).count } / Double(count)
+        let sort: Double = nanoseconds(1) { context.forgetLists(); sink &+= context.fetch(Person.self, sortedBy: [byName]).count } / Double(count)
+        let sortSwift: Double = nanoseconds(1) { context.forgetLists(); sink &+= context.fetch(Person.self).sorted(using: byName).count } / Double(count)
         let page: Double = nanoseconds(20) {
+            context.forgetLists()
             sink &+= context.fetch(Person.self, where: predicate, sortedBy: [byName], limit: 50).count
         } / 1_000
         let pageDrafts: Double = nanoseconds(20) {
+            drafted.forgetLists()
             sink &+= drafted.fetch(Person.self, where: predicate, sortedBy: [byName], limit: 50).count
         } / 1_000
         let pageSwift: Double = try nanoseconds(1) {
+            context.forgetLists()
             let shown: [Person] = try context.fetch(Person.self).filter { (person: Person) throws -> Bool in try predicate.evaluate(person) }
             sink &+= shown.sorted(using: byName).prefix(50).count
         } / 1_000
@@ -530,8 +534,8 @@ struct Benchmarks {
         let older: Predicate<Person> = #Predicate<Person> { $0.age > 50 }
         let name: String = people[7].lastName
         let named: Predicate<Person> = #Predicate<Person> { $0.lastName == name }
-        let scanPage: Double = nanoseconds(20) { sink &+= context.fetch(Person.self, where: older, sortedBy: [byName], limit: 50).count } / 1_000
-        let scanLookup: Double = nanoseconds(20) { sink &+= context.fetch(Person.self, where: named).count } / 1_000
+        let scanPage: Double = nanoseconds(20) { context.forgetLists(); sink &+= context.fetch(Person.self, where: older, sortedBy: [byName], limit: 50).count } / 1_000
+        let scanLookup: Double = nanoseconds(20) { context.forgetLists(); sink &+= context.fetch(Person.self, where: named).count } / 1_000
         database.connection.withLock { (connection: inout Database.Connection) -> Void in
             for filler: String in fillers { #expect(sqlite3_exec(connection.handle, #"DROP INDEX "\#(filler)""#, nil, nil, nil) == SQLITE_OK) }
         }
@@ -548,7 +552,7 @@ struct Benchmarks {
         let secondPage: Double = once { sink &+= indexing.fetch(Person.self, where: older, sortedBy: [byName], limit: 50).count }
         // The second fetch only asked: the next commit builds the index, once.
         let build: Double = try once { try relaunched.commit() }
-        let indexedPage: Double = nanoseconds(200) { sink &+= indexing.fetch(Person.self, where: older, sortedBy: [byName], limit: 50).count } / 1_000
+        let indexedPage: Double = nanoseconds(200) { indexing.forgetLists(); sink &+= indexing.fetch(Person.self, where: older, sortedBy: [byName], limit: 50).count } / 1_000
         let indexedDrafts: Database.Context = Database.Context(relaunched)
         for index: Int in stride(from: 0, to: count, by: count / 50) {
             var edited: Person = people[index]
@@ -562,13 +566,13 @@ struct Benchmarks {
         let firstLookup: Double = once { sink &+= indexing.fetch(Person.self, where: named).count }
         let secondLookup: Double = once { sink &+= indexing.fetch(Person.self, where: named).count }
         try relaunched.commit()
-        let indexedLookup: Double = nanoseconds(200) { sink &+= indexing.fetch(Person.self, where: named).count } / 1_000
+        let indexedLookup: Double = nanoseconds(200) { indexing.forgetLists(); sink &+= indexing.fetch(Person.self, where: named).count } / 1_000
         // A count of the older people, against listing them all to count them. Its second run asks for an index on age,
         // which the next commit builds, and SQLite then counts in alone, without reading a row.
         for _ in 0..<2 { sink &+= indexing.fetchCount(Person.self, where: older) }
         try relaunched.commit()
-        let counted: Double = nanoseconds(20) { sink &+= indexing.fetchCount(Person.self, where: older) } / 1_000
-        let countByListing: Double = nanoseconds(5) { sink &+= indexing.fetch(Person.self, where: older).count } / 1_000
+        let counted: Double = nanoseconds(20) { indexing.forgetLists(); sink &+= indexing.fetchCount(Person.self, where: older) } / 1_000
+        let countByListing: Double = nanoseconds(5) { indexing.forgetLists(); sink &+= indexing.fetch(Person.self, where: older).count } / 1_000
         // What the index costs a write: the same commit of one row as above, now with the page's index to keep.
         let committingIndexed: Database.Context = Database.Context(relaunched)
         let commitIndexed: Double = try nanoseconds(200) {
@@ -702,17 +706,17 @@ struct Benchmarks {
             for (title, predicate): (String, Predicate<Person>?) in predicates {
                 let expected: Int = try shown.values.count { (person: Person) throws -> Bool in try predicate?.evaluate(person) ?? true }
                 #expect(context.fetchCount(Person.self, where: predicate) == expected, "\(title)")
-                let time: Double = nanoseconds(10) { sink &+= context.fetchCount(Person.self, where: predicate) }
+                let time: Double = nanoseconds(10) { context.forgetLists(); sink &+= context.fetchCount(Person.self, where: predicate) }
                 Benchmark.check("Count \(title) of 20,000\(suffix)", nanoseconds: time)
             }
             let expected: Int = try shown.values.count { (person: Person) throws -> Bool in try few.evaluate(person) }
             #expect(context.fetch(Person.self, where: few).count == expected)
-            let fetch: Double = nanoseconds(3) { sink &+= context.fetch(Person.self, where: few).count }
+            let fetch: Double = nanoseconds(3) { context.forgetLists(); sink &+= context.fetch(Person.self, where: few).count }
             Benchmark.check("Fetch lastName == name || age > 98 of 20,000\(suffix)", nanoseconds: fetch)
-            let page: Double = nanoseconds(3) { sink &+= context.fetch(Person.self, where: few, sortedBy: byAge, limit: 50).count }
+            let page: Double = nanoseconds(3) { context.forgetLists(); sink &+= context.fetch(Person.self, where: few, sortedBy: byAge, limit: 50).count }
             Benchmark.check("First 50 by age, lastName == name || age > 98 of 20,000\(suffix)", nanoseconds: page)
             let broad: Predicate<Person> = #Predicate { $0.lastName == name || $0.age > 10 }
-            let filled: Double = nanoseconds(10) { sink &+= context.fetch(Person.self, where: broad, sortedBy: byAge, limit: 50).count }
+            let filled: Double = nanoseconds(10) { context.forgetLists(); sink &+= context.fetch(Person.self, where: broad, sortedBy: byAge, limit: 50).count }
             Benchmark.check("First 50 by age, lastName == name || age > 10 of 20,000\(suffix)", nanoseconds: filled)
             #expect(sink > 0)
         }
@@ -741,15 +745,15 @@ struct Benchmarks {
                 try database.commit()
             }
             let suffix: String = isIndexed ? ", beside an index" : ""
-            let search: Double = nanoseconds(3) { sink &+= context.fetch(Person.self, where: #Predicate { $0.lastName.contains("zz") }).count }
+            let search: Double = nanoseconds(3) { context.forgetLists(); sink &+= context.fetch(Person.self, where: #Predicate { $0.lastName.contains("zz") }).count }
             Benchmark.check("Read 20,000: fetch lastName.contains, none found\(suffix)", nanoseconds: search)
-            let count: Double = nanoseconds(3) { sink &+= context.fetchCount(Person.self, where: #Predicate { $0.lastName.contains("99") }) }
+            let count: Double = nanoseconds(3) { context.forgetLists(); sink &+= context.fetchCount(Person.self, where: #Predicate { $0.lastName.contains("99") }) }
             Benchmark.check("Read 20,000: count lastName.contains\(suffix)", nanoseconds: count)
-            let everyone: Double = nanoseconds(1) { sink &+= context.fetch(Person.self).count }
+            let everyone: Double = nanoseconds(1) { context.forgetLists(); sink &+= context.fetch(Person.self).count }
             Benchmark.check("Read 20,000: fetch everyone\(suffix)", nanoseconds: everyone)
             // Another name each time, whose index no save after it builds.
             let byName: SortDescriptor<Person> = SortDescriptor(isIndexed ? \Person.firstName : \Person.lastName, comparator: .lexical)
-            let page: Double = nanoseconds(3) { sink &+= context.fetch(Person.self, sortedBy: [byName], limit: 50).count }
+            let page: Double = nanoseconds(3) { context.forgetLists(); sink &+= context.fetch(Person.self, sortedBy: [byName], limit: 50).count }
             Benchmark.check("Read 20,000: first 50 by name\(suffix)", nanoseconds: page)
         }
         #expect(sink > 0)

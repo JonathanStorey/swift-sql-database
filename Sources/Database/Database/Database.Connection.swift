@@ -33,6 +33,8 @@ extension Database {
         /// On a context's drafts, the values a `.deleteOrphans` property let go of, unless the app inserted or related them since. A save
         /// deletes each that nothing refers to: see ``Context/deleteOrphans(drafts:)``. Emptied with the drafts.
         var released: Set<Relationship.End> = []
+        /// On a context's drafts, each list and count fetched, which follows the edits made since: see ``Context/Followed``.
+        var followed: [Context.Query: any Context.Followed] = [:]
         /// On a context's drafts, the tables whose rows waiting to merge in the container are settled for a list
         /// fetch, in `temp."<table>.settled"`.
         var settled: Set<String> = []

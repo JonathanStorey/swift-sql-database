@@ -6,8 +6,8 @@ import SwiftUI
 import Testing
 
 /// Views and a property wrapper written as an app writes them, with a plain `import Database`: a context passed through
-/// the environment, read in a `body`, that updates when any context saves, as the one value it reads is edited, and
-/// as a list gains or loses one.
+/// the environment, read in a `body`, that updates when any context saves, and as a value it reads or lists is edited, or
+/// comes or goes.
 @MainActor @Suite(.serialized) struct ViewTests {
     struct Item: Codable, Equatable, Identifiable, Sendable {
         var id: Int
@@ -120,14 +120,15 @@ import Testing
         #expect(log.editor == "Item 1")
         #expect(!log.hasChanges)
 
-        // An edit shows at once where the item is read by its id, and in the list only once a save comes.
+        // An edit shows at once, both where the item is read by its id and in the list.
         log.type("Typed")
-        try await update(window) { log.editor == "Typed" }
+        try await update(window) { log.editor == "Typed" && log.list.contains("Typed") }
         #expect(log.editor == "Typed")
-        #expect(log.list == ["Item 0", "Item 1", "Item 2"])
+        #expect(log.list == ["Item 0", "Typed", "Item 2"])
         context.rollback()
-        try await update(window) { log.editor == "Item 1" }
+        try await update(window) { log.editor == "Item 1" && log.list.contains("Item 1") }
         #expect(log.editor == "Item 1")
+        #expect(log.list == ["Item 0", "Item 1", "Item 2"])
         log.type("Typed")
         // Another context's save, on another thread, shows with the edit on top of it, still a draft.
         try await Task.detached {
@@ -142,11 +143,12 @@ import Testing
         #expect(log.hasChanges)
         #expect(!log.isAnimated)
 
-        // The context's own save, animated.
-        log.toggle()
-        log.type("Typed on")
-        try withAnimation { try context.save() }
-        // The editor may show the edit before the list shows the save.
+        // An edit, animated, and the context's own save.
+        withAnimation {
+            log.toggle()
+            log.type("Typed on")
+        }
+        try context.save()
         try await update(window) { log.editor == "Typed on" && log.list.contains("Typed on") && !log.hasChanges }
         #expect(log.editor == "Typed on")
         #expect(log.list == ["Item 0", "Typed on", "Item 2", "Added"])
@@ -154,6 +156,9 @@ import Testing
         #expect(log.isAnimated)
         #expect(Database.Context(database).fetch(Item.self, id: 1) == Item(id: 1, title: "Typed on"))
 
+        // The main thread hears of the save once more, and a view that shows two changes in one update animates neither.
+        try await Task.sleep(for: .milliseconds(100))
+        window.contentView?.layoutSubtreeIfNeeded()
         // A new item and a deleted one show in the list before any save, animated as they come and go.
         log.isAnimated = false
         withAnimation { context.insert(Item(id: 4, title: "New")) }

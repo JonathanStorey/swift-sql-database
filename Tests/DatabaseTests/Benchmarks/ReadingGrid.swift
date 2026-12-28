@@ -179,6 +179,7 @@ import Testing
     }
 
     static func read(_ shape: Shape, _ predicate: Predicate<Note>?, in context: Database.Context) throws {
+        context.forgetLists()
         switch shape {
         case .all: _ = context.fetch(Note.self, where: predicate)
         case .sorted: _ = context.fetch(Note.self, where: predicate, sortedBy: [SortDescriptor(\.rank)])

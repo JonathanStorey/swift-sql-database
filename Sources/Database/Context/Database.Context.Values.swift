@@ -38,6 +38,12 @@ extension Database.Context {
     /// an index, each side gets its own. A sorted page of one gets the sort's first, and the sides' only if it goes through many
     /// values before it is full. It then reads whichever is quicker for what the sides find.
     ///
+    /// A view that calls it in its `body` updates, before any save, as a value it shows is edited, and as one enters, leaves or moves. The
+    /// context keeps what the list shows from its second fetch on, and puts an edited value in its place there, so typing runs no query.
+    /// The query runs again where only the database can tell: as a value leaves a full page, moves to where another sorts the same, or
+    /// enters without `sort`, and after most edits when `predicate` reads through a relationship. So a list always shows what the query
+    /// would find now.
+    ///
     /// It traps as ``fetch(_:id:)`` does. It also traps, with the reason, when the database cannot run `predicate` or a descriptor
     /// of `sort` exactly as Swift does, such as one that reads a computed property or sorts by an enum, or when `limit` is
     /// negative. Those are programmer errors, so the first run of the fetch shows them, not a list that is quietly wrong.
@@ -58,7 +64,7 @@ extension Database.Context {
     public func fetch<T: Codable & Identifiable>(
         _ type: T.Type, where predicate: Predicate<Fields<T>>? = nil, sortedBy sort: [SortDescriptor<T>] = [], limit: Int? = nil, including properties: [PartialKeyPath<T>]
     ) -> [T] where T.ID: Encodable {
-        fetch(type, where: predicate.map { (predicate: Predicate<Fields<T>>) -> Translation in { (isPage: Bool, types: [String: Database.Schema]) throws -> PredicateSQL in try PredicateSQL(predicate, on: Database.Connection.document, isPage: isPage, types: types) } }, sortedBy: sort, limit: limit, including: properties)
+        fetch(type, where: predicate.map { (predicate: Predicate<Fields<T>>) -> Condition<T> in Self.condition(predicate) }, sortedBy: sort, limit: limit, including: properties)
     }
 
     /// As ``fetch(_:where:sortedBy:limit:including:)``, for a predicate of Foundation's own, such as `#Predicate<Note> { … }`, whose type is not
@@ -75,24 +81,35 @@ extension Database.Context {
     public func fetch<T: Codable & Identifiable>(
         _ type: T.Type, where predicate: Predicate<T>?, sortedBy sort: [SortDescriptor<T>] = [], limit: Int? = nil, including properties: [PartialKeyPath<T>]
     ) -> [T] where T.ID: Encodable {
-        fetch(type, where: predicate.map { (predicate: Predicate<T>) -> Translation in { (isPage: Bool, types: [String: Database.Schema]) throws -> PredicateSQL in try PredicateSQL(predicate, on: Database.Connection.document, isPage: isPage, types: types) } }, sortedBy: sort, limit: limit, including: properties)
+        fetch(type, where: predicate.map { (predicate: Predicate<T>) -> Condition<T> in Self.condition(predicate) }, sortedBy: sort, limit: limit, including: properties)
     }
 
-    /// A predicate as SQL, for a query that is sorted and limited or not, by the types the context knows.
-    private typealias Translation = (_ isPage: Bool, _ types: [String: Database.Schema]) throws -> PredicateSQL
+    /// A predicate on a `T`: as SQL, for a query that is sorted and limited or not, by the types the context knows, and as Swift tests a value.
+    private typealias Condition<T> = (sql: (_ isPage: Bool, _ types: [String: Database.Schema]) throws -> PredicateSQL, matches: (T) -> Bool)
+
+    /// `predicate` as a fetch uses it. Where evaluating it throws, it selects nothing, as its SQL does.
+    private static func condition<T: Decodable>(_ predicate: Predicate<Fields<T>>) -> Condition<T> {
+        (sql: { (isPage: Bool, types: [String: Database.Schema]) throws -> PredicateSQL in try PredicateSQL(predicate, on: Database.Connection.document, isPage: isPage, types: types) },
+         matches: { (value: T) -> Bool in (try? predicate.evaluate(Fields(value))) ?? false })
+    }
+
+    /// As that, for a predicate of Foundation's own.
+    private static func condition<T: Decodable>(_ predicate: Predicate<T>) -> Condition<T> {
+        (sql: { (isPage: Bool, types: [String: Database.Schema]) throws -> PredicateSQL in try PredicateSQL(predicate, on: Database.Connection.document, isPage: isPage, types: types) },
+         matches: { (value: T) -> Bool in (try? predicate.evaluate(value)) ?? false })
+    }
 
     /// `predicate`, on values of `type`, as SQL. The drafts are not held meanwhile, as it encodes the predicate's constants, whose own
     /// `encode(to:)` may use the context.
-    private func translate<T: Codable>(_ predicate: Translation?, of type: T.Type, isPage: Bool = false) throws -> PredicateSQL? {
-        try predicate?(isPage, drafts.connection.withLock { (drafts: inout Database.Connection) -> [String: Database.Schema] in
+    private func translate<T: Codable>(_ predicate: Condition<T>?, of type: T.Type, isPage: Bool = false) throws -> PredicateSQL? {
+        try predicate?.sql(isPage, drafts.connection.withLock { (drafts: inout Database.Connection) -> [String: Database.Schema] in
             _ = drafts.types[type]
             return drafts.types
         })
     }
 
-    private func fetch<T: Codable & Identifiable>(_ type: T.Type, where predicate: Translation?, sortedBy sort: [SortDescriptor<T>], limit: Int?, including properties: [PartialKeyPath<T>]) -> [T] where T.ID: Encodable {
+    private func fetch<T: Codable & Identifiable>(_ type: T.Type, where predicate: Condition<T>?, sortedBy sort: [SortDescriptor<T>], limit: Int?, including properties: [PartialKeyPath<T>]) -> [T] where T.ID: Encodable {
         read { () throws -> [T] in
-            count
             // SQLite reads a negative limit as none, where `prefix(_:)` traps: neither is what a caller meant.
             if let limit, limit < 0 {
                 throw DatabaseError(code: SQLITE_MISUSE, message: "A fetch of \(T.self) asked for a negative limit, \(limit).")
@@ -107,19 +124,32 @@ extension Database.Context {
             }
             let table: String = Database.tableName(for: type)
             requestIndexes(on: table, for: condition, sortedBy: order, isPage: isPage)
-            let (values, isFar): ([T], Bool) = try drafts.connection.withLock { (drafts: inout Database.Connection) throws -> ([T], Bool) in
+            let query: Query = Query(table, where: condition, sortedBy: order, limit: limit, including: properties)
+            // The views that show the list hold the same values as it keeps, which are only read.
+            nonisolated(unsafe) var values: [T] = []
+            let isFar: Bool = try drafts.connection.withLock { (drafts: inout Database.Connection) throws -> Bool in
+                let relationships: Database.Relationship.Properties = drafts.types[type].relationships
+                let list: List<T>? = register(query, drafts: &drafts) { () -> List<T> in
+                    // A value alone does not tell what a predicate reads of another, so its own type is one it cannot follow then.
+                    let read: [String] = condition?.related.map(\.table) ?? []
+                    let included: [String] = properties.isEmpty ? [] : relationships.values.map(\.target)
+                    return List(matches: predicate?.matches ?? { (_: T) -> Bool in true }, sortedBy: sort, limit: limit, including: properties, related: Set(read.isEmpty ? included : [table] + read + included))
+                }
+                if let shown: [T] = try list?.values(at: drafts.dataVersion(of: "container")) {
+                    values = shown
+                    return false
+                }
                 // One snapshot of the container for server merges and the query, so both read the same commit.
-                try drafts.snapshot { (drafts: inout Database.Connection) throws -> ([T], Bool) in
+                return try drafts.snapshot { (drafts: inout Database.Connection) throws -> Bool in
                     let schema: Database.Schema = try update(type, drafts: &drafts)
                     for (related, _): (String, [String]) in condition?.related ?? [] { if let schema: Database.Schema = drafts.types[related] { try update(schema, drafts: &drafts) } }
                     let scope: Database.Relationship.Scope? = schema.relationships.isEmpty ? nil : Database.Relationship.Scope(value: (type: schema.table, id: "", relationships: schema.relationships), isDecoding: true)
-                    // Nothing else holds the values, as in `value(of:key:drafts:)`.
-                    nonisolated(unsafe) var values: [T] = []
                     let isFar: Bool = try Database.Relationship.Scope.$current.withValue(scope) { () throws -> Bool in
                         try Self.forEachValue(of: type, in: schema.table, where: condition, orderedBy: order, limit: limit, drafts: &drafts) { (_: Database.Row.ID, value: T) -> Void in values.append(value) }
                     }
                     try include(properties, in: values, drafts: &drafts)
-                    return (values, isFar)
+                    try list?.keep(values, at: drafts.dataVersion(of: "container"))
+                    return isFar
                 }
             }
             if isFar { for columns: [String] in condition?.alternatives ?? [] { container.index(columns, on: table) } }
@@ -135,27 +165,34 @@ extension Database.Context {
     /// The second count of a shape in a launch asks for the index it reads through, as a list fetch does: the values it
     /// tests for equality, then the first value it orders. A list fetch's index that begins with those serves it.
     ///
+    /// A view that calls it in its `body` updates, before any save, as a value starts or stops matching.
+    ///
     /// It traps as ``fetch(_:where:sortedBy:limit:including:)`` does.
     public func fetchCount<T: Codable & Identifiable>(_ type: T.Type, where predicate: Predicate<Fields<T>>? = nil) -> Int where T.ID: Encodable {
-        fetchCount(type, where: predicate.map { (predicate: Predicate<Fields<T>>) -> Translation in { (isPage: Bool, types: [String: Database.Schema]) throws -> PredicateSQL in try PredicateSQL(predicate, on: Database.Connection.document, isPage: isPage, types: types) } })
+        fetchCount(type, where: predicate.map { (predicate: Predicate<Fields<T>>) -> Condition<T> in Self.condition(predicate) })
     }
 
     /// As ``fetchCount(_:where:)``, for a predicate of Foundation's own, such as `#Predicate<Note> { … }`, whose type is not isolated to
     /// an actor.
     @_disfavoredOverload
     public func fetchCount<T: Codable & Identifiable>(_ type: T.Type, where predicate: Predicate<T>?) -> Int where T.ID: Encodable {
-        fetchCount(type, where: predicate.map { (predicate: Predicate<T>) -> Translation in { (isPage: Bool, types: [String: Database.Schema]) throws -> PredicateSQL in try PredicateSQL(predicate, on: Database.Connection.document, isPage: isPage, types: types) } })
+        fetchCount(type, where: predicate.map { (predicate: Predicate<T>) -> Condition<T> in Self.condition(predicate) })
     }
 
-    private func fetchCount<T: Codable & Identifiable>(_ type: T.Type, where predicate: Translation?) -> Int where T.ID: Encodable {
+    private func fetchCount<T: Codable & Identifiable>(_ type: T.Type, where predicate: Condition<T>?) -> Int where T.ID: Encodable {
         read { () throws -> Int in
-            count
             // As in `fetch(_:where:sortedBy:limit:including:)`.
             let condition: PredicateSQL? = try translate(predicate, of: type)
             let table: String = Database.tableName(for: type)
             requestIndexes(on: table, for: condition)
+            if predicate == nil { count }
             return try drafts.connection.withLock { (drafts: inout Database.Connection) throws -> Int in
-                try drafts.snapshot { (drafts: inout Database.Connection) throws -> Int in
+                if let predicate, let condition {
+                    _ = register(Query(table, where: condition, isCount: true), drafts: &drafts) { () -> Count<T> in
+                        Count(matches: predicate.matches, related: condition.related.isEmpty ? [] : Set([table] + condition.related.map(\.table)))
+                    }
+                }
+                return try drafts.snapshot { (drafts: inout Database.Connection) throws -> Int in
                     for (related, _): (String, [String]) in condition?.related ?? [] { if let schema: Database.Schema = drafts.types[related] { try update(schema, drafts: &drafts) } }
                     return try Self.count(in: update(type, drafts: &drafts).table, where: condition, drafts: &drafts)
                 }

@@ -59,7 +59,7 @@ extension Benchmarks {
             let insert: Double = Benchmark.nanoseconds(10) { for value: T in values { context.insert(value) } }
             context.rollback()
             let single: Double = Benchmark.nanoseconds(10) { for value: T in values where context.fetch(T.self, id: value.id) != nil { found += 1 } }
-            let list: Double = Benchmark.nanoseconds(20) { found += context.fetch(T.self).count }
+            let list: Double = Benchmark.nanoseconds(20) { context.forgetLists(); found += context.fetch(T.self).count }
             #expect(found == 5 * 30 * values.count)
             Benchmark.check("\(name): insert again", nanoseconds: insert / count)
             Benchmark.check("\(name): fetch by id", nanoseconds: single / count)
@@ -169,7 +169,7 @@ extension Benchmarks {
             let fetch: Double = Benchmark.nanoseconds(3) { for owner: Owner in sample { found += context.fetch(owner.items).count } }
             #expect(found == 5 * 3 * sample.count * size)
             Benchmark.check("\(name): fetch(owner.items), per value", nanoseconds: fetch / each)
-            let together: Double = Benchmark.nanoseconds(3) { found += context.fetch(Owner.self, limit: sample.count, including: \.items).count }
+            let together: Double = Benchmark.nanoseconds(3) { context.forgetLists(); found += context.fetch(Owner.self, limit: sample.count, including: \.items).count }
             Benchmark.check("\(name): fetch(Owner.self, including: \\.items), per value", nanoseconds: together / each)
             let including: Double = Benchmark.nanoseconds(3) { for owner: Owner in sample { found += context.fetch(Owner.self, id: owner.id, including: \.items)?.items.count ?? 0 } }
             Benchmark.check("\(name): fetch(Owner.self, id:, including: \\.items), per value", nanoseconds: including / each)
@@ -181,9 +181,9 @@ extension Benchmarks {
             let one: Double = Benchmark.nanoseconds(10) { for row: Item in rows where context.fetch(row.owner) != nil { found += 1 } }
             Benchmark.check("\(name): 100 owners, fetch(item.owner) each", nanoseconds: one)
             let ids: [UUID] = rows.map(\.id)
-            let listed: Double = Benchmark.nanoseconds(10) { found += context.fetch(Item.self, where: #Predicate { ids.contains($0.id) }).count }
+            let listed: Double = Benchmark.nanoseconds(10) { context.forgetLists(); found += context.fetch(Item.self, where: #Predicate { ids.contains($0.id) }).count }
             Benchmark.check("\(name): 100 items, fetch(Item.self)", nanoseconds: listed)
-            let all: Double = Benchmark.nanoseconds(10) { found += context.fetch(Item.self, where: #Predicate { ids.contains($0.id) }, including: \.owner).count }
+            let all: Double = Benchmark.nanoseconds(10) { context.forgetLists(); found += context.fetch(Item.self, where: #Predicate { ids.contains($0.id) }, including: \.owner).count }
             Benchmark.check("\(name): 100 items, fetch(Item.self, including: \\.owner)", nanoseconds: all)
         }
 
@@ -290,12 +290,12 @@ extension Benchmarks {
             func measure(_ title: String, _ predicate: Predicate<Note>, expecting expected: Int, limit: Int? = nil, times: Int = 3) throws {
                 let first: Int = context.fetch(Note.self, where: predicate, sortedBy: limit == nil ? [] : newest, limit: limit).count
                 #expect(first == expected, "\(title)")
-                let time: Double = Benchmark.nanoseconds(times) { found += context.fetch(Note.self, where: predicate, sortedBy: limit == nil ? [] : newest, limit: limit).count }
+                let time: Double = Benchmark.nanoseconds(times) { context.forgetLists(); found += context.fetch(Note.self, where: predicate, sortedBy: limit == nil ? [] : newest, limit: limit).count }
                 Benchmark.check("\(count) notes: \(title)", nanoseconds: time)
             }
             func measureCount(_ title: String, _ predicate: Predicate<Note>, expecting expected: Int) throws {
                 #expect(context.fetchCount(Note.self, where: predicate) == expected, "count \(title)")
-                let time: Double = Benchmark.nanoseconds(1) { found += context.fetchCount(Note.self, where: predicate) }
+                let time: Double = Benchmark.nanoseconds(1) { context.forgetLists(); found += context.fetchCount(Note.self, where: predicate) }
                 Benchmark.check("\(count) notes: count \(title)", nanoseconds: time)
             }
             // Learned once, as a context does.

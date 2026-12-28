@@ -255,6 +255,7 @@ import Versioning
         let context: Database.Context = Database.Context(database)
         /// The indexes on the items' `columns`, by how each begins, that `read` goes through, as SQLite plans each statement it leaves.
         func indexes(on columns: [String] = ["rank", "title"], _ read: () throws -> Void) throws -> Set<String> {
+            context.forgetLists()
             context.drafts.connection.withLock { (drafts: inout Database.Connection) -> Void in
                 for statement: OpaquePointer in drafts.statements.values { sqlite3_stmt_status(statement, SQLITE_STMTSTATUS_RUN, 1) }
             }

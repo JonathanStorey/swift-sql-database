@@ -382,10 +382,12 @@ Before any save, a view also updates with the drafts it shows:
 |---|---|
 | `fetch(Book.self, id: id)` | that book is inserted or deleted |
 | `fetch(Book.self, id: id, including: \.author)`, `fetch(book.author)`, `fetch(book.tags)` | the book or a value it comes with is, or the book gets another |
-| a list, `fetchCount(Book.self)`, `fetchCount(book.tags)` | there are more or fewer values, or relationships, of any type |
+| a list, such as `fetch(Book.self, where: …, sortedBy: …)` | a book it shows is edited, or one enters, leaves or moves |
+| `fetchCount(Book.self, where: …)` | a book starts or stops matching |
+| `fetchCount(Book.self)`, `fetchCount(book.tags)` | there are more or fewer values, or relationships, of any type |
 | `hasChanges` | it turns true |
 
-So an editor follows each keystroke, which never runs a list's query again:
+So an editor follows each keystroke:
 
 ```swift
 struct NoteTitle: View {
@@ -398,8 +400,14 @@ struct NoteTitle: View {
 }
 ```
 
-A list shows, sorts and filters by an edit once it is saved. For a row that follows each keystroke, fetch its value by id in
-a view of its own. To animate a list, put the insert or delete in `withAnimation`, and for an edit the save.
+A list follows it too, and always shows what its query would find now. The context keeps what the list shows, and puts the edited
+value in its place there, so a keystroke rarely runs the query. It does run again when:
+
+- a value leaves or enters a list with a `limit`, and only the database knows which comes next,
+- a value moves to where another sorts the same, or enters a list without a sort,
+- the list's predicate reads through a relationship, or an edited value is one the list's own come with.
+
+To animate a list, put the insert or delete in `withAnimation`, not the save after it, which changes nothing the list shows.
 
 None of this needs SwiftUI. Any code can follow a fetch:
 
