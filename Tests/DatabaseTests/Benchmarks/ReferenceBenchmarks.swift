@@ -171,6 +171,8 @@ extension Benchmarks {
             Benchmark.check("\(name): fetch(owner.items), per value", nanoseconds: fetch / each)
             let together: Double = Benchmark.nanoseconds(3) { found += context.fetch(\.items, of: Array(sample)).count }
             Benchmark.check("\(name): fetch(\\.items, of: owners), per value", nanoseconds: together / each)
+            let including: Double = Benchmark.nanoseconds(3) { for owner: Owner in sample { found += context.fetch(Owner.self, id: owner.id, including: \.items)?.items.count ?? 0 } }
+            Benchmark.check("\(name): fetch(Owner.self, id:, including: \\.items), per value", nanoseconds: including / each)
             let counted: Double = Benchmark.nanoseconds(3) { for owner: Owner in sample { found += context.fetchCount(owner.items) } }
             Benchmark.check("\(name): fetchCount(owner.items), per value", nanoseconds: counted / each)
 

@@ -12,9 +12,10 @@
 ///     context.remove(fiction, from: book.tags)
 ///     context.removeAll(from: book.tags)
 ///
-/// As a ``Reference`` does, the property only names the relationship. It always reads an empty array, and the value's JSON
-/// never holds it: each one is saved and synced as a relationship, an object of its own. So what two devices add to one book's tags is all
-/// there on both, and neither changes the book. The values come in the order they were added, each once.
+/// As a ``Reference`` does, the property only names the relationship. It reads an empty array, unless the value was fetched with
+/// what it refers to: see ``Database/Context/fetch(_:id:including:)``. The value's JSON never holds it:
+/// each one is saved and synced as a relationship, an object of its own. So what two devices add to one book's tags is all there on
+/// both, and neither changes the book. The values come in the order they were added, each once.
 ///
 /// It is read-only, as `book.tags.append(fiction)` could not reach the database. It takes no default, and a value cannot be
 /// made with others: insert the value, then the others into its property.
@@ -86,17 +87,18 @@ public struct References<Target: Identifiable> where Target.ID: Codable {
         owner = Self.declare(from: inverse)
     }
 
-    /// Always empty: ``Database/Context/fetch(_:)`` reads the values this refers to.
+    /// The values this refers to, in the order they were added, when its value was fetched `including:` this property, and otherwise
+    /// empty: ``Database/Context/fetch(_:)`` reads them.
     public var wrappedValue: [Target] {
         Database.Relationship.Scope.current?.read.append(self)
-        return []
+        return included ?? []
     }
 }
 
 extension References: Sendable where Target: Sendable {}
 
-/// Every one is equal, as a value's relationships are not part of it.
+/// Two are equal when they read the same: always, unless one was fetched with the values it refers to.
 extension References: Hashable {
-    public static func == (left: Self, right: Self) -> Bool { true }
+    public static func == (left: Self, right: Self) -> Bool { left.reads(sameAs: right) }
     public func hash(into hasher: inout Hasher) {}
 }

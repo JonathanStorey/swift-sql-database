@@ -141,7 +141,8 @@ context.removeAll(from: book.tags)                        // The tags stay in th
 try context.save()
 ```
 
-The property itself is read-only and always reads nil, or an empty array: `book.author` names the relationship, and `fetch` reads it.
+The property itself is read-only: `book.author` names the relationship, and `fetch` reads it. Unless the book was fetched
+`including:` it, as below, it reads nil, or an empty array.
 It takes no default, and a value cannot be made with others, so inserting into the property is the one way to relate them. A
 relationship is saved and synced as an object of its own, so changing it never changes the book or the author, and never
 conflicts with an edit to either. When two devices give a book different authors, both end with the one given last. When they add different
@@ -153,6 +154,21 @@ has it once, in its first place, and the book itself is not saved. As with any i
 
 `remove` ends a relationship and keeps both values, unless a [delete rule](#delete-rules) finds an orphan. `delete` deletes a value,
 and its relationships with it.
+
+A fetch by id can bring what a relationship refers to with the book, decoded. Name the properties to include:
+
+```swift
+let book: Book? = context.fetch(Book.self, id: id, including: \.author, \.tags)
+let name: String? = book?.author?.name
+let ids: [String] = book?.tags.map(\.id) ?? []
+
+let shown: [PartialKeyPath<Book>] = [\.author, \.tags]   // Or keep the properties as an array.
+let same: Book? = context.fetch(Book.self, id: id, including: shown)
+```
+
+A property you leave out still reads nil or empty, which does not mean that the book has none. What it includes are values, as the book
+is, so fetch again after relating or editing one. They come without the values they refer to themselves, but
+`context.fetch(author.books)` works on each as ever. Two copies of a book are equal only when these properties read the same in both.
 
 A list that shows the author of every book fetches them together, which is faster than one at a time:
 

@@ -33,6 +33,24 @@ extension References: Database.Relationship.Wrapper {
     }
 }
 
+// MARK: - Values fetched with it
+
+extension Database.Relationship.Wrapper {
+    /// The values it refers to, when its own value was fetched with them, or nil when it was not.
+    var included: [Target]? { property.flatMap { (property: String) -> Any? in owner.included[property] } as? [Target] }
+
+    /// Whether this reads what `other` does: the same values in the same order, or none. Those that are not `Equatable` are compared by
+    /// their ids alone.
+    func reads(sameAs other: Self) -> Bool {
+        // Nearly every value: fetched with none.
+        if owner.included.isEmpty, other.owner.included.isEmpty { return true }
+        let (values, others): ([Target], [Target]) = (included ?? [], other.included ?? [])
+        func isEqual<Value: Equatable>(as type: Value.Type) -> Bool { values as? [Value] == others as? [Value] }
+        guard let type: any Equatable.Type = Target.self as? any Equatable.Type else { return values.map(\.id) == others.map(\.id) }
+        return isEqual(as: type)
+    }
+}
+
 // MARK: - Encoding
 
 extension KeyedEncodingContainer {
@@ -116,6 +134,9 @@ extension Database.Relationship {
         private typealias State = (value: Value?, property: String?, isAmbiguous: Bool)
 
         private let state: Mutex<State>
+        /// By property, the values a fetch included, each an array of the property's `Target`. Written only before the
+        /// fetch returns the value this belongs to, so reading it needs no lock.
+        nonisolated(unsafe) var included: [String: Any] = [:]
 
         init() {
             state = Mutex((value: nil, property: nil, isAmbiguous: false))
@@ -186,12 +207,18 @@ extension Database.Relationship {
         /// The relationship `property` reads, such as `book.author`, and what its value's type declares, or nil
         /// when no context has inserted or fetched that value. Traps when it does not read exactly one relationship.
         static func place<Value>(of property: () -> Value) -> (place: Database.Relationship.Place, relationships: Database.Relationship.Properties)? {
+            let relationship: any Wrapper = wrapper(of: property)
+            return relationship.owner.place(at: relationship.property, isToOne: type(of: relationship).isToOne)
+        }
+
+        /// The relationship `property` reads, such as `book.author`. Traps when it does not read exactly one.
+        static func wrapper<Value>(of property: () -> Value) -> any Wrapper {
             let scope: Scope = Scope()
             _ = $current.withValue(scope) { () -> Value in property() }
             precondition(scope.read.count == 1, scope.read.isEmpty
                 ? "The \(Value.self) given is not a @Reference or @References property of a value, such as book.author."
                 : "The \(Value.self) given reads \(scope.read.count) relationships. Name one, such as book.author.")
-            return scope.read[0].owner.place(at: scope.read[0].property, isToOne: type(of: scope.read[0]).isToOne)
+            return scope.read[0]
         }
     }
 }

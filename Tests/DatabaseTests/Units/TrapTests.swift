@@ -64,6 +64,24 @@ import Testing
         Self.check(result, says: "which is not stored")
     }
 
+    @Test func includingAPropertyThatIsNoRelationship() async throws {
+        let result: ExitTest.Result? = await #expect(processExitsWith: .failure, observing: [\.standardErrorContent]) {
+            let context: Database.Context = Database.Context(try Database())
+            context.insert(Book())
+            _ = context.fetch(Book.self, id: 1, including: \.title)
+        }
+        Self.check(result, says: "is not a @Reference or @References property")
+    }
+
+    @Test func includingAPropertyBeyondARelationship() async throws {
+        let result: ExitTest.Result? = await #expect(processExitsWith: .failure, observing: [\.standardErrorContent]) {
+            let context: Database.Context = Database.Context(try Database())
+            context.insert(Book())
+            _ = context.fetch(Book.self, id: 1, including: \.author?.name)
+        }
+        Self.check(result, says: "is not a @Reference or @References property")
+    }
+
     @Test func aSortByAComputedProperty() async throws {
         let result: ExitTest.Result? = await #expect(processExitsWith: .failure, observing: [\.standardErrorContent]) {
             let context: Database.Context = Database.Context(try Database())

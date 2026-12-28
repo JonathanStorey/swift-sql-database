@@ -23,6 +23,11 @@ import Testing
 
     private func titles(_ predicate: Predicate<Fields<Book>>) -> Set<String> { Set(context.fetch(Book.self, where: predicate).map(\.title)) }
 
+    @Test func aBookComesWithWhatItRefersTo() throws {
+        let book: Book = try #require(context.fetch(Book.self, id: dune.id, including: \.author, \.tags))
+        #expect(book.author?.name == "Frank" && book.tags.map(\.name) == ["fiction", "classic"])
+    }
+
     @Test func relationshipsReadFromBothSides() throws {
         // Fetched outside `#expect`, which would read the property before the context can name it.
         let author: Author? = context.fetch(dune.author)
