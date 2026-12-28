@@ -135,7 +135,7 @@ import Versioning
             let document: String = Database.Connection.document
             let name: String = try context.drafts.connection.withLock { (drafts: inout Database.Connection) throws -> String in
                 let query: PredicateSQL? = try predicate.map { (predicate: Predicate<Entry>) throws -> PredicateSQL in try PredicateSQL(predicate, on: document, isPage: !sort.isEmpty && limit != nil) }
-                let way: Database.Connection.Way = try drafts.way(through: Database.tableName(for: Entry.self), where: query, orderedBy: sort.map { (sort: SortDescriptor<Entry>) -> String in sort.sql(on: document)! }, limit: limit)
+                let way: Database.Context.Way = try Database.Context.way(through: Database.tableName(for: Entry.self), where: query, orderedBy: sort.map { (sort: SortDescriptor<Entry>) -> String in sort.sql(on: document)! }, limit: limit, drafts: &drafts)
                 return way.steps != nil ? "walk" : way.source.contains("INDEXED BY") ? "covering index" : way.test.hasPrefix("+") ? "table" : "search"
             }
             ways[name, default: 0] += 1

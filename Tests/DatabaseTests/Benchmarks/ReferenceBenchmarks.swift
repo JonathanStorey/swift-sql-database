@@ -293,7 +293,10 @@ extension Benchmarks {
                 let time: Double = Benchmark.nanoseconds(1) { found += context.fetchCount(Note.self, where: predicate) }
                 Benchmark.check("\(count) notes: count \(title)", nanoseconds: time)
             }
-            let translate: Double = try Benchmark.nanoseconds(1_000) { found += try PredicateSQL(#Predicate<Note> { $0.writer?.name == name }, on: Database.Connection.document).arguments.count }
+            // Learned once, as a context does.
+            var types: [String: Database.Schema] = [:]
+            _ = types[Note.self]
+            let translate: Double = try Benchmark.nanoseconds(1_000) { found += try PredicateSQL(#Predicate<Note> { $0.writer?.name == name }, on: Database.Connection.document, types: types).arguments.count }
             Benchmark.check("\(count) notes: translate writer?.name == name", nanoseconds: translate)
             for isIndexed: Bool in [false, true] {
                 let suffix: String = isIndexed ? ", indexed" : ""

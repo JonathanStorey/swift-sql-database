@@ -206,12 +206,12 @@ import Testing
             let query: PredicateSQL = try PredicateSQL(predicate, on: Database.Connection.document, isPage: shape == .page)
             var queries: [(name: String, query: PredicateSQL)] = [("listing, ", query), ("testing each, ", query.testingEach)]
             if let walking: PredicateSQL = query.walking { queries += [("walking, ", walking), ("walking and testing each, ", walking.testingEach)] }
-            steps = try context.drafts.connection.withLock { (drafts: inout Database.Connection) throws -> Int32 in try drafts.way(through: Self.table, where: query, orderedBy: [SortDescriptor(\Note.rank).sql(on: Database.Connection.document)!], limit: 50).steps ?? 0 }
+            steps = try context.drafts.connection.withLock { (drafts: inout Database.Connection) throws -> Int32 in try Database.Context.way(through: Self.table, where: query, orderedBy: [SortDescriptor(\Note.rank).sql(on: Database.Connection.document)!], limit: 50, drafts: &drafts).steps ?? 0 }
             let order: [String] = isOrdered ? [SortDescriptor(\Note.rank).sql(on: Database.Connection.document)!] : []
             for (name, query): (String, PredicateSQL) in queries {
                 written += try statements(on: handle) {
                     try context.drafts.connection.withLock { (drafts: inout Database.Connection) throws -> Void in
-                        if shape == .count { _ = try drafts.count(in: Self.table, where: query) } else if let statement: OpaquePointer = try drafts.list(Self.table, by: drafts.way(through: Self.table, where: query, orderedBy: order), orderedBy: order, limit: shape == .page ? 50 : nil, selecting: Database.Connection.document + ", id") {
+                        if shape == .count { _ = try Database.Context.count(in: Self.table, where: query, drafts: &drafts) } else if let statement: OpaquePointer = try Database.Context.list(Self.table, by: Database.Context.way(through: Self.table, where: query, orderedBy: order, drafts: &drafts), orderedBy: order, limit: shape == .page ? 50 : nil, selecting: Database.Connection.document + ", id", drafts: &drafts) {
                             sqlite3_step(statement)
                             sqlite3_reset(statement)
                             sqlite3_clear_bindings(statement)

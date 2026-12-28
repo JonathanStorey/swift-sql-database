@@ -424,11 +424,11 @@ import Versioning
     // MARK: Both sides
 
     @Test func aTypeTellsItsOtherSides() throws {
-        let book: Database.RelationshipProperties = try Database.relationships(of: Book.self)
+        let book: Database.Relationship.Properties = try Database.Relationship.properties(of: Book.self)
         #expect(book.mapValues(\.inverse) == ["author": "books", "tags": nil])
         #expect(book.mapValues(\.isToOne) == ["author": true, "tags": false])
-        #expect(try Database.relationships(of: Tag.self).mapValues(\.inverse) == ["books": "tags"])
-        #expect(try Database.relationships(of: Person.self).mapValues(\.inverse) == ["follows": nil, "followers": "follows"])
+        #expect(try Database.Relationship.properties(of: Tag.self).mapValues(\.inverse) == ["books": "tags"])
+        #expect(try Database.Relationship.properties(of: Person.self).mapValues(\.inverse) == ["follows": nil, "followers": "follows"])
     }
 
     @Test(arguments: [true, false]) func oneAuthorHasManyBooks(isFirst: Bool) throws {
@@ -554,10 +554,10 @@ import Versioning
     }
 
     @Test func aFromThatNamesNoOtherSideThrows() throws {
-        #expect(try Database.relationships(of: Plain.self).mapValues(\.isToOne) == ["tags": false, "author": true])
-        #expect(try Database.relationships(of: Step.self).mapValues(\.inverse) == ["next": nil, "previous": "next"])
-        #expect(throws: DatabaseError.self) { try Database.relationships(of: Stranger.self) }
-        #expect(throws: DatabaseError.self) { try Database.relationships(of: Computed.self) }
+        #expect(try Database.Relationship.properties(of: Plain.self).mapValues(\.isToOne) == ["tags": false, "author": true])
+        #expect(try Database.Relationship.properties(of: Step.self).mapValues(\.inverse) == ["next": nil, "previous": "next"])
+        #expect(throws: DatabaseError.self) { try Database.Relationship.properties(of: Stranger.self) }
+        #expect(throws: DatabaseError.self) { try Database.Relationship.properties(of: Computed.self) }
     }
 
     // MARK: Contexts and deletions

@@ -249,12 +249,9 @@ extension Database.Connection {
     /// Keeps `name` as that of the server this database syncs with. When another was kept, what that one has is forgotten first,
     /// and its token.
     fileprivate mutating func adopt(server name: String) throws {
-        guard let handle: OpaquePointer = handle else { throw DatabaseError.closed }
         if let statement: OpaquePointer = try statement(ifTablesExist: #"SELECT server FROM main."_server""#) {
             defer { sqlite3_reset(statement) }
-            let stepped: Int32 = sqlite3_step(statement)
-            guard stepped == SQLITE_ROW || stepped == SQLITE_DONE else { throw DatabaseError(code: stepped, handle: handle) }
-            if stepped == SQLITE_ROW, let kept: UnsafePointer<UInt8> = sqlite3_column_text(statement, 0) {
+            if try step(statement), let kept: UnsafePointer<UInt8> = sqlite3_column_text(statement, 0) {
                 if String(cString: kept) == name { return }
                 sqlite3_reset(statement)
                 try removeTags()
@@ -271,16 +268,13 @@ extension Database.Connection {
         if compiled == nil {
             // With no table yet, there is nothing to forget.
             guard value != nil else { return }
-            let created: Int32 = sqlite3_exec(handle, #"CREATE TABLE "_server" (id INTEGER PRIMARY KEY CHECK (id = 1), server TEXT, token BLOB) STRICT"#, nil, nil, nil)
-            guard created == SQLITE_OK else { throw DatabaseError(code: created, handle: handle) }
+            try check(sqlite3_exec(handle, #"CREATE TABLE "_server" (id INTEGER PRIMARY KEY CHECK (id = 1), server TEXT, token BLOB) STRICT"#, nil, nil, nil))
             compiled = try statement(sql)
         }
         guard let statement: OpaquePointer = compiled else { return }
         defer { sqlite3_reset(statement); sqlite3_clear_bindings(statement) }
-        let bound: Int32 = Self.bind(value, to: statement, at: 1)
-        guard bound == SQLITE_OK else { throw DatabaseError(code: bound, handle: handle) }
-        let stepped: Int32 = sqlite3_step(statement)
-        guard stepped == SQLITE_DONE else { throw DatabaseError(code: stepped, handle: handle) }
+        try bind(value, to: statement, at: 1)
+        try step(statement)
     }
 
     /// Makes `row`, or for nil every row, one the server never had: its value is a change made here, with no upload in flight, and a
@@ -303,14 +297,97 @@ extension Database.Connection {
                 guard let statement: OpaquePointer = try self.statement(ifTablesExist: sql + condition) else { break }
                 defer { sqlite3_reset(statement); sqlite3_clear_bindings(statement) }
                 if let row {
-                    let bound: Int32 = Self.bind(row.id, to: statement, at: 1)
-                    guard bound == SQLITE_OK else { throw DatabaseError(code: bound, handle: handle) }
+                    try bind(row.id, to: statement, at: 1)
                 }
-                let stepped: Int32 = sqlite3_step(statement)
-                guard stepped == SQLITE_DONE else { throw DatabaseError(code: stepped, handle: handle) }
+                try step(statement)
                 if sqlite3_changes(handle) > 0 { changed.insert(table) }
             }
         }
         if row == nil { try setServer("token", to: nil) }
+    }
+}
+
+extension Database {
+    // MARK: Reading for a server
+
+    /// The rows to upload, in an order that a server with foreign keys can save them in, with the table each belongs to, each with its ``Database/Row/upload``:
+    /// what to send, the key to send it under, and the tag the save must name.
+    ///
+    ///     let pending: [(type: String, row: Database.Row)] = try database.fetchPending(limit: 400)
+    ///     for (type, row) in pending {
+    ///         guard let upload: Database.Row.Upload = row.upload else { continue }
+    ///         // Send `try upload.json`, or a deletion when it is nil, under `upload.key`, naming `upload.expected`.
+    ///     }
+    ///
+    /// An upload whose answer never came, as when the connection dropped or the app quit, is handed out again exactly
+    /// as it was, before any new one: the server answers a key it already saved with the tag it saved it as, so a
+    /// lost answer never saves a change twice, and a change made since waits for that answer to upload from it. Every
+    /// other row with a change of its own gets a new upload of its value now, kept in the container until its answer
+    /// is saved by ``save(_:)``. Until then, a server version that arrives for that row waits beside it, unmerged,
+    /// since only the answer says whether that version already holds what was sent.
+    ///
+    /// `limit` caps the rows read from each table, and the whole result; nil, or a negative limit, reads
+    /// them all. Rows in `excluded`, by type and id, are left out and get no upload while they have the tag it gives.
+    ///
+    /// Values made or edited come first, then relationships, deleted relationships and deleted values, each oldest change
+    /// first, so a relationship never comes before a value it needs, nor a value's deletion before those of its relationships.
+    ///
+    /// This skips failures, and merges that wait for a context that knows their type.
+    /// - Throws: A database error.
+    func fetchPending(limit: Int? = nil, excluding excluded: [String: [Database.Row.ID: Data?]] = [:]) throws -> [(type: String, row: Database.Row)] {
+        try transaction { (connection: inout Database.Connection) throws -> [(type: String, row: Database.Row)] in
+            // Unanswered uploads, then rows with a change and none in flight, those made or edited apart from those deleted, so
+            // a limit never leaves out one that goes before another: each through its partial index on `modified`.
+            // Each group is filled in the order the server needs it: unanswered uploads, then new ones, each as values made or
+            // edited, relationships, deleted relationships and deleted values. So only the dates within a group are compared.
+            var groups: [[(type: String, row: Database.Row)]] = Array(repeating: [], count: 8)
+            for table: String in try connection.tables() {
+                let isRelationship: Bool = table == Database.Relationship.table
+                let excluded: [Database.Row.ID: Data?] = excluded[table] ?? [:]
+                for condition: String in ["upload IS NOT NULL", "\(Database.Connection.isReady) AND ours <> x'00'", "\(Database.Connection.isReady) AND ours = x'00'"] {
+                    guard let statement: OpaquePointer = try connection.statement(ifTablesExist: #"SELECT schema, modified, failure, ours, theirs, base, tag, upload, id FROM main."\#(table)" WHERE \#(condition) ORDER BY modified LIMIT ?1"#) else { break }
+                    defer { sqlite3_reset(statement) }
+                    // A negative limit is no limit.
+                    try connection.check(sqlite3_bind_int64(statement, 1, limit.map { (limit: Int) -> Int64 in limit < 0 ? -1 : Int64(limit + excluded.count) } ?? -1))
+                    while try connection.step(statement) {
+                        let row: Database.Row = Database.Connection.row(try Database.Connection.rowID(statement, 8), from: statement)
+                        if excluded.isEmpty || excluded[row.id] != .some(row.tag) {
+                            let isDeletion: Bool = (row.upload?.sent ?? row.ours) == Database.Row.tombstone
+                            let group: Int = isDeletion ? (isRelationship ? 2 : 3) : (isRelationship ? 1 : 0)
+                            groups[row.upload == nil ? group + 4 : group].append((type: table, row: row))
+                        }
+                    }
+                }
+            }
+            // SQLite lists each table by date already, so only a group with rows from several tables has any sorting to do.
+            for index: Int in groups.indices { groups[index].sort { $0.row.modified < $1.row.modified } }
+            var found: [(type: String, row: Database.Row)] = groups.flatMap(\.self)
+            // Only those handed out get a new upload.
+            if let limit, limit >= 0, found.count > limit { found.removeLast(found.count - limit) }
+            for index: Int in found.indices where found[index].row.upload == nil {
+                let row: Database.Row = found[index].row
+                guard let ours: Data = row.ours else { continue }
+                let upload: Database.Row.Upload = Database.Row.Upload(key: UUID(), tag: row.tag, creates: row.theirs == nil, sent: ours)
+                try connection.update(upload: upload, id: row.id, in: found[index].type)
+                found[index].row.upload = upload
+            }
+            return found
+        }
+    }
+
+    /// The token last saved, or nil when there is none, so a fetch of changes starts from the beginning.
+    ///
+    ///     let token: Data? = try database.fetchToken()
+    ///
+    /// A server hands back one token per batch rather than one per record: a `CKServerChangeToken`, or a REST
+    /// server's "changes since" cursor.
+    /// - Throws: A database error.
+    func fetchToken() throws -> Data? {
+        try connection.withLock { (connection: inout Connection) throws -> Data? in
+            guard let statement: OpaquePointer = try connection.statement(ifTablesExist: #"SELECT token FROM main."_server""#) else { return nil }
+            defer { sqlite3_reset(statement) }
+            guard try connection.step(statement) else { return nil }
+            return Database.Connection.blob(statement, 0)
+        }
     }
 }

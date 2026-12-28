@@ -575,7 +575,7 @@ import Versioning
         /// Whether what `predicate` selects is read from the table.
         func isWhole(_ predicate: Predicate<Item>, isCount: Bool = false) throws -> Bool {
             let query: PredicateSQL = try PredicateSQL(predicate, on: Database.Connection.document)
-            return try context.drafts.connection.withLock { (drafts: inout Database.Connection) throws -> Bool in try drafts.way(through: "Item", where: query, isCount: isCount).test.hasPrefix("+") }
+            return try context.drafts.connection.withLock { (drafts: inout Database.Connection) throws -> Bool in try Database.Context.way(through: "Item", where: query, isCount: isCount, drafts: &drafts).test.hasPrefix("+") }
         }
         for isDrafted: Bool in [false, true] {
             if isDrafted { for item: Item in items[100..<200] { context.insert(item) } }

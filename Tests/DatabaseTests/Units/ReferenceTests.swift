@@ -298,12 +298,12 @@ import Versioning
     }
 
     @Test func aTypeTellsItsOtherSides() throws {
-        let relationships: Database.RelationshipProperties = try Database.relationships(of: Passport.self)
+        let relationships: Database.Relationship.Properties = try Database.Relationship.properties(of: Passport.self)
         let person: String = Database.tableName(for: Person.self)
         #expect(relationships.mapValues(\.inverse) == ["holder": "passport", "second": "spare"])
-        #expect(relationships.values.allSatisfy { (reference: Database.RelationshipProperties.Value) -> Bool in reference.target == person })
-        #expect(try Database.relationships(of: Person.self).mapValues(\.inverse) == ["passport": nil, "spare": nil])
-        #expect(try Database.relationships(of: Page.self).mapValues(\.inverse) == ["next": nil, "previous": "next"])
+        #expect(relationships.values.allSatisfy { (reference: Database.Relationship.Properties.Value) -> Bool in reference.target == person })
+        #expect(try Database.Relationship.properties(of: Person.self).mapValues(\.inverse) == ["passport": nil, "spare": nil])
+        #expect(try Database.Relationship.properties(of: Page.self).mapValues(\.inverse) == ["next": nil, "previous": "next"])
     }
 
     @Test(arguments: [true, false]) func bothSidesShowALinkMadeFromEither(isFirst: Bool) throws {
@@ -489,7 +489,7 @@ import Versioning
     }
 
     @Test func aReferenceItsTypeLeavesOutThrows() throws {
-        #expect(throws: DatabaseError.self) { try Database.relationships(of: Silent.self) }
+        #expect(throws: DatabaseError.self) { try Database.Relationship.properties(of: Silent.self) }
     }
 
     /// Its nested struct holds a reference, which no context knows, beside a pair of its own.
@@ -501,15 +501,15 @@ import Versioning
     }
 
     @Test func aNestedReferenceLeavesThePairAlone() throws {
-        #expect(try Database.relationships(of: Desk.self).mapValues(\.inverse) == ["next": nil, "previous": "next"])
+        #expect(try Database.Relationship.properties(of: Desk.self).mapValues(\.inverse) == ["next": nil, "previous": "next"])
     }
 
     @Test func aFromThatDoesNotMatchThrows() throws {
         // `Person.passport` refers to a `Passport`, not to a `Stranger`.
-        #expect(throws: DatabaseError.self) { try Database.relationships(of: Stranger.self) }
-        #expect(throws: DatabaseError.self) { try Database.relationships(of: Twice.self) }
-        #expect(throws: DatabaseError.self) { try Database.relationships(of: Left.self) }
-        #expect(throws: DatabaseError.self) { try Database.relationships(of: Marked.self) }
+        #expect(throws: DatabaseError.self) { try Database.Relationship.properties(of: Stranger.self) }
+        #expect(throws: DatabaseError.self) { try Database.Relationship.properties(of: Twice.self) }
+        #expect(throws: DatabaseError.self) { try Database.Relationship.properties(of: Left.self) }
+        #expect(throws: DatabaseError.self) { try Database.Relationship.properties(of: Marked.self) }
     }
 
     /// Links, unlinks, deletions, saves and rollbacks from either side at random, against the pairs they should leave.

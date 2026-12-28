@@ -74,32 +74,26 @@ extension Database {
         guard sqlite3_busy_timeout(handle, 0) == SQLITE_OK else { return }
         defer { sqlite3_busy_timeout(handle, Self.busyTimeoutMilliseconds) }
         for (name, request): (String, (table: String, columns: [String])) in wanted {
-            switch build(name, on: request.table, columns: request.columns, &connection, handle: handle) {
-            case true?: indexes.withLock { (requests: inout IndexRequests) -> Void in requests.asked[name] = true }
-            case false?: indexes.withLock { (requests: inout IndexRequests) -> Void in requests.wanted[name] = request }
-            case nil: break
+            do {
+                guard try build(name, on: request.table, columns: request.columns, &connection) else { continue }
+                indexes.withLock { (requests: inout IndexRequests) -> Void in requests.asked[name] = true }
+            } catch {
+                indexes.withLock { (requests: inout IndexRequests) -> Void in requests.wanted[name] = request }
             }
         }
     }
 
     /// Creates the index `name` on `columns` of `table`, making room for it at the cap: `true` once it or one serving
-    /// its shape exists, or at a cap no index can leave; `false` when it failed and may be tried again; `nil` when
-    /// the table does not exist yet.
-    private func build(_ name: String, on table: String, columns: [String], _ connection: inout Connection, handle: OpaquePointer) -> Bool? {
+    /// its shape exists, or at a cap no index can leave, and `false` when the table does not exist yet.
+    /// - Throws: A ``DatabaseError`` when it failed and may be tried again.
+    private func build(_ name: String, on table: String, columns: [String], _ connection: inout Connection) throws -> Bool {
         // The table's own row and its indexes' names.
-        let statement: OpaquePointer
-        do { statement = try connection.statement("SELECT name FROM main.sqlite_schema WHERE tbl_name = ?1") }
-        catch { return false }
+        let statement: OpaquePointer = try connection.statement("SELECT name FROM main.sqlite_schema WHERE tbl_name = ?1")
         defer { sqlite3_reset(statement); sqlite3_clear_bindings(statement) }
-        guard sqlite3_bind_text(statement, 1, table, -1, Database.Connection.transient) == SQLITE_OK else { return false }
+        try connection.bind(text: table, to: statement, at: 1)
         var names: [String] = []
-        var step: Int32 = sqlite3_step(statement)
-        while step == SQLITE_ROW {
-            names.append(String(cString: sqlite3_column_text(statement, 0)))
-            step = sqlite3_step(statement)
-        }
-        guard step == SQLITE_DONE else { return false }
-        guard names.contains(table) else { return nil }
+        while try connection.step(statement) { names.append(String(cString: sqlite3_column_text(statement, 0))) }
+        guard names.contains(table) else { return false }
         /// Whether the index named `built` serves the shape whose index is named `asked`: it is that index, or
         /// starts with its columns, as a page's index serves a lookup of the value it sorts by.
         func serves(_ built: String, _ asked: String) -> Bool {
@@ -118,19 +112,57 @@ extension Database {
             replacement = #"DROP INDEX main."\#(unused.replacingOccurrences(of: "\"", with: "\"\""))""#
         }
         let quoted: String = name.replacingOccurrences(of: "\"", with: "\"\"")
-        let create: String = #"CREATE INDEX IF NOT EXISTS main."\#(quoted)" ON "\#(table)" (\#(columns.joined(separator: ", "))) WHERE \#(PredicateSQL.isValue(Database.Connection.document))"#
+        let create: String = #"CREATE INDEX IF NOT EXISTS main."\#(quoted)" ON "\#(table)" (\#(columns.joined(separator: ", "))) WHERE \#(PredicateSQL.isValue(Connection.document))"#
         guard let drop: String = replacement else {
-            return sqlite3_exec(handle, create, nil, nil, nil) == SQLITE_OK
+            try connection.check(sqlite3_exec(connection.handle, create, nil, nil, nil))
+            return true
         }
         // One transaction, so a failure keeps the index being replaced.
-        guard sqlite3_exec(handle, "BEGIN", nil, nil, nil) == SQLITE_OK else { return false }
-        defer {
-            if sqlite3_get_autocommit(handle) == 0 {
-                sqlite3_exec(handle, "ROLLBACK", nil, nil, nil)
-            }
+        try connection.check(sqlite3_exec(connection.handle, "BEGIN", nil, nil, nil))
+        defer { if sqlite3_get_autocommit(connection.handle) == 0 { sqlite3_exec(connection.handle, "ROLLBACK", nil, nil, nil) } }
+        try connection.check(sqlite3_exec(connection.handle, "\(drop); \(create); COMMIT", nil, nil, nil))
+        return true
+    }
+
+    // MARK: Indexes on text
+
+    /// The version of the order the text collations give, which ``init(path:readOnlyURI:)`` keeps in a file's
+    /// `user_version`: a 32-bit FNV-1a hash of the operating system's version, which names its build, so every update
+    /// counts as a change, of this library's own collation code, numbered before it, and on Apple platforms of the
+    /// locale the localized collations follow, as the process launched with it.
+    ///
+    /// A locale changed while the app runs leaves localized indexes in the old order until the next open. iOS ends
+    /// apps when the language changes, and such an index only orders a page: no filter reads through it.
+    static let collationVersion: Int32 = {
+        var hash: UInt32 = 2_166_136_261
+        #if canImport(Darwin)
+        let locale: String = " \(Locale.current.identifier) \(Locale.current.collation.identifier)"
+        #else
+        let locale: String = ""
+        #endif
+        for byte: UInt8 in "2 \(ProcessInfo.processInfo.operatingSystemVersionString)\(locale)".utf8 {
+            hash = (hash ^ UInt32(byte)) &* 16_777_619
         }
-        return sqlite3_exec(handle, drop, nil, nil, nil) == SQLITE_OK
-            && sqlite3_exec(handle, create, nil, nil, nil) == SQLITE_OK
-            && sqlite3_exec(handle, "COMMIT", nil, nil, nil) == SQLITE_OK
+        // Never 0, a new file's own `user_version`, so a new file is stamped as it opens.
+        return Int32(bitPattern: hash == 0 ? 1 : hash)
+    }()
+}
+
+extension Database.Connection {
+    /// Rebuilds every index on text when the order of text changed since the file's were built, which ``Database/collationVersion`` tells.
+    ///
+    /// An index on text keeps rows in the order its collation gave when it was built: Swift's own `String` order,
+    /// Foundation's lexical one, which an OS update can change, as a new Unicode version changes how some text
+    /// normalizes, and on Apple platforms the localized ones, which also change with the user's locale. The index
+    /// would then hand back pages in the old order. So the file keeps the version its indexes were built under, and
+    /// an open under another rebuilds them. A file in use by another process may refuse, and then the next open tries again.
+    mutating func rebuildStaleIndexes() {
+        guard (try? pragma("user_version")) != Int64(Database.collationVersion) else { return }
+        #if canImport(Darwin)
+        let collations: String = "REINDEX SWIFT; REINDEX LEXICAL; REINDEX LOCALIZED; REINDEX LOCALIZED_STANDARD"
+        #else
+        let collations: String = "REINDEX SWIFT; REINDEX LEXICAL"
+        #endif
+        sqlite3_exec(handle, "\(collations); PRAGMA user_version = \(Database.collationVersion)", nil, nil, nil)
     }
 }

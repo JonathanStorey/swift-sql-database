@@ -103,9 +103,6 @@ extension Database {
         /// Whether the row is a tombstone for a deleted document.
         var isDeleted: Bool { value == nil }
 
-        /// Whether the row holds a change the server has not seen: it was never uploaded, or it was edited since.
-        var needsUpload: Bool { ours != nil }
-
         /// Whether the server moved on under this device's change, so `ours` must merge with `theirs` before it
         /// uploads. The next save or sync of a context that knows the row's type makes the merge.
         /// While an upload is in flight the merge waits for its answer: its ancestor is what was sent if the server
