@@ -19,7 +19,7 @@ extension Database.Context {
         }
         guard hasTurned || !changed.isEmpty else { return }
         notify(self)
-        if !Thread.isMainThread { DispatchQueue.main.async { [weak self] in self.map(notify) } }
+        if isReadMeanwhile { DispatchQueue.main.async { [weak self] in self.map(notify) } }
     }
 
     /// Tells those who read what `keyPath` is for. Never call it while holding the drafts, as one may read them at once.
@@ -37,11 +37,10 @@ extension Database.Context {
     /// As that, what the observers of one list or count track.
     private subscript(query: Query) -> Void { () }
 
-    /// Whether a view may be reading while this runs: true for the main context, off the main thread. A view is told only of what changes
-    /// after its `body` ends, so what changes before is told again on the main thread's next turn.
-    private var isReadMeanwhile: Bool {
-        !Thread.isMainThread && container.main.withLock { (main: inout Database.Context?) -> Bool in main === self }
-    }
+    /// Whether a view may be reading while this runs: off the main thread, for a context that it reads. A view is told only of what changes
+    /// after its `body` ends, so what changes before is told again on the main thread's next turn. One that only other threads use, as for
+    /// an import, spends nothing on that.
+    private var isReadMeanwhile: Bool { !Thread.isMainThread && isShown.load(ordering: .sequentiallyConsistent) }
 
     /// Tells those who read these. `hasTurned` when something waits to be saved and nothing did, or the other way around.
     private func notify(hasTurned: Bool, isCounted: Bool, values: [Database.Relationship.End], queries: [Query]) {
@@ -49,7 +48,6 @@ extension Database.Context {
         if isCounted { notify(\.count) }
         for value: Database.Relationship.End in values { notify(\.[value]) }
         for query: Query in queries { notify(\.[query]) }
-        notify(\.edited)
     }
 
     /// Changes the drafts with `body`, and then tells those who read what changed: the values it returns, and with `isCounted` how many

@@ -315,6 +315,45 @@ import Testing
         context.drafts.connection.withLock { (drafts: inout Database.Connection) -> Void in #expect(drafts.followed.count <= 256) }
     }
 
+    /// What a view asked once and never again, as a search does for each letter typed, is followed for some edits only. A list on the screen is
+    /// kept all along, also one first read after more searches than a context follows.
+    @Test func oldSearchesAreForgotten() throws {
+        context.insert([Book(id: 1, title: "One", rank: 1), Book(id: 2, title: "Two", rank: 2)])
+        try context.save()
+        func search(_ text: String) -> [Book] { context.fetch(Book.self, where: #Predicate { $0.title == text }) }
+        func shown() -> [Book] { context.fetch(Book.self, sortedBy: [SortDescriptor(\.rank)]) }
+        for index: Int in 0..<300 { _ = search("None \(index)") }
+        _ = (shown(), shown())
+        #expect(kept == 1)
+        for edit: Int in 0..<100 {
+            let watch: Watch = try Watch { _ = shown() }
+            context.insert(Book(id: 1, title: "Edit \(edit)", rank: 1))
+            #expect(watch.isTold)
+            #expect(kept == 1 && shown().first?.title == "Edit \(edit)")
+        }
+        #expect(context.drafts.connection.withLock { (drafts: inout Database.Connection) -> Int in drafts.followed.count } == 1, "Only the list on the screen costs an edit.")
+    }
+
+    /// A list that no edit changes stays kept, and still hears of the one that does, however late.
+    @Test func aListThatNoEditChangesStaysKept() throws {
+        context.insert([Book(id: 1, title: "One", rank: 1), Book(id: 2, title: "Two", rank: 2)])
+        try context.save()
+        var isTold: Bool = true
+        var watch: Watch = try Watch { }
+        var bodies: Int = 0
+        func shown() -> [Book] { context.fetch(Book.self, where: #Predicate { $0.rank > 1 }, sortedBy: [SortDescriptor(\.rank)]) }
+        for edit: Int in 0..<300 {
+            if isTold { watch = try Watch { _ = shown() }; bodies += 1 }
+            context.insert(Book(id: 1, title: "Edit \(edit)", rank: 1))
+            isTold = watch.isTold
+        }
+        #expect(bodies < 21, "\(bodies)")
+        if isTold { watch = try Watch { _ = shown() } }
+        #expect(kept == 1)
+        context.insert(Book(id: 1, title: "In", rank: 3))
+        #expect(watch.isTold && shown().map(\.id) == [2, 1])
+    }
+
     /// A failed save deletes orphans and stamps failures, and one that succeeds clears the drafts.
     @Test func aListFollowsSavesAndRollbacks() async throws {
         context.insert(Book(id: 1, title: "One"))

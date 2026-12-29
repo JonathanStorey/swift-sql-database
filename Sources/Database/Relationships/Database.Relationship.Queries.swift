@@ -167,14 +167,14 @@ extension Database.Connection {
     /// added.
     ///
     /// When the `inverse` refers to one value, a relationship counts only if it is also the newest there. Two devices can each
-    /// give one passport to another person: the later one has it, seen from every side, and the other person has none.
-    mutating func targets(of place: Database.Relationship.Place, inverse: Database.Relationship.Side?) throws -> [String] {
+    /// give one passport to another person: the later one has it, seen from every side, and the other person has none. `body` runs with
+    /// the id of each value lost so, which comes back once the other lets go of it.
+    mutating func targets(of place: Database.Relationship.Place, inverse: Database.Relationship.Side?, forEachLost body: (String) -> Void = { (_: String) -> Void in }) throws -> [String] {
         let found: [Database.Relationship.Found] = try relationships(of: place, inverse: inverse, isRanked: true)
         var targets: [String] = []
         var seen: Set<String> = []
-        for relationship: Database.Relationship.Found in place.side.isToOne ? Array(found.prefix(1)) : found.reversed()
-        where relationship.isNewest && seen.insert(relationship.other).inserted {
-            targets.append(relationship.other)
+        for relationship: Database.Relationship.Found in place.side.isToOne ? Array(found.prefix(1)) : found.reversed() {
+            if !relationship.isNewest { body(relationship.other) } else if seen.insert(relationship.other).inserted { targets.append(relationship.other) }
         }
         return targets
     }

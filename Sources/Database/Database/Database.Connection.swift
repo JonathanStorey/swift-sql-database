@@ -43,6 +43,8 @@ extension Database {
         var released: Set<Relationship.End> = []
         /// On a context's drafts, each list and count fetched, which follows the edits made since: see ``Context/Followed``.
         var followed: [Context.Query: any Context.Followed] = [:]
+        /// On a context's drafts, what it followed until there was too much, whose readers the next edit tells.
+        var dropped: Set<Context.Query> = []
         /// On a context's drafts, the tables whose rows waiting to merge in the container are settled for a list
         /// fetch, in `temp."<table>.settled"`.
         var settled: Set<String> = []

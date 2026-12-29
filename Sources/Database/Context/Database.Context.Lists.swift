@@ -39,6 +39,8 @@ extension Database.Context {
     protocol Followed: AnyObject {
         /// Whether its readers were told of a change, and none has read it since.
         var isTold: Bool { get set }
+        /// How many edits it followed since it was last read.
+        var edits: Int { get set }
         /// The tables of the other types it reads, through its predicate or for the values it comes with. A change there runs its query
         /// again, as does any value or relationship more or less.
         var related: Set<String> { get }
@@ -48,24 +50,29 @@ extension Database.Context {
         func forget()
     }
 
-    /// The most ``Followed`` a context keeps. One past them is told of every edit, and runs its query again.
+    /// The most ``Followed`` a context keeps. One more, and it starts over: the next edit tells the readers of all it kept, and those on a
+    /// screen are read and kept again.
     private static var followedLimit: Int { 256 }
+    /// The most edits a ``Followed`` follows unread. Then its readers are told, changed or not, as only one on a screen is read again: a view
+    /// runs its `body` once more for that, over what is kept, and what a view asked before, as a search does for each letter typed, costs
+    /// edits no more. Still unread after as many again, it is let go of.
+    private static var editsLimit: Int { 16 }
 
     /// Has whoever reads now told as an edit changes what `query` shows, and returns what follows it: `make()` the first time.
-    /// Nil when the context follows too many already.
-    func register<Kept: Followed>(_ query: Query, drafts: inout Database.Connection, _ make: () -> Kept) -> Kept? {
+    func register<Kept: Followed>(_ query: Query, drafts: inout Database.Connection, _ make: () -> Kept) -> Kept {
         let kept: Kept? = drafts.followed[query] as? Kept
         if kept == nil, drafts.followed.count >= Self.followedLimit {
             // Those told and never read again are on no screen.
             drafts.followed = drafts.followed.filter { (_: Query, followed: any Followed) -> Bool in !followed.isTold }
-            guard drafts.followed.count < Self.followedLimit else {
-                edited
-                return nil
+            if drafts.followed.count >= Self.followedLimit {
+                drafts.dropped.formUnion(drafts.followed.keys)
+                drafts.followed.removeAll()
             }
         }
         register(query)
         let followed: Kept = kept ?? make()
         followed.isTold = false
+        followed.edits = 0
         drafts.followed[query] = followed
         return followed
     }
@@ -73,20 +80,26 @@ extension Database.Context {
     /// Has all that is followed take the changes in, and returns those whose readers to tell, once the drafts are released: `values`
     /// changed, and with `isCounted` there are more or fewer values or relationships.
     func follow(_ values: [Database.Relationship.End], isCounted: Bool, drafts: inout Database.Connection) throws -> [Query] {
-        var told: [Query] = []
+        guard isCounted || !values.isEmpty else { return [] }
+        var told: [Query] = Array(drafts.dropped)
+        drafts.dropped.removeAll()
         for (query, followed): (Query, any Followed) in drafts.followed {
             let isRelated: Bool = !followed.related.isEmpty && (isCounted || values.contains { (value: Database.Relationship.End) -> Bool in followed.related.contains(value.type) })
             let own: [Database.Relationship.End] = values.filter { (value: Database.Relationship.End) -> Bool in value.type == query.table }
             guard isRelated || !own.isEmpty else { continue }
             // Its readers know already. Off screen, nothing reads it again, so it costs no more.
-            if followed.isTold { followed.forget(); continue }
+            followed.edits += 1
+            if followed.isTold {
+                if followed.edits < 2 * Self.editsLimit { followed.forget() } else { drafts.followed[query] = nil }
+                continue
+            }
             // Many at once are quicker for its query to find.
             if isRelated || own.count > 16 {
                 followed.forget()
             } else {
                 var isChanged: Bool = false
                 for value: Database.Relationship.End in own where try followed.follow(value.id, in: self, drafts: &drafts) { isChanged = true }
-                guard isChanged else { continue }
+                guard isChanged || followed.edits >= Self.editsLimit else { continue }
             }
             followed.isTold = true
             told.append(query)
@@ -111,6 +124,7 @@ extension Database.Context {
     /// What one list shows, which an edit changes in place where it can.
     final class List<T: Codable & Identifiable>: Followed where T.ID: Encodable {
         var isTold: Bool = false
+        var edits: Int = 0
         let related: Set<String>
         /// Whether its predicate selects a value.
         private let matches: (T) -> Bool
@@ -227,6 +241,7 @@ extension Database.Context {
     /// The count of the values a predicate selects, told as an edited one starts or stops being one of them.
     final class Count<T: Codable & Identifiable>: Followed where T.ID: Encodable {
         var isTold: Bool = false
+        var edits: Int = 0
         let related: Set<String>
         private let matches: (T) -> Bool
         /// Whether each value edited since is counted, nil for one that is not there or that the type does not read, as the query counts one
@@ -250,6 +265,7 @@ extension Database.Context {
     /// Why each stuck value of a type is stuck, told as an edited one becomes stuck, or no longer is.
     final class Failures<T: Codable & Identifiable>: Followed where T.ID: Encodable {
         var isTold: Bool = false
+        var edits: Int = 0
         let related: Set<String> = []
         /// What was fetched, nil when it must be again.
         var failures: [Database.Row.ID: Database.Failure]? = nil

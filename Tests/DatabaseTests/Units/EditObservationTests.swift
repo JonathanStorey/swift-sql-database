@@ -298,7 +298,7 @@ import Testing
     }
 
     /// A view is told of what changes once its `body` ends, so an edit another thread makes while it runs is told of again after it.
-    @Test func anEditOnAnotherThreadDuringAReadIsTold() async throws {
+    @Test(arguments: [true, false]) func anEditOnAnotherThreadDuringAReadIsTold(isMain: Bool) async throws {
         let edits: [@Sendable (Database.Context) -> Void] = [
             { (context: Database.Context) -> Void in context.insert(Note(id: "n1", title: "Edited")) },
             { (context: Database.Context) -> Void in context.rollback() },
@@ -310,7 +310,7 @@ import Testing
             { (context: Database.Context) -> Void in _ = context.fetchCount(Note.self, where: #Predicate { $0.title == "Title" }) },
             { (context: Database.Context) -> Void in _ = context.hasChanges },
         ]
-        let context: Database.Context = context
+        let context: Database.Context = isMain ? context : Database.Context(database)
         for read: (Database.Context) -> Void in reads {
             for edit: @Sendable (Database.Context) -> Void in edits {
                 let watch: Watch = try Watch {

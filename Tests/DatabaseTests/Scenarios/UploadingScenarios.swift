@@ -142,7 +142,7 @@ extension Scenarios {
             }
         }
 
-        @Test func aRefusedNoteWaitsUntilTheAppChangesIt() async throws {
+        @Test func aRefusedNoteWaitsUntilTheAppSavesItAgain() async throws {
             try await Scenarios.play {
                 let server: TestServer = TestServer()
                 let phone: TestDevice = try TestDevice(server)
@@ -151,10 +151,13 @@ extension Scenarios {
                 try await phone.sync()
                 #expect(try phone.row("n1")?.failure == .recordTooLarge)
                 #expect(try phone.waiting().isEmpty)
-                // Saving the same note again changes nothing, so the refusal stands.
+                // Saving the same note again sends it again, as the server may take it now. This one is refused once more.
+                server.refuseNextSave(of: "n1", with: .recordTooLarge)
                 try phone.insert(try #require(try phone.note("n1")))
+                #expect(try phone.row("n1")?.failure == nil)
+                try await phone.sync()
                 #expect(try phone.row("n1")?.failure == .recordTooLarge)
-                // A change clears it, and the note goes up.
+                // So does a change.
                 try phone.edit(note: "n1") { $0.body = "Short" }
                 try await phone.sync()
                 #expect(try phone.row("n1")?.failure == nil)
