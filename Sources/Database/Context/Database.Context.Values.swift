@@ -159,8 +159,10 @@ extension Database.Context {
         }
     }
 
-    /// Counts matching values without decoding them. Unreadable ones count,
-    /// so this can exceed the number of values returned by an unlimited fetch.
+    /// Counts the matching values, as many as a fetch without a limit returns, without decoding them.
+    ///
+    /// A value from a server that `type` cannot read does not count, as no fetch returns it. A save or a sync checks each once and keeps
+    /// the answer with it, and a count decodes only those that wait for that. One that only the type's own `init(from:)` refuses counts.
     ///
     ///     let open: Int = context.fetchCount(Note.self, where: #Predicate { !$0.isDone })
     ///
@@ -196,26 +198,27 @@ extension Database.Context {
                 }
                 return try drafts.snapshot { (drafts: inout Database.Connection) throws -> Int in
                     for (related, _): (String, [String]) in condition?.related ?? [] { if let schema: Database.Schema = drafts.types[related] { try update(schema, drafts: &drafts) } }
-                    return try Self.count(in: update(type, drafts: &drafts).table, where: condition, drafts: &drafts)
+                    return try Self.count(in: update(type, isCount: true, drafts: &drafts).table, where: condition, drafts: &drafts)
                 }
             }
         }
     }
 
-    /// The schema of `type`, with the container's rows waiting to merge settled for a list fetch.
-    func update<T: Codable>(_ type: T.Type, drafts: inout Database.Connection) throws -> Database.Schema {
+    /// The schema of `type`, with the container's rows waiting to merge settled for a list fetch, or with `isCount` for a count.
+    func update<T: Codable>(_ type: T.Type, isCount: Bool = false, drafts: inout Database.Connection) throws -> Database.Schema {
         let schema: Database.Schema = drafts.types[type]
-        try update(schema, drafts: &drafts)
+        try update(schema, isCount: isCount, drafts: &drafts)
         return schema
     }
 
     /// Settles the container's rows of the type of `schema` that wait to merge, again only when the container committed since: the
     /// drafts are read by the query itself, so they never call for settling.
-    private func update(_ schema: Database.Schema, drafts: inout Database.Connection) throws {
+    private func update(_ schema: Database.Schema, isCount: Bool = false, drafts: inout Database.Connection) throws {
         let version: Int64 = try drafts.dataVersion(of: "container")
-        guard drafts.checked[schema.table] != version else { return }
-        try Self.settle(schema, drafts: &drafts)
+        guard (isCount ? drafts.counted : drafts.checked)[schema.table] != version else { return }
+        try Self.settle(schema, isCount: isCount, drafts: &drafts)
         drafts.checked[schema.table] = version
+        if isCount { drafts.counted[schema.table] = version }
         drafts.built[schema.table] = nil
     }
 }
@@ -229,7 +232,9 @@ extension Database.Context {
     ///
     /// A server's changes can leave such rows at any time. Usually this is one look through the rows waiting to merge, through their index, that finds none and
     /// writes nothing. A missing table means none.
-    static func settle(_ schema: Database.Schema, drafts: inout Database.Connection) throws {
+    ///
+    /// For a count, a row the type cannot read is kept too, as no value, as SQLite cannot tell it from the others.
+    static func settle(_ schema: Database.Schema, isCount: Bool = false, drafts: inout Database.Connection) throws {
         let table: String = schema.table
         guard let handle: OpaquePointer = drafts.handle else { throw DatabaseError.closed }
         // Nothing settled before has no table to clear.
@@ -252,17 +257,31 @@ extension Database.Context {
                 rows.append(Database.Connection.row(try Database.Connection.rowID(waiting, 8), from: waiting))
             }
         }
-        guard !rows.isEmpty else { return }
+        var unreadable: [Database.Row.ID] = []
+        if isCount {
+            let stamp: UUID = schema.stamp(isRead: false)
+            let isUnreadable: String = "schema = x'\(stamp.uuidString.replacing("-", with: ""))'"
+            try drafts.forEachRow(in: table, of: "container", where: "\(isUnreadable) OR \(schema.isUnchecked)") { (row: Database.Row) -> Void in
+                if row.schema == stamp || row.stamp(using: schema) == stamp { unreadable.append(row.id) }
+            }
+        }
+        guard !rows.isEmpty || !unreadable.isEmpty else { return }
 
         // Shaped as a row, `ours` holding the settled value, so a list fetch's test reads it as it reads the others.
         let create: String = #"CREATE TABLE IF NOT EXISTS temp."\#(table).settled" (id ANY PRIMARY KEY NOT NULL, ours BLOB, theirs BLOB) STRICT"#
         try drafts.check(sqlite3_exec(handle, create, nil, nil, nil))
-        let insert: OpaquePointer = try drafts.statement(#"INSERT INTO temp."\#(table).settled" (id, ours) VALUES (?1, ?2)"#)
+        let insert: OpaquePointer = try drafts.statement(#"INSERT OR IGNORE INTO temp."\#(table).settled" (id, ours) VALUES (?1, ?2)"#)
         for row: Database.Row in rows {
             let settled: Database.Row = row.resolved(using: schema, in: drafts.assetsDirectory)
             defer { sqlite3_reset(insert); sqlite3_clear_bindings(insert) }
             try drafts.bind(settled.id, to: insert, at: 1)
-            try drafts.bind(settled.value, to: insert, at: 2)
+            try drafts.bind(settled.stamp(using: schema) == schema.stamp(isRead: false) ? nil : settled.value, to: insert, at: 2)
+            try drafts.step(insert)
+        }
+        // One that waits to merge is settled already.
+        for id: Database.Row.ID in unreadable {
+            defer { sqlite3_reset(insert); sqlite3_clear_bindings(insert) }
+            try drafts.bind(id, to: insert, at: 1)
             try drafts.step(insert)
         }
         drafts.settled.insert(table)
@@ -643,7 +662,7 @@ extension Database.Context {
 
     /// How many values a context shows in `table`, those `predicate` selects or all, as
     /// ``list(_:by:orderedBy:limit:selecting:drafts:)`` counts them: SQLite counts, through an index where one serves, and
-    /// nothing is decoded. A value that would not decode counts, as SQLite cannot tell.
+    /// nothing is decoded. One that would not decode is settled as no value: see ``settle(_:isCount:drafts:)``.
     ///
     /// Beside drafts or settled rows, the container's rows are counted as if there were none, which an index does alone. Then
     /// each row one of those takes the place of is found by its id, and not counted, and they are counted themselves.

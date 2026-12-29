@@ -139,14 +139,14 @@ import Versioning
         phone.draft(Note(id: "d", title: "C"))
         let context = phone.app
         let order = [SortDescriptor(\Note.title)]
-        #expect(context.fetchCount(Note.self) == 6)
+        #expect(context.fetchCount(Note.self) == 3)
         for limit in [0, 1, 2, 3, 6, 10, 2] {
             let page = context.fetch(Note.self, sortedBy: order, limit: limit)
             #expect(page.map(\.id) == Array(["f", "g", "d"].prefix(limit)))
             #expect(context.fetch(Note.self, limit: limit).count == min(limit, 3))
         }
         let invalid = #Predicate<Note> { $0.title == "A" }
-        #expect(context.fetchCount(Note.self, where: invalid) == 3)
+        #expect(context.fetchCount(Note.self, where: invalid) == 0)
         #expect(context.fetch(Note.self, where: invalid, sortedBy: order, limit: 1).isEmpty)
     }
 }

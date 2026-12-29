@@ -217,9 +217,11 @@ import Versioning
         #expect(database.mainContext.fetch(Person.self, id: person.id) == person)
         // The read wrote nothing.
         #expect(try database.fetch(id: row.id, in: "Person") == before)
-        // Nor does a save of a context that knows the type by now, as nothing waits to merge.
+        // A save of a context that knows the type by now stamps what it checked, and changes nothing else.
         try database.mainContext.save()
-        #expect(try database.fetch(id: row.id, in: "Person") == before)
+        var checked: Database.Row? = before
+        checked?.schema = try Database.Schema(for: Person.self).id
+        #expect(try database.fetch(id: row.id, in: "Person") == checked)
     }
 
     @Test func readsNilForAMissingTableRowOrTombstone() throws {
@@ -239,8 +241,7 @@ import Versioning
         #expect(context.fetch(Person.self).isEmpty)
         try database.learn(Person.self)
         let stored: Database.Row? = try database.fetch(id: tombstone.id, in: "Person")
-        #expect(stored?.failure == nil)
-        #expect(stored?.schema == nil)
+        #expect(stored?.failure == nil && stored?.value == nil)
     }
 
     @Test func aRowWithFieldsTheAppLacksReadsAndKeepsItsOwnSchema() throws {
@@ -249,10 +250,10 @@ import Versioning
         try database.insert(try Database.Row(ContextTests.newer(person)), into: "Person")
         for _ in 0..<2 {
             #expect(database.mainContext.fetch(Person.self, id: person.id) == person)
-            // The app would drop the color, so its schema is never stamped, and saving carries the color forward.
+            // The app would drop the color, so it is stamped as read but not whole, and saving carries the color forward.
             try database.learn(Person.self)
             let stored: Database.Row? = try database.fetch(id: Database.Row.ID(id: person.id), in: "Person")
-            #expect(stored?.schema == nil)
+            #expect(try stored?.schema == Database.Schema(for: Person.self).stamp(isRead: true))
             #expect(stored?.failure == nil)
         }
     }
@@ -268,8 +269,13 @@ import Versioning
         #expect(database.mainContext.fetch(Titled.self, id: person.id) == nil)
         #expect(database.mainContext.fetch(Titled.self).isEmpty)
         #expect(database.mainContext.failure(of: Titled.self, id: person.id) == .schemaMismatch)
-        try database.mainContext.save()
         #expect(try database.fetch(id: row.id, in: table) == before)
+        // A save keeps that it was checked, and it stays as it is.
+        try database.mainContext.save()
+        var checked: Database.Row? = before
+        checked?.schema = try Database.Schema(for: Titled.self).stamp(isRead: false)
+        #expect(try database.fetch(id: row.id, in: table) == checked)
+        #expect(database.mainContext.failure(of: Titled.self, id: person.id) == .schemaMismatch)
 
         // A value that decodes, as after an app update, is no longer stuck, whatever an earlier version stamped.
         var fixed: Database.Row = try Database.Row(Titled(id: person.id, title: "Title"))

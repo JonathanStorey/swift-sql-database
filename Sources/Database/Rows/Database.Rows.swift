@@ -65,6 +65,7 @@ extension Database.Connection {
                         WHERE ours IS NOT NULL AND base IS NULL AND failure IS NULL;
                     CREATE INDEX main."\#(table).waiting" ON "\#(table)" (id)
                         WHERE \#(Self.isWaiting);
+                    CREATE INDEX main."\#(table).checked" ON "\#(table)" (schema);
                     CREATE INDEX main."\#(table).sending" ON "\#(table)" (modified) WHERE upload IS NOT NULL;
                     """#
             }
@@ -89,7 +90,7 @@ extension Database.Connection {
         try bind(row.tag, to: statement, at: 8)
         try bind(row.upload?.data, to: statement, at: 9)
         try step(statement)
-        if isDrafts { changed.insert(table) }
+        if isDrafts { changed.insert(table) } else if let known: UUID = stamped[table], row.schema != known { stamped[table] = nil }
     }
 
     /// Writes `ours` and `modified` over the draft with `id` in `table`, in one statement that reads nothing back, and returns whether it
@@ -143,10 +144,10 @@ extension Database.Connection {
     /// tag, changes nothing they show.
     private mutating func note(_ row: Database.Row?, over stored: Database.Row?, id: Database.Row.ID, in table: String) {
         guard written != nil else { return }
-        // What a merge that waits shows, only the type tells.
+        // What a merge that waits shows, only the type tells, and whether it reads a value no context checked.
         let isUnsure: Bool = row?.needsMerge ?? false || stored?.needsMerge ?? false || row?.failure != stored?.failure
         guard isUnsure || row?.value != stored?.value else { return }
-        written?.insert(id, in: table, from: stored?.value, to: row?.value, isCounted: isUnsure)
+        written?.insert(id, in: table, from: stored?.value, to: row?.value, isCounted: isUnsure || row?.schema == nil || row?.schema != stored?.schema)
     }
 
     /// Whether `table` holds a row, or one `condition` selects. A missing table holds none.
@@ -175,10 +176,15 @@ extension Database.Connection {
     /// A merge that fails is stamped on its row, but for one this version of the type cannot read, which goes on waiting for one
     /// that can.
     ///
-    /// The merges are found through the `waiting` index, so this costs next to nothing when there are none.
-    mutating func reconcile(_ schema: Database.Schema) throws {
+    /// Then it checks at most `limit` of the rows no context has, and stamps each with how the type reads it, so that a count asks no more.
+    ///
+    /// Both are found through an index, and the rows to check are looked for only when one may have come since none was left, so this costs
+    /// next to nothing when there are none.
+    /// - Returns: Whether there may be more to check.
+    @discardableResult
+    mutating func reconcile(_ schema: Database.Schema, limit: Int = 1_000) throws -> Bool {
         // Relationships merge as they arrive.
-        guard schema.table != Database.Relationship.table else { return }
+        guard schema.table != Database.Relationship.table else { return false }
         // Read first, then written, so no write happens while the statement is stepping.
         var waiting: [Database.Row] = []
         try forEachRow(in: schema.table, where: "\(Self.isWaiting) AND upload IS NULL") { (row: Database.Row) -> Void in waiting.append(row) }
@@ -188,6 +194,22 @@ extension Database.Connection {
             assert(row.stampHolds(using: schema), "A schema was stamped on \(row.id) without validating it.")
             if row.failure != .schemaMismatch { try persist(row, over: stored, in: schema.table, hasAssets: !schema.assets.isEmpty) }
         }
+        guard stamped[schema.table] != schema.id else { return false }
+        var stamps: [(id: Database.Row.ID, stamp: UUID)] = []
+        try forEachRow(in: schema.table, where: "\(schema.isUnchecked) LIMIT \(limit)") { (row: Database.Row) -> Void in stamps.append((id: row.id, stamp: row.stamp(using: schema))) }
+        guard !stamps.isEmpty else {
+            stamped[schema.table] = schema.id
+            return false
+        }
+        let update: OpaquePointer = try statement(#"UPDATE main."\#(schema.table)" SET schema = ?2 WHERE id = ?1"#)
+        for (id, stamp): (Database.Row.ID, UUID) in stamps {
+            defer { sqlite3_reset(update); sqlite3_clear_bindings(update) }
+            try bind(id, to: update, at: 1)
+            try bind(stamp, to: update, at: 2)
+            try step(update)
+        }
+        if stamps.count < limit { stamped[schema.table] = schema.id }
+        return stamps.count == limit
     }
 
     /// Writes `row` over `stored` when it differs: a row with neither `ours` nor `theirs`, deleted on both sides, is

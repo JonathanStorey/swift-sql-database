@@ -69,13 +69,15 @@ extension Scenarios {
         /// decodes, the app's type reads every field, and its own id is the row's key.
         static func unprovenStamps(on device: TestDevice, _ index: Int) throws -> [String] {
             var problems: [String] = []
+            // A note with a field the app lacks is stamped as read, but not whole.
+            let known: Database.Schema = try Database.Schema(for: Note.self)
             for row: Database.Row in try device.rows() where row.schema != nil {
                 guard let bytes: Data = row.value else { continue }
                 let checked: (value: Note, readsEveryKey: Bool)? = try? JSONBDecoder().decode(Note.self, checking: bytes)
                 if checked.map({ (checked: (value: Note, readsEveryKey: Bool)) -> Database.Row.ID in checked.value.id }) != row.id {
                     problems.append("device \(index) stamped a schema on \(try TestDevice.describe(row)), whose value is not its own")
-                } else if checked?.readsEveryKey != true {
-                    problems.append("device \(index) stamped a schema on \(try TestDevice.describe(row)), whose value has a field the app lacks")
+                } else if (checked?.readsEveryKey == true ? known.id : known.stamp(isRead: true)) != row.schema {
+                    problems.append("device \(index) stamped a schema on \(try TestDevice.describe(row)), which tells wrongly whether it has a field the app lacks")
                 }
             }
             return problems

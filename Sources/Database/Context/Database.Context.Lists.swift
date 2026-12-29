@@ -229,8 +229,8 @@ extension Database.Context {
         var isTold: Bool = false
         let related: Set<String>
         private let matches: (T) -> Bool
-        /// Whether each value edited since is counted, nil for one that is not there or that the type does not read, which only the query
-        /// knows. The first edit of one tells, as nothing knows what it was before.
+        /// Whether each value edited since is counted, nil for one that is not there or that the type does not read, as the query counts one
+        /// that only the type's own `init(from:)` refuses. The first edit of one tells, as nothing knows what it was before.
         private var isCounted: [Database.Row.ID: Bool?] = [:]
 
         init(matches: @escaping (T) -> Bool, related: Set<String>) {

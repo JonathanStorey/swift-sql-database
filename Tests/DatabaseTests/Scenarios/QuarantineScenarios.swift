@@ -24,7 +24,7 @@ extension Scenarios {
                 if !isKnownFirst { try phone.learn() }
                 let quarantined: Database.Row = try #require(try phone.row("n1"))
                 #expect(phone.app.failure(of: Note.self, id: "n1") == .schemaMismatch)
-                #expect(quarantined.schema == nil)
+                #expect(try quarantined.schema == Database.Schema(for: Note.self).stamp(isRead: false))
                 #expect(quarantined.theirs == raw)
                 // The app cannot save over it until the server corrects it.
                 phone.draft(Note(id: "n1", title: "Replacement"))
@@ -84,8 +84,7 @@ extension Scenarios {
                 try await phone.pull()
                 #expect(try phone.notes().map(\.id) == ["n2"])
                 #expect(try phone.notes(limit: 1).map(\.id) == ["n2"])
-                // A count is SQL's and includes the unreadable row.
-                #expect(phone.app.fetchCount(Note.self) == 2)
+                #expect(phone.app.fetchCount(Note.self) == 1)
             }
         }
     }

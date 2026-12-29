@@ -80,9 +80,9 @@ extension Scenarios {
                 // A read settles it in memory and writes nothing.
                 #expect(try phone.note("n1")?.title == "Groceries")
                 #expect(try phone.row("n1")?.schema == nil)
-                // Nor does knowing the type, as nothing waits to merge.
+                // A save of a context that knows the type checks it, and it stays in sync.
                 try phone.learn()
-                #expect(try phone.row("n1")?.schema == nil)
+                #expect(try phone.row("n1")?.schema == Database.Schema(for: Note.self).id)
                 #expect(try phone.waiting().isEmpty)
             }
         }

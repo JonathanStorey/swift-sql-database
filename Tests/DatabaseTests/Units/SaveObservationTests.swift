@@ -128,9 +128,9 @@ import Testing
         #expect(watches.allSatisfy { (watch: Watch) -> Bool in watch.isTold })
     }
 
-    /// The query counts a value the type cannot read, so its count is told of one, here and gone.
+    /// A value the type cannot read does not count, and a count is told as one comes to be so, or no longer is.
     @Test func aCountIsToldOfAValueTheAppCannotRead() async throws {
-        for (rank, title, count): (Int, String, Int) in [(1, "\"a\"", 0), (9, "5", 1), (1, "5", 0), (9, "5", 1), (1, "\"a\"", 0), (9, "\"a\"", 1), (9, "5", 1), (1, "\"a\"", 0)] {
+        for (rank, title, count): (Int, String, Int) in [(1, "\"a\"", 0), (9, "5", 0), (1, "5", 0), (9, "\"a\"", 1), (9, "5", 0), (9, "\"a\"", 1), (1, "\"a\"", 0)] {
             for _: Int in 0..<2 { _ = context.fetchCount(Book.self, where: #Predicate { $0.rank == 9 }) }
             let watch: Watch = try Watch { _ = context.fetchCount(Book.self, where: #Predicate { $0.rank == 9 }) }
             let before: Int = context.fetchCount(Book.self, where: #Predicate { $0.rank == 9 })
@@ -299,6 +299,11 @@ import Testing
                 let now: (shown: [String], found: [String]) = LiveListTests.read(in: read.context, read.fetch)
                 let name: String = "\(read.name) in \(read.context === sheet ? "the sheet" : "the main context"), round \(round), steps \(steps)"
                 #expect(now.shown == now.found, "\(name)")
+                if read.name == "count" {
+                    // As many as a fetch returns, checked by a save or not.
+                    #expect(read.context.fetchCount(Book.self) == read.context.fetch(Book.self).count, "\(name)")
+                    #expect(read.context.fetchCount(Book.self, where: #Predicate { $0.rank < 15 }) == read.context.fetch(Book.self, where: #Predicate { $0.rank < 15 }).count, "\(name)")
+                }
                 #expect(before[index].watch.isTold || now.found == before[index].shown, "\(name) was not told, was \(before[index].shown), is \(now.found)")
             }
         }
