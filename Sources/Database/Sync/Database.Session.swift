@@ -213,8 +213,11 @@ extension Database.Context {
     /// that lost to one of those that `arrived`. Its drafts stay as they are.
     func reconcile(arrived: [Database.Row.ID] = []) throws {
         let types: [String: Database.Schema] = drafts.connection.withLock { (drafts: inout Database.Connection) -> [String: Database.Schema] in drafts.types }
+        // What arrived is checked a part at a time, so that a save on another thread waits for no more than that.
+        for schema: Database.Schema in types.values {
+            while try container.transaction({ (connection: inout Database.Connection) throws -> Bool in try connection.reconcile(schema) }) {}
+        }
         try container.transaction { (connection: inout Database.Connection) throws -> Void in
-            for schema: Database.Schema in types.values { try connection.reconcile(schema) }
             if !arrived.isEmpty { try connection.settleRelationships(arrived: arrived, using: types) }
         }
     }

@@ -55,6 +55,25 @@ extension Database {
             hasObjects = placeholder.map(Self.hasObjects(in:)) ?? true
         }
 
+        /// What a row is stamped with once its value was checked and the type does not write it back whole: `isRead` when it reads it but not
+        /// every field, such as one a newer version of the app added. Both are made from ``id``, so neither holds once the type changes.
+        func stamp(isRead: Bool) -> UUID {
+            var bytes: uuid_t = id.uuid
+            bytes.15 ^= isRead ? 1 : 2
+            return UUID(uuid: bytes)
+        }
+
+        /// The SQL condition that selects a row no context checked against this type: one from a server, or stamped before the type changed.
+        /// The three stamps differ in their last two bits, so the `checked` index finds the rest on both sides of them.
+        var isUnchecked: String {
+            func literal(_ last: (UInt8) -> UInt8) -> String {
+                var bytes: uuid_t = id.uuid
+                bytes.15 = last(bytes.15)
+                return "x'" + UUID(uuid: bytes).uuidString.replacing("-", with: "") + "'"
+            }
+            return "(schema IS NULL OR schema < \(literal { (byte: UInt8) -> UInt8 in byte & ~3 }) OR schema > \(literal { (byte: UInt8) -> UInt8 in byte | 3 }))"
+        }
+
         /// Whether `value` is an object, or holds one, at any depth.
         private static func hasObjects(in value: Any) -> Bool {
             let mirror: Mirror = Mirror(reflecting: value)

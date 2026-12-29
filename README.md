@@ -87,6 +87,8 @@ let open: [Note] = context.fetch(
 let count: Int = context.fetchCount(Note.self, where: #Predicate { !$0.isDone })
 ```
 
+A count is as many values as the fetch would return, without decoding them. A value from a server that the type cannot read is in neither.
+
 To keep a predicate in a variable, name its type `Predicate<Fields<Note>>`, where `Fields<Note>` is a `Note` as a predicate reads it.
 
 Predicates and sorts are Foundation's `Predicate` and `SortDescriptor`, and run inside the database. Each one gives the

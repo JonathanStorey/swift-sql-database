@@ -841,7 +841,7 @@ import Versioning
         #expect(context.fetchCount(SyncTests.Tally.self) == 4)
     }
 
-    @Test func aValueThatDoesNotDecodeIsSkippedButCounted() throws {
+    @Test func aValueThatDoesNotDecodeIsNeitherListedNorCounted() throws {
         let database: Database = try PredicateTests.database()
         // Another version of the app wrote item 6 with a title this one cannot read.
         let unreadable: Database.Row = Database.Row(
@@ -849,9 +849,14 @@ import Versioning
         )
         try database.insert(unreadable, into: "Item")
         let context: Database.Context = Database.Context(database)
-        // Listing decodes, so it skips the value; counting does not, so it counts every stored value.
-        #expect(context.fetch(Item.self).count == PredicateTests.items.count)
-        #expect(context.fetchCount(Item.self) == PredicateTests.items.count + 1)
+        // Before a save checks it, and after.
+        for _: Int in 0..<2 {
+            #expect(context.fetch(Item.self).count == PredicateTests.items.count)
+            #expect(context.fetchCount(Item.self) == PredicateTests.items.count)
+            #expect(context.fetchCount(Item.self, where: #Predicate { $0.id == 6 }) == 0)
+            try context.save()
+        }
+        #expect(try database.fetch(id: "6", in: "Item")?.schema == Database.Schema(for: Item.self).stamp(isRead: false))
         #expect(context.fetch(Item.self, id: 6) == nil)
     }
 
@@ -997,7 +1002,7 @@ extension ListFetchTests {
         }
         let filter = " WHERE type='index' AND tbl_name='Note' AND sql IS NOT NULL ORDER BY name"
         #expect(try strings("SELECT name FROM main.sqlite_schema" + filter).isEmpty)
-        #expect(try strings("SELECT name FROM container.sqlite_schema" + filter) == ["Note.ready", "Note.sending", "Note.waiting"])
+        #expect(try strings("SELECT name FROM container.sqlite_schema" + filter) == ["Note.checked", "Note.ready", "Note.sending", "Note.waiting"])
         let plan = "EXPLAIN QUERY PLAN SELECT * FROM container.Note WHERE ours IS NOT NULL AND failure IS NULL AND "
         let ready = try strings(plan + "base IS NULL ORDER BY modified LIMIT 400", column: 3).joined()
         let waiting = try strings(plan + "base IS NOT NULL", column: 3).joined()

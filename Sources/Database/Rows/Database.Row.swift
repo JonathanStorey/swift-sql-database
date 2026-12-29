@@ -43,7 +43,8 @@ extension Database {
 
         var id: ID
         /// A schema that fully describes ``value``: the app would write it back unchanged. Nil when unknown, as for a
-        /// row downloaded from a server, until a save of its type validates it.
+        /// row downloaded from a server, until a save or sync of a context that knows its type checks it. One the type does not write
+        /// back whole has a ``Database/Schema/stamp(isRead:)`` instead, which is no type's.
         /// On an app draft this describes the checkout in ``base``, independent of later edits or downloads.
         var schema: UUID?
         /// When ``value`` last changed on this device.

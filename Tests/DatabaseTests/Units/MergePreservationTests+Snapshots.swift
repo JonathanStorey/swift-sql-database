@@ -14,6 +14,8 @@ extension MergePreservationTests {
         }
 
         server.write(#"{"id":"n1","title":"T","body":"","likes":0,"color":"red"}"#, id: "n1")
+        // Read, but not whole.
+        let known = try Database.Schema(for: Note.self).stamp(isRead: true)
         try phone.learn()
         try await phone.pull()
         let downloaded = try #require(try phone.row("n1"))
@@ -22,7 +24,7 @@ extension MergePreservationTests {
         try phone.draftEdit(note: "n1") { $0.title = "edited" }
         let draft = try #require(try phone.drafts().first)
         #expect(draft.base == downloaded.theirs)
-        #expect(draft.schema == nil)
+        #expect(draft.schema == known)
         #expect(try color(draft.ours) == nil)
         try phone.save()
         let pending = try #require(try phone.row("n1"))
@@ -41,7 +43,7 @@ extension MergePreservationTests {
 
         try phone.learn()
         let merged = try #require(try phone.row("n1"))
-        #expect(merged.base == nil && merged.schema == nil)
+        #expect(merged.base == nil && merged.schema == known)
         #expect(merged.theirs == waiting.theirs)
         #expect(try color(merged.ours) == .string("blue"))
         #expect(try phone.note("n1")?.title == "edited")
@@ -49,7 +51,7 @@ extension MergePreservationTests {
         let confirmed = try #require(try phone.row("n1"))
         #expect(confirmed.theirs == merged.ours)
         #expect(confirmed.ours == nil && confirmed.base == nil)
-        #expect(confirmed.schema == nil)
+        #expect(confirmed.schema == known)
         try phone.draftEdit(note: "n1") { $0.body = "another edit" }
         #expect(try phone.drafts().first?.base == confirmed.theirs)
     }

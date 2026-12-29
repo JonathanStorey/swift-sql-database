@@ -434,7 +434,7 @@ extension Scenarios {
         }
 
         /// An upload's answer arrives after a pull brought a newer version, written by a newer app with a field this
-        /// one lacks, over what was sent. The row takes that version whole, unstamped, so the next edit here keeps
+        /// one lacks, over what was sent. The row takes that version whole, stamped as not read whole, so the next edit here keeps
         /// the field rather than writing the app's type over it.
         @Test func aNewerVersionTakenAtAnAnswerKeepsAFieldThisAppLacks() async throws {
             try await Scenarios.play {
@@ -445,7 +445,7 @@ extension Scenarios {
                 server.write(#"{"id":"n1","title":"Sent","body":"Body","likes":0,"color":"red"}"#, id: "n1")
                 try await phone.pull()
                 try await phone.confirm(inFlight)
-                #expect(try phone.row("n1")?.schema == nil)
+                #expect(try phone.row("n1")?.schema == Database.Schema(for: Note.self).stamp(isRead: true))
                 try phone.edit(note: "n1") { $0.body = "Edited" }
                 try await phone.sync()
                 let json: String = try #require(server.json("n1"))
@@ -471,7 +471,7 @@ extension Scenarios {
                 try await phone.pull()
                 try await phone.confirm(inFlight)
                 let row: Database.Row = try #require(try phone.row("n1"))
-                #expect(row.schema == nil)
+                #expect(try row.schema == Database.Schema(for: Note.self).stamp(isRead: false))
                 #expect(phone.app.failure(of: Note.self, id: "n1") == .schemaMismatch)
                 #expect(try phone.note("n1") == nil)
                 #expect(try phone.waiting().isEmpty)

@@ -159,7 +159,7 @@ extension Database.Context {
             guard let place: Database.Relationship.Place = Database.Relationship.Scope.place(of: references)?.place else { return 0 }
             return try drafts.connection.withLock { (drafts: inout Database.Connection) throws -> Int in
                 try drafts.snapshot { (drafts: inout Database.Connection) throws -> Int in
-                    let schema: Database.Schema = try update(Target.self, drafts: &drafts)
+                    let schema: Database.Schema = try update(Target.self, hidesUnreadable: true, drafts: &drafts)
                     let inverse: Database.Relationship.Side? = drafts.types.inverse(of: place.side)
                     return try Self.count(of: place, inverse: inverse, in: schema.table, drafts: &drafts)
                 }

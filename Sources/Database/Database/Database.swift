@@ -236,6 +236,7 @@ extension Database {
                 // statement is dropped and compiled again on next use.
                 for statement: OpaquePointer in connection.statements.values { sqlite3_finalize(statement) }
                 connection.statements = [:]
+                connection.stamped = [:]
                 throw error
             }
         }

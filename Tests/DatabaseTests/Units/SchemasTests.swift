@@ -146,8 +146,9 @@ struct Checksum: Codable {
 
         try database.learn(Counter.self)
 
-        // Checked when it is read.
-        #expect(try database.fetch(id: "1", in: table)?.schema == nil)
+        // Checked, and stamped with what the type makes of it.
+        #expect(try database.fetch(id: "1", in: table)?.schema == schema)
+        #expect(try database.fetch(id: "3", in: table)?.schema == Database.Schema(for: Counter.self).stamp(isRead: false))
         // Merged by the type's own rules, 3 → 5 here and 3 → 4 there, and ready to upload.
         let merged: Database.Row = try #require(try database.fetch(id: "2", in: table))
         #expect(!merged.needsMerge && merged.needsUpload && merged.failure == nil)

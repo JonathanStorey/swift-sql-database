@@ -443,6 +443,16 @@ extension Database.Row {
 }
 
 extension Database.Row {
+    /// The stamp that tells how `entry`'s type reads the value: its id when it reads every field, otherwise ``Database/Schema/stamp(isRead:)``.
+    /// What only the type can tell is not part of it: see ``resolve(as:using:in:)``.
+    func stamp(using entry: Database.Schema) -> UUID {
+        guard schema != entry.id, let value else { return entry.id }
+        guard let json: JSONRepresentation = try? JSONBDecoder().decode(JSONRepresentation.self, from: value) else { return entry.stamp(isRead: false) }
+        let read: (reads: Bool, readsEveryKey: Bool) = entry.json.reading(json)
+        guard read.reads, entry.identity.matches(json, id: id) else { return entry.stamp(isRead: false) }
+        return read.readsEveryKey ? entry.id : entry.stamp(isRead: true)
+    }
+
     /// Whether a schema stamp on the row holds: unstamped by `entry`, deleted, or a value that decodes as its type,
     /// whose every field the type reads, and whose own id is the row's key. A stamped row is read without these
     /// checks, so debug builds assert this wherever a row is written. What only the type can tell is not among them: see

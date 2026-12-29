@@ -32,6 +32,9 @@ extension Database {
         /// On a database's own connection, what the transaction under way changed, which the contexts are told of when it commits. Nil when no
         /// context would be, so nothing is spent on it.
         var written: Changes? = nil
+        /// On a database's own connection, the tables whose every row was found checked, each with the schema it was checked against, until a
+        /// row that may not be is written there: see ``reconcile(_:limit:)``.
+        var stamped: [String: UUID] = [:]
         /// On a context's drafts, the values a `.deleteOrphans` property let go of, unless the app inserted or related them since. A save
         /// deletes each that nothing refers to: see ``Context/deleteOrphans(drafts:)``. Emptied with the drafts.
         var released: Set<Relationship.End> = []
@@ -43,6 +46,8 @@ extension Database {
         /// On a context's drafts, the container's `data_version` when each table's rows were last settled, so a list
         /// fetch settles again only after the container commits.
         var checked: [String: Int64] = [:]
+        /// As ``checked``, for a count or a predicate through a relationship, which has what the type cannot read settled as no value too.
+        var hiding: [String: Int64] = [:]
         /// On a context's drafts, the names of the indexes fetches built on each table of the container, read once after it commits:
         /// see ``Context/builtIndexes(on:drafts:)``.
         var built: [String: [String]] = [:]
@@ -257,6 +262,7 @@ extension Database.Connection {
         } catch {
             // What was settled may have rolled back with it, so the next list fetch settles again.
             checked.removeAll()
+            hiding.removeAll()
             settled.removeAll()
             // Some errors end the transaction themselves. Otherwise it rolls back here, and the first error is thrown.
             if sqlite3_get_autocommit(handle) == 0 {
