@@ -36,7 +36,7 @@ import Testing
     }
 
     /// What `fetch` shows, and what its query finds now, whose own lists are left as they were.
-    private func read<Value>(_ fetch: () -> Value) -> (shown: Value, found: Value) {
+    static func read<Value>(in context: Database.Context, _ fetch: () -> Value) -> (shown: Value, found: Value) {
         let shown: Value = fetch()
         nonisolated(unsafe) var followed: [Database.Context.Query: any Database.Context.Followed] = [:]
         context.drafts.connection.withLock { (drafts: inout Database.Connection) -> Void in (followed, drafts.followed) = (drafts.followed, [:]) }
@@ -54,24 +54,15 @@ import Testing
     }
 
     /// Everything a book shows, with what it was fetched with.
-    private func text(_ book: Book) -> String {
+    private static func text(_ book: Book) -> String {
         "\(book.id) \(book.title) \(book.body) \(book.rank) \(book.isDone) \(book.due?.description ?? "-") \(book.author?.name ?? "-") \(book.author?.city ?? "-") \(book.tags.map(\.id))"
     }
 
-    /// Random edits, against lists of every kind. After each, a list shows exactly what its query finds, and it was told if that changed.
-    @Test func everyListShowsWhatItsQueryFinds() async throws {
-        func letter() -> String { String("abcdéfgH".randomElement()!) }
-        func book(_ id: Int) -> Book { Book(id: id, title: letter() + letter(), rank: Int.random(in: 0..<30), isDone: .random(), due: .random() ? nil : Date(timeIntervalSinceReferenceDate: Double(Int.random(in: 0..<9)))) }
-        func author(_ id: Int) -> Author { Author(id: id, name: ["Ann", "Bob", "Cy"].randomElement()!, city: letter()) }
-        let tags: [Tag] = ["x", "y", "z"].map { (id: String) -> Tag in Tag(id: id) }
-        let x: Tag = tags[0]
-        context.insert((0..<30).map(book))
-        context.insert((0..<4).map(author))
-        context.insert(tags)
-        try context.save()
-        await MainContextTests().turn()
+    /// Lists and counts of every kind, as text.
+    static func reads(in context: Database.Context) -> [(name: String, fetch: () -> [String])] {
         let now: Date = Date(timeIntervalSinceReferenceDate: 4)
-        let reads: [(name: String, fetch: () -> [String])] = [
+        let x: Tag = Tag(id: "x")
+        return [
             ("filter and sort", { () -> [String] in context.fetch(Book.self, where: #Predicate { !$0.isDone }, sortedBy: [SortDescriptor(\.rank)]).map(text) }),
             ("all, two sorts", { () -> [String] in context.fetch(Book.self, sortedBy: [SortDescriptor(\.title, comparator: .lexical), SortDescriptor(\.id, order: .reverse)]).map(text) }),
             ("filter, reverse, 5", { () -> [String] in context.fetch(Book.self, where: #Predicate { !$0.isDone }, sortedBy: [SortDescriptor(\.rank, order: .reverse)], limit: 5).map(text) }),
@@ -90,6 +81,20 @@ import Testing
             ("count of done", { () -> [String] in ["\(context.fetchCount(Book.self, where: #Predicate { $0.isDone }))"] }),
             ("count by Ann", { () -> [String] in ["\(context.fetchCount(Book.self, where: #Predicate { $0.author?.name == "Ann" }))"] }),
         ]
+    }
+
+    /// Random edits, against lists of every kind. After each, a list shows exactly what its query finds, and it was told if that changed.
+    @Test func everyListShowsWhatItsQueryFinds() async throws {
+        func letter() -> String { String("abcdéfgH".randomElement()!) }
+        func book(_ id: Int) -> Book { Book(id: id, title: letter() + letter(), rank: Int.random(in: 0..<30), isDone: .random(), due: .random() ? nil : Date(timeIntervalSinceReferenceDate: Double(Int.random(in: 0..<9)))) }
+        func author(_ id: Int) -> Author { Author(id: id, name: ["Ann", "Bob", "Cy"].randomElement()!, city: letter()) }
+        let tags: [Tag] = ["x", "y", "z"].map { (id: String) -> Tag in Tag(id: id) }
+        context.insert((0..<30).map(book))
+        context.insert((0..<4).map(author))
+        context.insert(tags)
+        try context.save()
+        await MainContextTests().turn()
+        let reads: [(name: String, fetch: () -> [String])] = Self.reads(in: context)
         var isKept: Int = 0
         for turn: Int in 0..<400 {
             let before: [(shown: [String], watch: Watch)] = try reads.map { (read: (name: String, fetch: () -> [String])) throws -> (shown: [String], watch: Watch) in
@@ -124,7 +129,7 @@ import Testing
             }
             isKept += kept
             for (index, read): (Int, (name: String, fetch: () -> [String])) in reads.enumerated() {
-                let now: (shown: [String], found: [String]) = self.read(read.fetch)
+                let now: (shown: [String], found: [String]) = Self.read(in: context, read.fetch)
                 #expect(now.shown == now.found, "\(read.name), turn \(turn), edits \(edits)")
                 #expect(before[index].watch.isTold || now.found == before[index].shown, "\(read.name) was not told, turn \(turn), edits \(edits)")
             }

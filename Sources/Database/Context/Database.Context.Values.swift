@@ -124,7 +124,7 @@ extension Database.Context {
             }
             let table: String = Database.tableName(for: type)
             requestIndexes(on: table, for: condition, sortedBy: order, isPage: isPage)
-            let query: Query = Query(table, where: condition, sortedBy: order, limit: limit, including: properties)
+            let query: Query = Query(table, as: List<T>.self, where: condition, sortedBy: order, limit: limit, including: properties)
             // The views that show the list hold the same values as it keeps, which are only read.
             nonisolated(unsafe) var values: [T] = []
             let isFar: Bool = try drafts.connection.withLock { (drafts: inout Database.Connection) throws -> Bool in
@@ -190,7 +190,7 @@ extension Database.Context {
             if predicate == nil { count }
             return try drafts.connection.withLock { (drafts: inout Database.Connection) throws -> Int in
                 if let predicate, let condition {
-                    _ = register(Query(table, where: condition, isCount: true), drafts: &drafts) { () -> Count<T> in
+                    _ = register(Query(table, as: Count<T>.self, where: condition), drafts: &drafts) { () -> Count<T> in
                         Count(matches: predicate.matches, related: condition.related.isEmpty ? [] : Set([table] + condition.related.map(\.table)))
                     }
                 }

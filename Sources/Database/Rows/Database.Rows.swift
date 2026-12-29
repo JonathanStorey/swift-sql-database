@@ -89,33 +89,26 @@ extension Database.Connection {
         try bind(row.tag, to: statement, at: 8)
         try bind(row.upload?.data, to: statement, at: 9)
         try step(statement)
-        changed.insert(table)
+        if isDrafts { changed.insert(table) }
     }
 
-    /// Writes `ours` and `modified` over the row with `id` in `table`, in one statement that reads nothing back,
-    /// and returns whether that row held a value rather than a deletion, or nil when there was no such row to write: what a context
-    /// does to a draft it already keeps.
+    /// Writes `ours` and `modified` over the draft with `id` in `table`, in one statement that reads nothing back, and returns whether it
+    /// did: what a context does to a draft it already keeps.
     ///
-    ///     if try drafts.update(ours: ours, modified: Date(), id: id, in: table) == nil { /* the first touch */ }
+    ///     if try !drafts.update(ours: ours, modified: Date(), id: id, in: table) { /* the first touch, or a rarer change */ }
     ///
-    /// A row stamped with a failure is left alone and reported as missing, so the caller makes it afresh. A missing
-    /// table means no rows rather than an error.
-    mutating func update(ours: Data, modified: Date, id: Database.Row.ID, in table: String) throws -> Bool? {
+    /// It leaves alone a deletion, a draft stamped with a failure, and one made from `ours`, which then changes nothing: the caller tells
+    /// them apart. A missing table means no rows rather than an error.
+    mutating func update(ours: Data, modified: Date, id: Database.Row.ID, in table: String) throws -> Bool {
         guard let handle: OpaquePointer = handle else { throw DatabaseError.closed }
-        // Nothing tells what an update wrote over, so a deletion, the rare one, takes a second.
-        for (hadValue, condition): (Bool, String) in [(true, "ours != x'00'"), (false, "ours = x'00'")] {
-            let sql: String = #"UPDATE main."\#(table)" SET modified = ?2, ours = ?3 WHERE id = ?1 AND failure IS NULL AND \#(condition)"#
-            guard let statement: OpaquePointer = try self.statement(ifTablesExist: sql) else { return nil }
-            defer { sqlite3_reset(statement); sqlite3_clear_bindings(statement) }
-            try bind(id, to: statement, at: 1)
-            try bind(modified, to: statement, at: 2)
-            try bind(ours, to: statement, at: 3)
-            try step(statement)
-            guard sqlite3_changes(handle) > 0 else { continue }
-            changed.insert(table)
-            return hadValue
-        }
-        return nil
+        let sql: String = #"UPDATE main."\#(table)" SET modified = ?2, ours = ?3 WHERE id = ?1 AND failure IS NULL AND ours != x'00' AND base IS NOT ?3"#
+        guard let statement: OpaquePointer = try self.statement(ifTablesExist: sql) else { return false }
+        defer { sqlite3_reset(statement); sqlite3_clear_bindings(statement) }
+        try bind(id, to: statement, at: 1)
+        try bind(modified, to: statement, at: 2)
+        try bind(ours, to: statement, at: 3)
+        try step(statement)
+        return sqlite3_changes(handle) > 0
     }
 
     /// Writes `upload` over the row with `id` in `table`, and nothing else: how
@@ -134,12 +127,26 @@ extension Database.Connection {
     /// This deletes the row itself. Deleting a value leaves a tombstone instead, a row whose `value` is nil, so the
     /// deletion can sync; removing is for rows that are finished with, such as a deletion the server has confirmed.
     mutating func remove(id: Database.Row.ID, from table: String) throws {
-        guard let handle: OpaquePointer = handle else { throw DatabaseError.closed }
         guard let statement: OpaquePointer = try self.statement(ifTablesExist: #"DELETE FROM main."\#(table)" WHERE id = ?1"#) else { return }
         defer { sqlite3_reset(statement); sqlite3_clear_bindings(statement) }
         try bind(id, to: statement, at: 1)
         try step(statement)
-        if sqlite3_changes(handle) > 0 { changed.insert(table) }
+    }
+
+    /// Drops the draft with `id` from `table`, which then holds none when that was the last.
+    mutating func drop(id: Database.Row.ID, from table: String) throws {
+        try remove(id: id, from: table)
+        if try !hasRow(in: table) { changed.remove(table) }
+    }
+
+    /// Notes for the contexts that `row` was written over `stored`, or that it was removed when nil. What only the server hears of, such as a
+    /// tag, changes nothing they show.
+    private mutating func note(_ row: Database.Row?, over stored: Database.Row?, id: Database.Row.ID, in table: String) {
+        guard written != nil else { return }
+        // What a merge that waits shows, only the type tells.
+        let isUnsure: Bool = row?.needsMerge ?? false || stored?.needsMerge ?? false || row?.failure != stored?.failure
+        guard isUnsure || row?.value != stored?.value else { return }
+        written?.insert(id, in: table, from: stored?.value, to: row?.value, isCounted: isUnsure)
     }
 
     /// Whether `table` holds a row, or one `condition` selects. A missing table holds none.
@@ -198,9 +205,12 @@ extension Database.Connection {
         if hasAssets { try noteAssets(of: stored, replacedBy: row, in: table) }
         do {
             if row.ours == nil && row.theirs == nil {
-                if stored != nil { try remove(id: row.id, from: table) }
+                guard stored != nil else { return }
+                try remove(id: row.id, from: table)
+                note(nil, over: stored, id: row.id, in: table)
             } else {
                 try insert(row, into: table)
+                note(row, over: stored, id: row.id, in: table)
             }
         } catch let error as DatabaseError {
             throw error
@@ -222,16 +232,19 @@ extension Database.Connection {
     ///
     /// The files of its `@Asset` properties are copied first. One that is missing leaves the property as it was, stamped with
     /// ``Database/Failure/missingFile`` until the value is saved again.
+    /// - Returns: The row as it is now, nil for one that was removed or never made.
     /// - Throws: A ``Database/Failure`` before anything is written, or a
     ///   database error, or an error copying a file.
-    mutating func merge(_ draft: Database.Row, over stored: Database.Row?, into table: String, using schema: Database.Schema) throws {
+    @discardableResult
+    mutating func merge(_ draft: Database.Row, over stored: Database.Row?, into table: String, using schema: Database.Schema) throws -> Database.Row? {
         if !schema.assets.isEmpty { try lockForWriting() }
         // A missing row merges as a deletion: a draft that changed nothing follows it, and an edit restores the value. One a server
         // wrote is settled as the draft's own copy of it was.
         let current: Database.Row = stored?.resolved(using: schema, in: assetsDirectory) ?? Database.Row(id: draft.id, schema: nil, modified: draft.modified)
         guard let assets: Database.Assets = Database.Assets(of: schema, in: assetsDirectory) else {
-            if let written: Database.Row = try current.merging(draft, using: schema, in: assetsDirectory) { try write(written, over: stored, into: table, using: schema) }
-            return
+            guard let written: Database.Row = try current.merging(draft, using: schema, in: assetsDirectory) else { return stored == nil ? nil : current }
+            try write(written, over: stored, into: table, using: schema)
+            return written
         }
         var draft: Database.Row = draft
         var answered: Database.Row = current
@@ -250,12 +263,13 @@ extension Database.Connection {
         // Any save of the value is the app's answer to a file that was missing. A merge that waits for one is settled by `merging`.
         if current.failure == .missingFile, current.base == nil { answered.failure = nil }
         let merged: Database.Row? = try answered.merging(draft, using: schema, in: assetsDirectory)
-        guard var written: Database.Row = merged ?? (stored != nil && (isMissing || answered != current) ? answered : nil) else { return }
+        guard var written: Database.Row = merged ?? (stored != nil && (isMissing || answered != current) ? answered : nil) else { return stored == nil ? nil : current }
         // One that waited for a file may not need to anymore, and one that must now says so.
         if written.needsMerge { written = written.resolved(using: schema, in: assetsDirectory) }
         if isMissing, !written.isDeleted { written.failure = .missingFile }
         try noteAssets(of: stored, replacedBy: written, in: table)
         try write(written, over: stored, into: table, using: schema)
+        return written
     }
 
     /// Writes `written`, what a change made here came to, over `stored`.
@@ -263,10 +277,12 @@ extension Database.Connection {
         assert(written.stampHolds(using: schema), "A schema was stamped on \(written.id) without validating it.")
         // Kept while an upload is in flight, so its answer finds the row and the deletion uploads after it.
         if written.isDeleted && (written.tag == nil || written.ours == nil) && written.upload == nil {
-            if stored != nil { try remove(id: written.id, from: table) }
+            guard stored != nil else { return }
+            try remove(id: written.id, from: table)
         } else {
             try insert(written, into: table)
         }
+        note(written, over: stored, id: written.id, in: table)
     }
 
     /// Removes every row from every table that holds rows, keeping the tables, as a context's drafts are cleared

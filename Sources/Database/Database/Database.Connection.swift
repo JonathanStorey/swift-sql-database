@@ -26,10 +26,12 @@ extension Database {
         /// On a context's drafts, every type the context has used, and each type those refer to, by name. The one place types are
         /// known: the database's own connection never holds any.
         var types: [String: Schema] = [:]
-        /// The tables written since this was last emptied. On a database's own connection, the tables the transaction
-        /// under way wrote, which the main context is told of when it commits. On a context's drafts, the tables holding
-        /// drafts, emptied when the drafts are cleared, so saving and listing read no table that holds none.
+        /// On a context's drafts, the tables holding drafts, emptied when the drafts are cleared, so saving and listing read no table that
+        /// holds none.
         var changed: Set<String> = []
+        /// On a database's own connection, what the transaction under way changed, which the contexts are told of when it commits. Nil when no
+        /// context would be, so nothing is spent on it.
+        var written: Changes? = nil
         /// On a context's drafts, the values a `.deleteOrphans` property let go of, unless the app inserted or related them since. A save
         /// deletes each that nothing refers to: see ``Context/deleteOrphans(drafts:)``. Emptied with the drafts.
         var released: Set<Relationship.End> = []

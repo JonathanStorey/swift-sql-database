@@ -83,58 +83,6 @@ import Versioning
         #expect(Database.Context(database).fetch(Note.self, id: "n1") == last)
     }
 
-    @Test func everyReadIsToldOfASave() async throws {
-        let database: Database = try Database()
-        let context: Database.Context = database.mainContext
-        let other: Database.Context = Database.Context(database)
-        let reads: [@Sendable () throws -> Void] = [
-            { _ = context.fetch(Note.self, id: "n1") },
-            { _ = context.fetch(Note.self) },
-            { _ = context.fetchCount(Note.self) },
-            { _ = context.failure(of: Note.self, id: "n1") },
-            { _ = context.failures(of: Note.self) },
-            { _ = context.hasChanges },
-        ]
-        for (index, read): (Int, @Sendable () throws -> Void) in reads.enumerated() {
-            let elsewhere: Watch = try Watch(read)
-            other.insert(Note(id: "n1", title: "Elsewhere \(index)"))
-            try other.save()
-            await turn()
-            #expect(elsewhere.isTold)
-            let here: Watch = try Watch(read)
-            context.insert(Note(id: "n1", title: "Here \(index)"))
-            try context.save()
-            await turn()
-            #expect(here.isTold)
-        }
-    }
-
-    /// Before one, only of values more or less, as `EditObservationTests` tests.
-    @Test func aCountIsToldOfASaveAndNoEdit() async throws {
-        let database: Database = try Database()
-        let context: Database.Context = database.mainContext
-        let other: Database.Context = Database.Context(database)
-        context.insert(Note(id: "n1", title: "Title"))
-        try context.save()
-        await turn()
-
-        let here: Watch = try Watch { _ = context.fetchCount(Note.self) }
-        let elsewhere: Watch = try Watch { _ = other.fetchCount(Note.self) }
-        context.insert(Note(id: "n1", title: "A draft"))
-        // Saves that write nothing: nothing waits, or what waits changes nothing.
-        try other.save()
-        other.insert(Note(id: "n1", title: "Title"))
-        try other.save()
-        await turn()
-        #expect(!here.isTold)
-        // A context that is not the main one tells no one.
-        other.insert(Note(id: "n1", title: "Edited"))
-        try other.save()
-        await turn()
-        #expect(here.isTold)
-        #expect(!elsewhere.isTold)
-    }
-
     /// The main context's drafts merge only once the main thread is free, and any other context's only as it saves.
     @Test func aDraftNeverMovesUnderTheCodeThatEditsIt() async throws {
         let database: Database = try Database()

@@ -191,4 +191,27 @@ import Versioning
         let row: Database.Row = Database.Row(id: "x", schema: nil, modified: Date(), ours: sent, upload: Database.Row.Upload(key: UUID(), tag: nil, creates: true, sent: sent))
         #expect(try #require(try Database.Upload(type: Database.Relationship.table, row: row)).relationship == nil)
     }
+
+    /// A newer version from the server arrives before it refuses an edit: what the two merge to is shown everywhere, and sent next.
+    @Test func aRefusalOfWhatHasSinceMergedIsNone() throws {
+        let type: String = Database.tableName(for: Note.self)
+        inbox.insert(json: #"{"id":"n","title":"One","body":"","likes":0}"#, id: "n", tag: Data("1".utf8), type: type)
+        try inbox.save()
+        app.insert(Note(id: "n", title: "Mine"))
+        try app.save()
+        let sent: Database.Upload = try #require(try pending().first)
+        inbox.insert(json: #"{"id":"n","title":"One","body":"Theirs","likes":0}"#, id: "n", tag: Data("2".utf8), type: type)
+        try inbox.insert(.permissionDenied, for: row(of: sent), type: type)
+        try inbox.save()
+        #expect(app.fetch(Note.self, id: "n") == Note(id: "n", title: "Mine", body: "Theirs"))
+        #expect(app.fetch(Note.self) == [Note(id: "n", title: "Mine", body: "Theirs")])
+        #expect(app.failures(of: Note.self).isEmpty)
+        try app.reconcile()
+        let merged: Database.Upload = try #require(try pending().first)
+        #expect(merged.change != sent.change)
+        // Refused again, with nothing newer, it stays so.
+        try inbox.insert(.permissionDenied, for: row(of: merged), type: type)
+        try inbox.save()
+        #expect(app.failure(of: Note.self, id: "n") == .permissionDenied)
+    }
 }

@@ -55,7 +55,7 @@ import Testing
             try Watch { _ = context.fetch(DeleteRuleTests.Tag.self, id: "n1") },
             try Watch { _ = context.fetch(DeleteRuleTests.Tag.self) },
             try Watch { _ = context.fetchCount(Note.self) },
-            try Watch { _ = context.failure(of: Note.self, id: "n1") },
+            try Watch { _ = context.failure(of: Note.self, id: "n2") },
             try Watch { _ = context.failures(of: Note.self) },
             // There were some already.
             try Watch { _ = context.hasChanges },

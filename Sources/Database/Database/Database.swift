@@ -23,8 +23,8 @@ public final class Database: Sendable {
 
     /// The connection and its statements. Every statement runs while holding it.
     let connection: Mutex<Connection>
-    /// Whether something was saved that the main context has not merged yet: see ``signal()``.
-    private let isUnseen: Atomic<Bool> = Atomic(false)
+    /// Every context made for it, to tell of each commit: nil once it is gone.
+    let contexts: Mutex<[@Sendable () -> Context?]> = Mutex([])
     /// The indexes list fetches asked for in this launch, and the ones the next commit builds: see ``index(_:on:)``.
     let indexes: Mutex<IndexRequests> = Mutex((asked: [:], wanted: [:]))
     /// The main context, created the first time it is asked for.
@@ -122,24 +122,19 @@ public final class Database: Sendable {
         if let assetsPath, readOnlyURI.hasSuffix("?vfs=memdb&mode=ro"), FileManager.default.fileExists(atPath: assetsPath) { try? FileManager.default.removeItem(atPath: assetsPath) }
     }
 
-    // MARK: Telling the main context
+    // MARK: Telling the contexts
 
-    /// Tells the main context, on the main thread, that the database was written. Every transaction that wrote a row does, a
-    /// server's included. Commits before the main thread is free are told of once.
-    ///
-    /// It says nothing of what was written: the context reads the row of each draft it holds again, and its observers fetch.
-    func signal() {
-        // One not made yet has no drafts to merge, and no one to tell.
-        guard main.withLock({ (main: inout Context?) -> Bool in main != nil }), !isUnseen.exchange(true, ordering: .acquiringAndReleasing) else { return }
-        // On the next turn of the main thread, so no draft changes between two lines of the code that edits it.
-        DispatchQueue.main.async { [weak self] in self?.update() }
+    /// Tells every context but the one that saved what a commit `changed`, on the main thread. Every transaction that changed a value does, a
+    /// server's included. Commits before the main thread is free are told of together.
+    private func signal(_ changed: Changes, from saving: Context?) {
+        for context: Context in listeners(to: saving) { context.hear(changed) }
     }
 
-    /// Merges what was saved into the main context's drafts and tells its observers, unless that was done since the last
-    /// ``signal()``. On the main thread, holding no lock.
-    func update() {
-        guard isUnseen.exchange(false, ordering: .acquiringAndReleasing) else { return }
-        main.withLock { (main: inout Context?) -> Context? in main }?.update()
+    /// Every context but the one that saves.
+    private func listeners(to saving: Context?) -> [Context] {
+        contexts.withLock { (contexts: inout [@Sendable () -> Context?]) -> [Context] in
+            contexts.compactMap { (context: @Sendable () -> Context?) -> Context? in context() }
+        }.filter { (context: Context) -> Bool in context !== saving }
     }
 
     /// Whether ``close()`` closed the connection, read without its lock, as a context checks it before every read
@@ -211,24 +206,28 @@ extension Database {
     /// A stamp written in a transaction that then rolls back is rolled back with it; the operation that wrote it writes
     /// it again.
     ///
-    /// After a commit that wrote a row, and once the lock is free, the main context hears of it: see ``signal()``.
+    /// After a commit, and once the lock is free, the contexts hear what it changed: see ``signal(_:from:)``. One that saves names itself as
+    /// `context`, as it tells its own readers.
     ///
     /// The transaction is deferred, SQLite's default: it takes no lock until it first reads, and SQLite's write lock
     /// only when it first writes, so a transaction that only reads never blocks another connection's writer. One
     /// connection per database means nothing in this process can take the write lock first. Another process on the
     /// same file, such as an app extension, can: then the first write throws SQLITE_BUSY and the transaction rolls
     /// back, like any other error. `R` is `Sendable` because `Mutex.withLock(_:)` sends its result out of the lock.
-    func transaction<R: Sendable>(_ body: (inout Connection) throws -> R) throws -> R {
-        let (result, isWritten): (R, Bool) = try connection.withLock { (connection: inout Connection) throws -> (R, Bool) in
+    func transaction<R: Sendable>(for context: Context? = nil, _ body: (inout Connection) throws -> R) throws -> R {
+        // One made meanwhile may have read what this changes, so it is told of anything.
+        var unnamed: Changes = Changes()
+        unnamed.insertAll()
+        let isHeard: Bool = !listeners(to: context).isEmpty
+        let (result, written): (R, Changes?) = try connection.withLock { (connection: inout Connection) throws -> (R, Changes?) in
             guard let handle: OpaquePointer = connection.handle else { throw DatabaseError.closed }
+            connection.written = isHeard ? Changes() : nil
             try connection.run("BEGIN")
             do {
                 let result: R = try body(&connection)
                 try connection.run("COMMIT")
-                let isWritten: Bool = !connection.changed.isEmpty
-                connection.changed.removeAll(keepingCapacity: true)
                 buildWantedIndexes(&connection)
-                return (result, isWritten)
+                return (result, connection.written)
             } catch {
                 // A failed COMMIT leaves the transaction open, so it rolls back too.
                 sqlite3_exec(handle, "ROLLBACK", nil, nil, nil)
@@ -237,12 +236,10 @@ extension Database {
                 // statement is dropped and compiled again on next use.
                 for statement: OpaquePointer in connection.statements.values { sqlite3_finalize(statement) }
                 connection.statements = [:]
-                // Nothing was written after all.
-                connection.changed.removeAll(keepingCapacity: true)
                 throw error
             }
         }
-        if isWritten { signal() }
+        if written?.isEmpty != true { signal(written ?? unnamed, from: context) }
         return result
     }
 }
