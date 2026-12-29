@@ -188,7 +188,6 @@ extension Database.Connection {
         // Read first, then written, so no write happens while the statement is stepping.
         var waiting: [Database.Row] = []
         try forEachRow(in: schema.table, where: "\(Self.isWaiting) AND upload IS NULL") { (row: Database.Row) -> Void in waiting.append(row) }
-        if !schema.assets.isEmpty, !waiting.isEmpty { try lockForWriting() }
         for stored: Database.Row in waiting {
             let row: Database.Row = stored.resolved(using: schema, in: assetsDirectory)
             assert(row.stampHolds(using: schema), "A schema was stamped on \(row.id) without validating it.")
@@ -259,7 +258,6 @@ extension Database.Connection {
     ///   database error, or an error copying a file.
     @discardableResult
     mutating func merge(_ draft: Database.Row, over stored: Database.Row?, into table: String, using schema: Database.Schema) throws -> Database.Row? {
-        if !schema.assets.isEmpty { try lockForWriting() }
         // A missing row merges as a deletion: a draft that changed nothing follows it, and an edit restores the value. One a server
         // wrote is settled as the draft's own copy of it was.
         let current: Database.Row = stored?.resolved(using: schema, in: assetsDirectory) ?? Database.Row(id: draft.id, schema: nil, modified: draft.modified)

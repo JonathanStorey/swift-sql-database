@@ -35,7 +35,7 @@ extension Database {
     /// edits on top. A save tells what it changed, from any context, a server's included, and only what read that is told, in every context, on
     /// the main thread. In the main context its drafts first merge with what was saved, as ``save()`` would merge them. Before a save, an edit tells only what read that value by its id, as ``fetch(_:id:)`` does, through a
     /// relationship, or in a list, which takes the edited value in without running its query again wherever it can. A value or relationship
-    /// more or less tells counts too. Another process's save tells no one.
+    /// more or less tells counts too. Another process's save, such as an app extension's, tells as one here does, on Apple's platforms.
     ///
     ///     @Environment(Database.Context.self) private var context
     ///

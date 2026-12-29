@@ -31,6 +31,8 @@ public final class Database: Sendable {
     let main: Mutex<Context?> = Mutex(nil)
     /// The server this syncs with, if any, and what it works with.
     let remote: Mutex<(server: any SyncableServer, session: Session)?> = Mutex(nil)
+    /// Watches the file for what other processes save, on Apple's platforms: see ``watch(_:)``.
+    let watcher: Mutex<(any DispatchSourceProtocol)?> = Mutex(nil)
     /// The URI a context attaches this database by, read-only: its file's, or its shared database in memory's.
     let readOnlyURI: String
     /// Where the files of `@Asset` properties are kept, or nil for a context's drafts: see ``Assets``.
@@ -49,6 +51,7 @@ public final class Database: Sendable {
         let encoded: String = path.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? path
         try self.init(path: path, readOnlyURI: "file:\(encoded)?mode=ro", assetsPath: path + ".assets")
         connection.withLock { (connection: inout Connection) -> Void in connection.removeUnusedAssets(notedBefore: Date(timeIntervalSinceNow: -Assets.age)) }
+        watch(path)
         if let server { open(server) }
     }
 
@@ -102,7 +105,15 @@ public final class Database: Sendable {
         // SQLite waits for 20,000 pages, about 80 MB, so a save of a large download held 86 MB more than the same save
         // on Linux, where SQLite's default spills past its 2 MB cache, about 500 pages. Both now spill there: a save
         // streams its rows to the file, at a cost on Apple platforms of under 10% in time.
-        if tuned == SQLITE_OK { tuned = sqlite3_exec(handle, "PRAGMA journal_mode=WAL; PRAGMA synchronous=NORMAL; PRAGMA cache_spill=500", nil, nil, nil) }
+        //
+        // SQLite does not wait where two connections switch a new file to its log at once, as an app and its extension that start together do.
+        let deadline: ContinuousClock.Instant = .now + .milliseconds(Int(Self.busyTimeoutMilliseconds))
+        while tuned == SQLITE_OK {
+            tuned = sqlite3_exec(handle, "PRAGMA journal_mode=WAL; PRAGMA synchronous=NORMAL; PRAGMA cache_spill=500", nil, nil, nil)
+            guard tuned & 0xFF == SQLITE_BUSY, .now < deadline else { break }
+            Thread.sleep(forTimeInterval: 0.005)
+            tuned = SQLITE_OK
+        }
         // The collations and functions predicates and sorts call, on every connection, so a context's own queries
         // find them too.
         if tuned == SQLITE_OK { tuned = PredicateSQL.register(on: handle) }
@@ -113,11 +124,15 @@ public final class Database: Sendable {
         }
         var opened: Connection = Connection(handle: handle, assetsPath: assetsPath)
         // Drafts in memory have no indexes.
-        if path != ":memory:" { opened.rebuildStaleIndexes() }
+        if path != ":memory:" {
+            opened.rebuildStaleIndexes()
+            try? opened.startFollowing()
+        }
         connection = Mutex(opened)
     }
 
     deinit {
+        watcher.withLock { (watcher: inout (any DispatchSourceProtocol)?) -> Void in watcher?.cancel() }
         connection.withLock { (connection: inout Connection) -> Void in connection.close() }
         if let assetsPath, readOnlyURI.hasSuffix("?vfs=memdb&mode=ro"), FileManager.default.fileExists(atPath: assetsPath) { try? FileManager.default.removeItem(atPath: assetsPath) }
     }
@@ -125,8 +140,8 @@ public final class Database: Sendable {
     // MARK: Telling the contexts
 
     /// Tells every context but the one that saved what a commit `changed`, on the main thread. Every transaction that changed a value does, a
-    /// server's included. Commits before the main thread is free are told of together.
-    private func signal(_ changed: Changes, from saving: Context?) {
+    /// server's and another process's included. Commits before the main thread is free are told of together.
+    func signal(_ changed: Changes, from saving: Context?) {
         for context: Context in listeners(to: saving) { context.hear(changed) }
     }
 
@@ -160,6 +175,7 @@ public final class Database: Sendable {
                 throw DatabaseError(code: code, message: String(cString: sqlite3_errmsg(open)))
             }
             connection.handle = nil
+            watcher.withLock { (watcher: inout (any DispatchSourceProtocol)?) -> Void in watcher?.cancel() }
             closed.store(true, ordering: .releasing)
         }
     }
@@ -209,11 +225,11 @@ extension Database {
     /// After a commit, and once the lock is free, the contexts hear what it changed: see ``signal(_:from:)``. One that saves names itself as
     /// `context`, as it tells its own readers.
     ///
-    /// The transaction is deferred, SQLite's default: it takes no lock until it first reads, and SQLite's write lock
-    /// only when it first writes, so a transaction that only reads never blocks another connection's writer. One
-    /// connection per database means nothing in this process can take the write lock first. Another process on the
-    /// same file, such as an app extension, can: then the first write throws SQLITE_BUSY and the transaction rolls
-    /// back, like any other error. `R` is `Sendable` because `Mutex.withLock(_:)` sends its result out of the lock.
+    /// The transaction takes SQLite's write lock as it begins. Another process on the same file, such as an app extension, may hold it: then
+    /// this waits for that save, for up to ``busyTimeoutMilliseconds``. One that began by reading could not wait, as what it read would be old
+    /// by then. The lock is held before a file of an `@Asset` property is copied, too, so that no launch of another process takes it for an
+    /// unused one until the row that names it is saved.
+    /// `R` is `Sendable` because `Mutex.withLock(_:)` sends its result out of the lock.
     func transaction<R: Sendable>(for context: Context? = nil, _ body: (inout Connection) throws -> R) throws -> R {
         // One made meanwhile may have read what this changes, so it is told of anything.
         var unnamed: Changes = Changes()
@@ -221,11 +237,18 @@ extension Database {
         let isHeard: Bool = !listeners(to: context).isEmpty
         let (result, written): (R, Changes?) = try connection.withLock { (connection: inout Connection) throws -> (R, Changes?) in
             guard let handle: OpaquePointer = connection.handle else { throw DatabaseError.closed }
-            connection.written = isHeard ? Changes() : nil
-            try connection.run("BEGIN")
+            // Other processes hear of it by the file.
+            let isKept: Bool = connection.log.last != nil
+            connection.written = isHeard || isKept ? Changes() : nil
+            let writes: Int64 = sqlite3_total_changes64(handle)
+            try connection.run("BEGIN IMMEDIATE")
             do {
                 let result: R = try body(&connection)
+                // Also what changes nothing they show, such as a tag, or they would take anything to have changed.
+                let saved: Int64? = if isKept, let written: Changes = connection.written, sqlite3_total_changes64(handle) != writes { try connection.keep(written) } else { nil }
                 try connection.run("COMMIT")
+                // One of another process may be between, still to be read.
+                if let saved, saved - 1 == connection.log.last { connection.log.last = saved }
                 buildWantedIndexes(&connection)
                 return (result, connection.written)
             } catch {

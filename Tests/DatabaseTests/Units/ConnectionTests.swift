@@ -102,9 +102,9 @@ import Versioning
         // A missing table is not kept, so the table can be created later.
         #expect(try database.fetch(id: first.id, in: "Order") == nil)
         let kept: Int = database.connection.withLock { connection in connection.statements.count }
-        // The upsert and the select, the transaction's BEGIN and COMMIT around each insert, and what opening read to tell whether
-        // the indexes on text are stale.
-        #expect(kept == 5)
+        // The upsert and the select, the transaction's BEGIN and COMMIT around each insert, and what opening read: whether the indexes on
+        // text are stale, and the version other processes' saves are told by.
+        #expect(kept == 6)
         // SQLite refuses to close with unfinalized statements; close finalizes them first.
         try database.close()
         #expect(!database.isOpen)

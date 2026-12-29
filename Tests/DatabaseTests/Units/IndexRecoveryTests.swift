@@ -77,7 +77,7 @@ import CSQLite
 
 extension IndexRecoveryTests {
     @Test(arguments: [false, true])
-    func externalWriterDelaysNeitherAFetchNorACommit(replacing: Bool) throws {
+    func externalWriterDelaysNeitherAFetchNorAnIndex(replacing: Bool) throws {
         let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: folder) }
@@ -116,7 +116,8 @@ extension IndexRecoveryTests {
             try #require(sqlite3_exec(writer.handle, "DELETE FROM Item", nil, nil, nil) == SQLITE_OK)
             let start = ContinuousClock.now
             let ids = context.fetch(Item.self, where: predicate).map(\.id).sorted()
-            try db.commit()
+            // What follows each commit, which itself waits for the other's.
+            db.connection.withLock { (connection: inout Database.Connection) -> Void in db.buildWantedIndexes(&connection) }
             let elapsed = start.duration(to: .now)
             #expect(elapsed < .seconds(2))
             #expect(ids == expected)

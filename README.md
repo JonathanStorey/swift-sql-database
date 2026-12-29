@@ -376,7 +376,7 @@ NoteList().environment(database.mainContext)
 ```
 
 A property wrapper that conforms to `DynamicProperty` and reads the context from the environment updates its view the
-same way. A save by another process, such as an app extension, is not observed.
+same way. A save by another process, such as an app extension, updates views too, on Apple's platforms.
 
 Only the views that read what changed update. A context other than the main one, such as an edit sheet's, tells its views too.
 
