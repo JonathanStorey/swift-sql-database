@@ -112,6 +112,22 @@ import Testing
         #expect(watches.allSatisfy { (watch: Watch) -> Bool in watch.isTold })
     }
 
+    /// The same value again is no change, so the next save anywhere drops its draft, and the refusal shows again.
+    @Test func anAnswerThatChangesNothingEndsWithTheNextSave() async throws {
+        context.insert(Note(id: "n1", title: "Refused"))
+        try context.save()
+        try refuse()
+        await turn()
+        context.insert(Note(id: "n1", title: "Refused"))
+        await turn()
+        let watches: [Watch] = [try Watch { #expect(context.failure(of: Note.self, id: "n1") == nil) }, try Watch { _ = context.failures(of: Note.self) }]
+        sheet.insert(Tag(id: "y"))
+        try sheet.save()
+        await turn()
+        #expect(context.failure(of: Note.self, id: "n1") == .permissionDenied)
+        #expect(watches.allSatisfy { (watch: Watch) -> Bool in watch.isTold })
+    }
+
     /// The server refuses the first note as it was saved.
     private func refuse() throws {
         let inbox: Inbox = Inbox(database)
@@ -185,7 +201,9 @@ import Testing
                 done.wait()
             }
         }
-        held.wait()
+        // Not from an async function, which Swift does not allow.
+        func wait() { held.wait() }
+        wait()
         context.insert(Note(id: "n1", title: "Edited"))
         try context.save()
         await turn()

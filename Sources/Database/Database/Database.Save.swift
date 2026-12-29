@@ -45,14 +45,8 @@ extension Database {
                             }
                         }
                     }
-                    if !deleted.isEmpty || !added.isEmpty {
-                        // No draft has what this ends, so it is told apart from the rest.
-                        let written: Changes = connection.written
-                        connection.written = Changes()
-                        try connection.settleRelationships(deleted: deleted, added: added, using: drafts.types)
-                        merged.insert(connection.written)
-                        connection.written.insert(written)
-                    }
+                    // What this ends, the context never showed.
+                    if !deleted.isEmpty || !added.isEmpty { try connection.settleRelationships(deleted: deleted, added: added, using: drafts.types) }
                     return merged
                 })
             } catch let failure as Failure {
