@@ -32,6 +32,9 @@ extension Database {
         let assets: [String: Bool]
         /// Where it and the `Identifiable` values in it write their ids, so a row's id is checked without the type.
         let identity: Identity
+        /// Whether its values hold an object, in any property. An app can change one without inserting the value, so no context keeps such
+        /// values to show again.
+        let hasObjects: Bool
 
         /// The schema of `type`, inferred from the type alone: no database is involved, and nothing is kept.
         /// - Throws: `DecodingError` when the type has no schema, such as an enum with associated values, and ``DatabaseError`` when
@@ -47,6 +50,18 @@ extension Database {
             merge = DefaultMerge(favoring: .ours, for: type)
             assets = try Assets.properties(of: json)
             identity = Identity(for: type)
+            // Its placeholder has a value in every optional and every array.
+            let placeholder: T? = try? Relationship.Scope.$current.withValue(Relationship.Scope(isDecoding: true)) { () throws -> T in try JSONSchema.placeholder(for: type).value }
+            hasObjects = placeholder.map(Self.hasObjects(in:)) ?? true
+        }
+
+        /// Whether `value` is an object, or holds one, at any depth.
+        private static func hasObjects(in value: Any) -> Bool {
+            let mirror: Mirror = Mirror(reflecting: value)
+            if mirror.displayStyle == .class { return true }
+            // A relationship holds only what its context gave it, and Foundation's own, such as `URL`, never let theirs change.
+            if value is any Relationship.Wrapper || String(reflecting: mirror.subjectType).hasPrefix("Foundation") { return false }
+            return mirror.children.contains { (child: Mirror.Child) -> Bool in hasObjects(in: child.value) }
         }
     }
 }

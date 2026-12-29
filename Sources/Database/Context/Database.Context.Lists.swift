@@ -116,6 +116,8 @@ extension Database.Context {
         private let sort: [SortDescriptor<T>]
         private let limit: Int?
         private let properties: [PartialKeyPath<T>]
+        /// Whether its values, or those they come with, hold objects: see ``Database/Schema/hasObjects``.
+        private let hasObjects: Bool
         /// What it shows, nil when its query must run.
         private var values: [T]? = nil
         /// The container's `data_version` that `values` were read at.
@@ -127,21 +129,22 @@ extension Database.Context {
         /// Whether it was fetched before. Only then are its values kept, so one fetched once, as most outside a view are, holds none.
         private var isFetched: Bool = false
 
-        init(matches: @escaping (T) -> Bool, sortedBy sort: [SortDescriptor<T>], limit: Int?, including properties: [PartialKeyPath<T>], related: Set<String>) {
+        init(matches: @escaping (T) -> Bool, sortedBy sort: [SortDescriptor<T>], limit: Int?, including properties: [PartialKeyPath<T>], related: Set<String>, hasObjects: Bool) {
             self.matches = matches
             self.sort = sort
             self.limit = limit
             self.properties = properties
             self.related = related
+            self.hasObjects = hasObjects
         }
 
         /// What it shows while the container is at `version`, or nil when its query must run.
         func values(at version: Int64) -> [T]? { version == self.version && copies == Database.Relationship.Owner.copies.load(ordering: .relaxed) ? values : nil }
 
-        /// Keeps `values`, what its query found while the container was at `version`. Those of a class are not kept, as the app can change
-        /// one without inserting it.
+        /// Keeps `values`, what its query found while the container was at `version`. Those with objects are not kept, as the app can
+        /// change one without inserting its value.
         func keep(_ values: [T], at version: Int64) {
-            if isFetched, !(T.self is AnyObject.Type) { (self.values, self.version, copies) = (values, version, Database.Relationship.Owner.copies.load(ordering: .relaxed)) }
+            if isFetched, !hasObjects { (self.values, self.version, copies) = (values, version, Database.Relationship.Owner.copies.load(ordering: .relaxed)) }
             isFetched = true
         }
 

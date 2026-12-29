@@ -250,6 +250,55 @@ import Testing
         #expect(context.fetch(Object.self)[0].title == "One")
     }
 
+    final class Cover: Codable, Sendable {
+        nonisolated(unsafe) var color: String
+        init(_ color: String) { self.color = color }
+    }
+    struct Album: Codable, Identifiable, Sendable {
+        struct Side: Codable, Sendable { var covers: [Cover]? = nil }
+        var id: Int = 1
+        var name: String = ""
+        var side: Side = Side()
+        @References var songs: [Song]
+    }
+    struct Song: Codable, Identifiable, Sendable {
+        var id: Int = 1
+        @Reference(from: \Album.songs) var album: Album?
+    }
+
+    /// Nor are values that hold an object somewhere inside, themselves or in a value they come with.
+    @Test func valuesWithObjectsAreNotKept() throws {
+        let album: Album = Album(side: Album.Side(covers: [Cover("red")]))
+        context.insert(album)
+        context.insert(Song(), into: album.songs)
+        func albums() -> [Album] { context.fetch(Album.self, sortedBy: [SortDescriptor(\.name)]) }
+        func songs() -> [Song] { context.fetch(Song.self, including: \.album) }
+        _ = (albums(), albums(), songs(), songs())
+        albums()[0].side.covers?[0].color = "Never inserted"
+        songs()[0].album?.side.covers?[0].color = "Never inserted"
+        #expect(albums()[0].side.covers?[0].color == "red")
+        #expect(songs()[0].album?.side.covers?[0].color == "red")
+        // One that comes without them is.
+        #expect(context.drafts.connection.withLock { (drafts: inout Database.Connection) -> [Bool] in [drafts.types[Album.self].hasObjects, drafts.types[Song.self].hasObjects] } == [true, false])
+    }
+
+    /// Foundation's own values, though some keep objects inside, and a type that refers to itself, cost a list nothing.
+    @Test func valuesOfFoundationAreKept() throws {
+        struct Place: Codable, Identifiable {
+            var id: UUID
+            var link: URL?
+            var links: [String: [URL]]
+            var amount: Decimal
+            var length: Measurement<UnitLength>
+            var data: Data
+            var date: Date
+            @Asset var picture: Data?
+            @References var near: [Place]
+        }
+        #expect(try !Database.Schema(for: Place.self).hasObjects)
+        #expect(try !Database.Schema(for: Book.self).hasObjects)
+    }
+
     /// A list past the most a context follows still updates, and so does one within, with what each read before never read again.
     @Test func anyNumberOfListsAreTold() throws {
         context.insert(Book(id: 1, title: "One"))
