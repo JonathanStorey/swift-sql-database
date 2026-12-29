@@ -29,8 +29,9 @@ extension Database {
         /// On a context's drafts, the tables holding drafts, emptied when the drafts are cleared, so saving and listing read no table that
         /// holds none.
         var changed: Set<String> = []
-        /// On a database's own connection, what the transaction under way changed, which the contexts are told of when it commits.
-        var written: Changes = Changes()
+        /// On a database's own connection, what the transaction under way changed, which the contexts are told of when it commits. Nil when no
+        /// context would be, so nothing is spent on it.
+        var written: Changes? = nil
         /// On a context's drafts, the values a `.deleteOrphans` property let go of, unless the app inserted or related them since. A save
         /// deletes each that nothing refers to: see ``Context/deleteOrphans(drafts:)``. Emptied with the drafts.
         var released: Set<Relationship.End> = []

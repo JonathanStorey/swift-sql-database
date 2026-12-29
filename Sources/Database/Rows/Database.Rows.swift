@@ -92,27 +92,23 @@ extension Database.Connection {
         if isDrafts { changed.insert(table) }
     }
 
-    /// Writes `ours` and `modified` over the row with `id` in `table`, in one statement that reads nothing back,
-    /// and returns whether that row held a value rather than a deletion, and whether it now holds what it was made from. Nil when there was
-    /// no such row to write. It is what a context does to a draft it already keeps.
+    /// Writes `ours` and `modified` over the draft with `id` in `table`, in one statement that reads nothing back, and returns whether it
+    /// did: what a context does to a draft it already keeps.
     ///
-    ///     if try drafts.update(ours: ours, modified: Date(), id: id, in: table) == nil { /* the first touch */ }
+    ///     if try !drafts.update(ours: ours, modified: Date(), id: id, in: table) { /* the first touch, or a rarer change */ }
     ///
-    /// A row stamped with a failure is left alone and reported as missing, so the caller makes it afresh. A missing
-    /// table means no rows rather than an error.
-    mutating func update(ours: Data, modified: Date, id: Database.Row.ID, in table: String) throws -> (hadValue: Bool, isUnchanged: Bool)? {
-        // Nothing tells what an update wrote over, so a deletion, the rare one, takes a second.
-        for (hadValue, condition): (Bool, String) in [(true, "ours != x'00'"), (false, "ours = x'00'")] {
-            let sql: String = #"UPDATE main."\#(table)" SET modified = ?2, ours = ?3 WHERE id = ?1 AND failure IS NULL AND \#(condition) RETURNING ours IS base"#
-            guard let statement: OpaquePointer = try self.statement(ifTablesExist: sql) else { return nil }
-            defer { sqlite3_reset(statement); sqlite3_clear_bindings(statement) }
-            try bind(id, to: statement, at: 1)
-            try bind(modified, to: statement, at: 2)
-            try bind(ours, to: statement, at: 3)
-            guard try step(statement) else { continue }
-            return (hadValue: hadValue, isUnchanged: sqlite3_column_int(statement, 0) != 0)
-        }
-        return nil
+    /// It leaves alone a deletion, a draft stamped with a failure, and one made from `ours`, which then changes nothing: the caller tells
+    /// them apart. A missing table means no rows rather than an error.
+    mutating func update(ours: Data, modified: Date, id: Database.Row.ID, in table: String) throws -> Bool {
+        guard let handle: OpaquePointer = handle else { throw DatabaseError.closed }
+        let sql: String = #"UPDATE main."\#(table)" SET modified = ?2, ours = ?3 WHERE id = ?1 AND failure IS NULL AND ours != x'00' AND base IS NOT ?3"#
+        guard let statement: OpaquePointer = try self.statement(ifTablesExist: sql) else { return false }
+        defer { sqlite3_reset(statement); sqlite3_clear_bindings(statement) }
+        try bind(id, to: statement, at: 1)
+        try bind(modified, to: statement, at: 2)
+        try bind(ours, to: statement, at: 3)
+        try step(statement)
+        return sqlite3_changes(handle) > 0
     }
 
     /// Writes `upload` over the row with `id` in `table`, and nothing else: how
@@ -146,10 +142,11 @@ extension Database.Connection {
     /// Notes for the contexts that `row` was written over `stored`, or that it was removed when nil. What only the server hears of, such as a
     /// tag, changes nothing they show.
     private mutating func note(_ row: Database.Row?, over stored: Database.Row?, id: Database.Row.ID, in table: String) {
+        guard written != nil else { return }
         // What a merge that waits shows, only the type tells.
         let isUnsure: Bool = row?.needsMerge ?? false || stored?.needsMerge ?? false || row?.failure != stored?.failure
         guard isUnsure || row?.value != stored?.value else { return }
-        written.insert(id, in: table, from: stored?.value, to: row?.value, isCounted: isUnsure)
+        written?.insert(id, in: table, from: stored?.value, to: row?.value, isCounted: isUnsure)
     }
 
     /// Whether `table` holds a row, or one `condition` selects. A missing table holds none.

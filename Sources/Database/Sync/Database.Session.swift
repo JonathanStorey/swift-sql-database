@@ -300,7 +300,7 @@ extension Database.Connection {
                     try bind(row.id, to: statement, at: 1)
                 }
                 try step(statement)
-                if sqlite3_changes(handle) > 0 { written.insertAll() }
+                if sqlite3_changes(handle) > 0 { written?.insertAll() }
             }
         }
         if row == nil { try setServer("token", to: nil) }

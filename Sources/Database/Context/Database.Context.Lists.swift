@@ -229,8 +229,9 @@ extension Database.Context {
         var isTold: Bool = false
         let related: Set<String>
         private let matches: (T) -> Bool
-        /// Whether each value edited since is counted. The first edit of one tells, as nothing knows what it was before.
-        private var isCounted: [Database.Row.ID: Bool] = [:]
+        /// Whether each value edited since is counted, nil for one that is not there or that the type does not read, which only the query
+        /// knows. The first edit of one tells, as nothing knows what it was before.
+        private var isCounted: [Database.Row.ID: Bool?] = [:]
 
         init(matches: @escaping (T) -> Bool, related: Set<String>) {
             self.matches = matches
@@ -240,8 +241,9 @@ extension Database.Context {
         func forget() { isCounted.removeAll() }
 
         func follow(_ id: Database.Row.ID, in context: Database.Context, drafts: inout Database.Connection) throws -> Bool {
-            let isNow: Bool = try context.value(of: T.self, key: id, drafts: &drafts).map(matches) ?? false
-            return isCounted.updateValue(isNow, forKey: id) != isNow
+            let isNow: Bool? = try context.value(of: T.self, key: id, drafts: &drafts).map(matches)
+            let was: Bool?? = isCounted.updateValue(isNow, forKey: id)
+            return isNow == nil || was != .some(isNow)
         }
     }
 

@@ -524,11 +524,20 @@ extension Database.Context {
             if !drafts.released.isEmpty, ours != Database.Row.tombstone { drafts.released.remove(Database.Relationship.End(type: schema.table, id: id)) }
             // A draft already kept: only its value changes, in one statement. A table with no drafts holds none.
             let isDrafted: Bool = drafts.changed.contains(schema.table)
-            if isDrafted, let (hadValue, isUnchanged): (Bool, Bool) = try drafts.update(ours: ours, modified: now, id: id, in: schema.table) {
-                guard isUnchanged else { return hadValue == (ours == Database.Row.tombstone) }
-                // What it was made from again: nothing to save, so it follows the container again.
-                try drafts.drop(id: id, from: schema.table)
-                return try !hadValue || drafts.fetch(id: id, in: schema.table, of: "container")?.value == nil
+            if isDrafted {
+                if try drafts.update(ours: ours, modified: now, id: id, in: schema.table) { return ours == Database.Row.tombstone }
+                // One that failed is made afresh below.
+                if var draft: Database.Row = try drafts.fetch(id: id, in: schema.table), draft.failure == nil {
+                    let hadValue: Bool = draft.value != nil
+                    guard draft.base == ours else {
+                        (draft.ours, draft.modified) = (ours, now)
+                        try drafts.insert(draft, into: schema.table)
+                        return hadValue == (ours == Database.Row.tombstone)
+                    }
+                    // What it was made from again: nothing to save, so it follows the container again.
+                    try drafts.drop(id: id, from: schema.table)
+                    return try !hadValue || drafts.fetch(id: id, in: schema.table, of: "container")?.value == nil
+                }
             }
             // Capture resolved bytes, including any fields the app's decoder did not consume.
             let stored: Database.Row? = try drafts.fetch(id: id, in: schema)

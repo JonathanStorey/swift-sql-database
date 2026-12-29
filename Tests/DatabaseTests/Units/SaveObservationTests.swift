@@ -128,6 +128,21 @@ import Testing
         #expect(watches.allSatisfy { (watch: Watch) -> Bool in watch.isTold })
     }
 
+    /// The query counts a value the type cannot read, so its count is told of one, here and gone.
+    @Test func aCountIsToldOfAValueTheAppCannotRead() async throws {
+        for (rank, title, count): (Int, String, Int) in [(1, "\"a\"", 0), (9, "5", 1), (1, "5", 0), (9, "5", 1), (1, "\"a\"", 0), (9, "\"a\"", 1), (9, "5", 1), (1, "\"a\"", 0)] {
+            for _: Int in 0..<2 { _ = context.fetchCount(Book.self, where: #Predicate { $0.rank == 9 }) }
+            let watch: Watch = try Watch { _ = context.fetchCount(Book.self, where: #Predicate { $0.rank == 9 }) }
+            let before: Int = context.fetchCount(Book.self, where: #Predicate { $0.rank == 9 })
+            let inbox: Inbox = Inbox(database)
+            inbox.insert(json: #"{"id":1,"title":\#(title),"body":"","rank":\#(rank),"isDone":false}"#, id: "1", tag: Data([1]), type: Database.tableName(for: Book.self))
+            try inbox.save()
+            await turn()
+            #expect(context.fetchCount(Book.self, where: #Predicate { $0.rank == 9 }) == count)
+            #expect(watch.isTold || before == count)
+        }
+    }
+
     /// The server refuses the first note as it was saved.
     private func refuse() throws {
         let inbox: Inbox = Inbox(database)
@@ -235,6 +250,7 @@ import Testing
                 ("books", { () -> [String] in (0..<4).flatMap { (id: Int) -> [String] in context.fetch(Author.self, id: id).map { (author: Author) -> [String] in context.fetch(author.books).map(\.title) } ?? [] } }),
                 ("count of tags", { () -> [String] in (0..<8).map { (id: Int) -> String in context.fetch(Book.self, id: id).map { (book: Book) -> String in "\(context.fetchCount(book.tags))" } ?? "-" } }),
                 ("count", { () -> [String] in ["\(context.fetchCount(Book.self)) \(context.fetchCount(Author.self))"] }),
+                ("filtered count", { () -> [String] in ["\(context.fetchCount(Book.self, where: #Predicate { $0.rank < 15 }))"] }),
                 ("failures", { () -> [String] in context.failures(of: Book.self).map { (id: Int, failure: Database.Failure) -> String in "\(id) \(failure)" }.sorted() }),
                 ("failure", { () -> [String] in (0..<8).map { (id: Int) -> String in "\(String(describing: context.failure(of: Book.self, id: id)))" } }),
                 ("hasChanges", { () -> [String] in ["\(context.hasChanges)"] }),
@@ -270,8 +286,8 @@ import Testing
                     let inbox: Inbox = Inbox(database)
                     let sent: Book = book(id)
                     let title: String = Int.random(in: 0..<4) == 0 ? "5" : "\"\(sent.title)\""
-                    inbox.insert(json: #"{"id":\#(id),"title":\#(title),"body":"","rank":\#(sent.rank),"isDone":\#(sent.isDone)}"#, id: "\(id)", tag: Data([UInt8.random(in: 0...255)]), type: "Book")
-                    if .random() { inbox.delete(id: "\((id + 5) % 24)", tag: Data([UInt8.random(in: 0...255)]), type: "Book") }
+                    inbox.insert(json: #"{"id":\#(id),"title":\#(title),"body":"","rank":\#(sent.rank),"isDone":\#(sent.isDone)}"#, id: "\(id)", tag: Data([UInt8.random(in: 0...255)]), type: Database.tableName(for: Book.self))
+                    if .random() { inbox.delete(id: "\((id + 5) % 24)", tag: Data([UInt8.random(in: 0...255)]), type: Database.tableName(for: Book.self)) }
                     for (type, row): (String, Database.Row) in try database.fetchPending(limit: 3) { try inbox.insert(.random() ? .permissionDenied : .saved(tag: Data([UInt8.random(in: 0...255)])), for: row, type: type) }
                     try inbox.save()
                 default: context.insert(book(id))

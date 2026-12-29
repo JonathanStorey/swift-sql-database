@@ -84,8 +84,8 @@ extension Database {
     /// the upload ran, and then that change, made from what was sent, waits to upload, a deletion included. A version
     /// that arrived while it was in flight came after what was sent, so a change made since merges with it from what
     /// was sent. A conflict leaves such a version to merge from the version before it, as the server never took what
-    /// was sent. A refusal is stamped only while the row still holds what was refused; a new server version clears
-    /// any failure. A row left with neither `ours` nor `theirs` is removed.
+    /// was sent. A refusal is stamped only while the row still holds what was refused, with no newer version to merge; a
+    /// new server version clears any failure. A row left with neither `ours` nor `theirs` is removed.
     /// - Returns: The relationships it wrote. Where one shares a property that refers to one value with another, only a context that
     ///   knows the types can tell which goes: see ``Context/reconcile(arrived:)``.
     /// - Throws: A ``DatabaseError``, also for a type whose name no table can have. What is wrong with one record is a ``Failure``
@@ -116,8 +116,9 @@ extension Database {
                 // The schema described the value before.
                 if row.value != stored?.value { row.schema = nil }
                 if table == Relationship.table { row = row.resolved(using: Relationship.schema, in: nil) }
-                // A file the app has not answered for stays in doubt, but says less than a merge that failed.
-                if let refusal, refusal != .missingFile || row.failure == nil { row.failure = refusal }
+                // A file the app has not answered for stays in doubt, but says less than a merge that failed. What the server refused is not
+                // what the app sees once a newer version waits to merge with it: what they come to is sent next.
+                if let refusal, refusal == .missingFile ? row.failure == nil : !row.needsMerge { row.failure = refusal }
                 try connection.persist(row, over: stored, in: table)
             }
 

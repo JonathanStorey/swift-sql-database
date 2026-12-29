@@ -127,10 +127,14 @@ public final class Database: Sendable {
     /// Tells every context but the one that saved what a commit `changed`, on the main thread. Every transaction that changed a value does, a
     /// server's included. Commits before the main thread is free are told of together.
     private func signal(_ changed: Changes, from saving: Context?) {
-        for context: @Sendable () -> Context? in contexts.withLock({ (contexts: inout [@Sendable () -> Context?]) -> [@Sendable () -> Context?] in contexts }) {
-            guard let context: Context = context(), context !== saving else { continue }
-            context.hear(changed)
-        }
+        for context: Context in listeners(to: saving) { context.hear(changed) }
+    }
+
+    /// Every context but the one that saves.
+    private func listeners(to saving: Context?) -> [Context] {
+        contexts.withLock { (contexts: inout [@Sendable () -> Context?]) -> [Context] in
+            contexts.compactMap { (context: @Sendable () -> Context?) -> Context? in context() }
+        }.filter { (context: Context) -> Bool in context !== saving }
     }
 
     /// Whether ``close()`` closed the connection, read without its lock, as a context checks it before every read
@@ -211,9 +215,13 @@ extension Database {
     /// same file, such as an app extension, can: then the first write throws SQLITE_BUSY and the transaction rolls
     /// back, like any other error. `R` is `Sendable` because `Mutex.withLock(_:)` sends its result out of the lock.
     func transaction<R: Sendable>(for context: Context? = nil, _ body: (inout Connection) throws -> R) throws -> R {
-        let (result, written): (R, Changes) = try connection.withLock { (connection: inout Connection) throws -> (R, Changes) in
+        // One made meanwhile may have read what this changes, so it is told of anything.
+        var unnamed: Changes = Changes()
+        unnamed.insertAll()
+        let isHeard: Bool = !listeners(to: context).isEmpty
+        let (result, written): (R, Changes?) = try connection.withLock { (connection: inout Connection) throws -> (R, Changes?) in
             guard let handle: OpaquePointer = connection.handle else { throw DatabaseError.closed }
-            defer { connection.written = Changes() }
+            connection.written = isHeard ? Changes() : nil
             try connection.run("BEGIN")
             do {
                 let result: R = try body(&connection)
@@ -231,7 +239,7 @@ extension Database {
                 throw error
             }
         }
-        if !written.isEmpty { signal(written, from: context) }
+        if written?.isEmpty != true { signal(written ?? unnamed, from: context) }
         return result
     }
 }
