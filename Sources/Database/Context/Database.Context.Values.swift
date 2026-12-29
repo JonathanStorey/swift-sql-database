@@ -99,6 +99,21 @@ extension Database.Context {
          matches: { (value: T) -> Bool in (try? predicate.evaluate(value)) ?? false })
     }
 
+    /// How to test an edited value: in Swift, or by `sql` where only that tells which of two texts comes first.
+    private static func matches<T: Codable & Identifiable>(_ predicate: Condition<T>?, as sql: PredicateSQL?) -> (T, inout Database.Connection) throws -> Bool where T.ID: Encodable {
+        guard let predicate else { return { (_: T, _: inout Database.Connection) -> Bool in true } }
+        guard let sql, sql.ordersText else { return { (value: T, _: inout Database.Connection) -> Bool in predicate.matches(value) } }
+        let count: Int = sql.arguments.count
+        return { (value: T, drafts: inout Database.Connection) throws -> Bool in
+            let statement: OpaquePointer = try drafts.statement("SELECT 1 FROM (SELECT ?\(count + 1) AS id, ?\(count + 2) AS ours, NULL AS theirs) AS shown WHERE \(sql.condition)")
+            defer { sqlite3_reset(statement); sqlite3_clear_bindings(statement) }
+            try drafts.bind(sql.arguments, to: statement)
+            try drafts.bind(Database.Row.ID(key: value.id, of: T.self), to: statement, at: Int32(count + 1))
+            try drafts.bind(JSONBEncoder(assetsDirectory: drafts.assetsDirectory).encode(value), to: statement, at: Int32(count + 2))
+            return try drafts.step(statement)
+        }
+    }
+
     /// `predicate`, on values of `type`, as SQL. The drafts are not held meanwhile, as it encodes the predicate's constants, whose own
     /// `encode(to:)` may use the context.
     private func translate<T: Codable>(_ predicate: Condition<T>?, of type: T.Type, isPage: Bool = false) throws -> PredicateSQL? {
@@ -134,7 +149,7 @@ extension Database.Context {
                     // A value alone does not tell what a predicate reads of another, so its own type is one it cannot follow then.
                     let read: [String] = condition?.related.map(\.table) ?? []
                     let included: [String] = properties.isEmpty ? [] : schema.relationships.values.map(\.target)
-                    return List(matches: predicate?.matches ?? { (_: T) -> Bool in true }, sortedBy: sort, limit: limit, including: properties, related: Set(read.isEmpty ? included : [table] + read + included),
+                    return List(matches: Self.matches(predicate, as: condition), sortedBy: sort, limit: limit, including: properties, related: Set(read.isEmpty ? included : [table] + read + included),
                                 hasObjects: schema.hasObjects || included.contains { (target: String) -> Bool in types[target]?.hasObjects ?? false })
                 }
                 if let shown: [T] = try list.values(at: drafts.dataVersion(of: "container")) {
@@ -193,7 +208,7 @@ extension Database.Context {
             return try drafts.connection.withLock { (drafts: inout Database.Connection) throws -> Int in
                 if let predicate, let condition {
                     _ = register(Query(table, as: Count<T>.self, where: condition), drafts: &drafts) { () -> Count<T> in
-                        Count(matches: predicate.matches, related: condition.related.isEmpty ? [] : Set([table] + condition.related.map(\.table)))
+                        Count(matches: Self.matches(predicate, as: condition), related: condition.related.isEmpty ? [] : Set([table] + condition.related.map(\.table)))
                     }
                 }
                 return try drafts.snapshot { (drafts: inout Database.Connection) throws -> Int in

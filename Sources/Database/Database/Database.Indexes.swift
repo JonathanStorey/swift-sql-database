@@ -140,7 +140,7 @@ extension Database {
         #else
         let locale: String = ""
         #endif
-        for byte: UInt8 in "2 \(ProcessInfo.processInfo.operatingSystemVersionString)\(locale)".utf8 {
+        for byte: UInt8 in "3 \(ProcessInfo.processInfo.operatingSystemVersionString)\(locale)".utf8 {
             hash = (hash ^ UInt32(byte)) &* 16_777_619
         }
         // Never 0, a new file's own `user_version`, so a new file is stamped as it opens.

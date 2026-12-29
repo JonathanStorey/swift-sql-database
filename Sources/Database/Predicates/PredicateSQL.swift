@@ -80,6 +80,9 @@ struct PredicateSQL {
     /// The table of each type the predicate reads through a relationship, once for each test it makes of it, with the columns of the index that
     /// serves the test.
     var related: [(table: String, columns: [String])] = []
+    /// Whether it tests which of two texts comes first. Beside an accent stored as a scalar of its own, Swift's `<` contradicts itself, so only
+    /// SQL tells what it selects: see ``Swift/String/compareComposed(_:_:)``.
+    var ordersText: Bool = false
     /// The queries for the related values that meet a test, each of their ids as a relationship holds them, which `condition` reads as
     /// `found0` and on. A query names each once, however many times it spells the condition.
     var found: [String] = []
@@ -605,6 +608,27 @@ private protocol UnorderedCollection {}
 extension Set: UnorderedCollection {}
 
 extension Dictionary: UnorderedCollection {}
+
+extension SortDescriptor {
+    /// How the database orders text by this descriptor, or nil where that is as ``compare(_:_:)`` does: see ``Swift/String/compareComposed(_:)``.
+    var composed: ((Compared, Compared) -> ComparisonResult)? {
+        guard stringComparator == nil || stringComparator == .lexical else { return nil }
+        let isReverse: Bool = order == .reverse
+        func compare(_ left: String?, _ right: String?) -> ComparisonResult {
+            // Nil sorts first.
+            guard let first: String = isReverse ? right : left else { return (isReverse ? left : right) == nil ? .orderedSame : .orderedAscending }
+            guard let second: String = isReverse ? left : right else { return .orderedDescending }
+            return first.compareComposed(second)
+        }
+        if let text: KeyPath<Compared, String> = keyPath as? KeyPath<Compared, String> {
+            return { (left: Compared, right: Compared) -> ComparisonResult in compare(left[keyPath: text], right[keyPath: text]) }
+        }
+        if let text: KeyPath<Compared, String?> = keyPath as? KeyPath<Compared, String?> {
+            return { (left: Compared, right: Compared) -> ComparisonResult in compare(left[keyPath: text], right[keyPath: text]) }
+        }
+        return nil
+    }
+}
 
 extension SortDescriptor where Compared: Decodable {
     /// This descriptor as an `ORDER BY` term on the JSONB `document`, or `nil` when SQLite cannot sort exactly as it

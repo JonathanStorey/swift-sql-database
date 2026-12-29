@@ -127,8 +127,8 @@ extension Database.Context {
         var edits: Int = 0
         let related: Set<String>
         /// Whether its predicate selects a value.
-        private let matches: (T) -> Bool
-        private let sort: [SortDescriptor<T>]
+        private let matches: (T, inout Database.Connection) throws -> Bool
+        private let sort: [(T, T) -> ComparisonResult]
         private let limit: Int?
         private let properties: [PartialKeyPath<T>]
         /// Whether its values, or those they come with, hold objects: see ``Database/Schema/hasObjects``.
@@ -144,9 +144,9 @@ extension Database.Context {
         /// Whether it was fetched before. Only then are its values kept, so one fetched once, as most outside a view are, holds none.
         private var isFetched: Bool = false
 
-        init(matches: @escaping (T) -> Bool, sortedBy sort: [SortDescriptor<T>], limit: Int?, including properties: [PartialKeyPath<T>], related: Set<String>, hasObjects: Bool) {
+        init(matches: @escaping (T, inout Database.Connection) throws -> Bool, sortedBy sort: [SortDescriptor<T>], limit: Int?, including properties: [PartialKeyPath<T>], related: Set<String>, hasObjects: Bool) {
             self.matches = matches
-            self.sort = sort
+            self.sort = sort.map { (descriptor: SortDescriptor<T>) -> (T, T) -> ComparisonResult in descriptor.composed ?? descriptor.compare }
             self.limit = limit
             self.properties = properties
             self.related = related
@@ -166,8 +166,8 @@ extension Database.Context {
         func forget() { values = nil }
 
         private func compare(_ value: T, _ other: T) -> ComparisonResult {
-            for descriptor: SortDescriptor<T> in sort {
-                let order: ComparisonResult = descriptor.compare(value, other)
+            for compare: (T, T) -> ComparisonResult in sort {
+                let order: ComparisonResult = compare(value, other)
                 if order != .orderedSame { return order }
             }
             return .orderedSame
@@ -183,7 +183,9 @@ extension Database.Context {
             let index: Int?
             if let value {
                 let key: T.ID = value.id
-                index = values.indices.contains(last) && values[last].id == key ? last : values.firstIndex { (shown: T) -> Bool in shown.id == key }
+                // Two rows can have ids that Swift holds equal, as an accent can be stored in two ways.
+                func isShown(_ shown: T) -> Bool { shown.id == key && ((key as? String).map { (key: String) -> Bool in (shown.id as? String)?.utf8.elementsEqual(key.utf8) ?? false } ?? true) }
+                index = values.indices.contains(last) && isShown(values[last]) ? last : values.firstIndex(where: isShown)
             } else {
                 index = values.firstIndex { (shown: T) -> Bool in Database.Row.matches(shown, id: id) }
             }
@@ -191,7 +193,7 @@ extension Database.Context {
             // Then there may be more that it does not show.
             let isFull: Bool = limit.map { (limit: Int) -> Bool in values.count >= limit } ?? false
 
-            guard let value, matches(value) else {
+            guard let value, try matches(value, &drafts) else {
                 guard let index else { self.values = values; return false }
                 // The next one takes its place.
                 if isFull { return true }
@@ -243,12 +245,12 @@ extension Database.Context {
         var isTold: Bool = false
         var edits: Int = 0
         let related: Set<String>
-        private let matches: (T) -> Bool
+        private let matches: (T, inout Database.Connection) throws -> Bool
         /// Whether each value edited since is counted, nil for one that is not there or that the type does not read, as the query counts one
         /// that only the type's own `init(from:)` refuses. The first edit of one tells, as nothing knows what it was before.
         private var isCounted: [Database.Row.ID: Bool?] = [:]
 
-        init(matches: @escaping (T) -> Bool, related: Set<String>) {
+        init(matches: @escaping (T, inout Database.Connection) throws -> Bool, related: Set<String>) {
             self.matches = matches
             self.related = related
         }
@@ -256,7 +258,7 @@ extension Database.Context {
         func forget() { isCounted.removeAll() }
 
         func follow(_ id: Database.Row.ID, in context: Database.Context, drafts: inout Database.Connection) throws -> Bool {
-            let isNow: Bool? = try context.value(of: T.self, key: id, drafts: &drafts).map(matches)
+            let isNow: Bool? = try context.value(of: T.self, key: id, drafts: &drafts).map { (value: T) throws -> Bool in try matches(value, &drafts) }
             let was: Bool?? = isCounted.updateValue(isNow, forKey: id)
             return isNow == nil || was != .some(isNow)
         }
