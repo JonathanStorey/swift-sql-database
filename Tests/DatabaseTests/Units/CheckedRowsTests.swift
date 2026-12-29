@@ -143,6 +143,29 @@ import Versioning
         #expect(context.fetchCount(Item.self, where: #Predicate { $0.title == "b" }) == 1)
     }
 
+    /// A list through a relationship leaves out what cannot be read too, whether or not a count ran since the last save.
+    @Test func aRelatedValueThatCannotBeReadMeetsNoTest() throws {
+        try download(0..<1) { (id: Int) -> String in #"{"id":\#(id),"title":"a"}"# }
+        let shelf: Shelf = try JSONDecoder().decode(Shelf.self, from: Data(#"{"id":1}"#.utf8))
+        context.insert(shelf)
+        context.insert(Item(id: 0, title: "a"), into: shelf.items)
+        try context.save()
+        func shelves(in context: Database.Context) -> [Int] {
+            let holding: [Int] = context.fetch(Shelf.self, where: #Predicate { $0.items.contains { $0.id == 0 } }).map(\.id)
+            #expect(context.fetchCount(Shelf.self, where: #Predicate { $0.items.contains { $0.id == 0 } }) == holding.count)
+            #expect(context.fetch(Shelf.self, where: #Predicate { $0.items.count > 0 }).map(\.id) == holding)
+            return holding
+        }
+        #expect(shelves(in: context) == [1])
+        try download(0..<1) { (id: Int) -> String in #"{"id":\#(id),"title":7}"# }
+        for _: Int in 0..<2 {
+            #expect(shelves(in: context).isEmpty && shelves(in: Database.Context(database)).isEmpty)
+            #expect(context.fetchCount(Item.self) == 0)
+            #expect(shelves(in: context).isEmpty)
+            try context.save()
+        }
+    }
+
     /// The check goes through its index, or every save would read the whole table.
     @Test func whatIsLeftToCheckIsFoundThroughItsIndex() throws {
         context.insert(Item(id: 1, title: "a"))

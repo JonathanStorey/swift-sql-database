@@ -144,7 +144,7 @@ extension Database.Context {
                 // One snapshot of the container for server merges and the query, so both read the same commit.
                 return try drafts.snapshot { (drafts: inout Database.Connection) throws -> Bool in
                     let schema: Database.Schema = try update(type, drafts: &drafts)
-                    for (related, _): (String, [String]) in condition?.related ?? [] { if let schema: Database.Schema = drafts.types[related] { try update(schema, drafts: &drafts) } }
+                    for (related, _): (String, [String]) in condition?.related ?? [] { if let schema: Database.Schema = drafts.types[related] { try update(schema, hidesUnreadable: true, drafts: &drafts) } }
                     let scope: Database.Relationship.Scope? = schema.relationships.isEmpty ? nil : Database.Relationship.Scope(value: (type: schema.table, id: "", relationships: schema.relationships), isDecoding: true)
                     let isFar: Bool = try Database.Relationship.Scope.$current.withValue(scope) { () throws -> Bool in
                         try Self.forEachValue(of: type, in: schema.table, where: condition, orderedBy: order, limit: limit, drafts: &drafts) { (_: Database.Row.ID, value: T) -> Void in values.append(value) }
@@ -197,28 +197,30 @@ extension Database.Context {
                     }
                 }
                 return try drafts.snapshot { (drafts: inout Database.Connection) throws -> Int in
-                    for (related, _): (String, [String]) in condition?.related ?? [] { if let schema: Database.Schema = drafts.types[related] { try update(schema, drafts: &drafts) } }
-                    return try Self.count(in: update(type, isCount: true, drafts: &drafts).table, where: condition, drafts: &drafts)
+                    for (related, _): (String, [String]) in condition?.related ?? [] { if let schema: Database.Schema = drafts.types[related] { try update(schema, hidesUnreadable: true, drafts: &drafts) } }
+                    return try Self.count(in: update(type, hidesUnreadable: true, drafts: &drafts).table, where: condition, drafts: &drafts)
                 }
             }
         }
     }
 
-    /// The schema of `type`, with the container's rows waiting to merge settled for a list fetch, or with `isCount` for a count.
-    func update<T: Codable>(_ type: T.Type, isCount: Bool = false, drafts: inout Database.Connection) throws -> Database.Schema {
+    /// The schema of `type`, with the container's rows waiting to merge settled for a list fetch.
+    /// With `hidesUnreadable`, for what only SQLite reads, such as a count or what a predicate tests through a relationship, what
+    /// its type cannot read is settled as no value too.
+    func update<T: Codable>(_ type: T.Type, hidesUnreadable: Bool = false, drafts: inout Database.Connection) throws -> Database.Schema {
         let schema: Database.Schema = drafts.types[type]
-        try update(schema, isCount: isCount, drafts: &drafts)
+        try update(schema, hidesUnreadable: hidesUnreadable, drafts: &drafts)
         return schema
     }
 
     /// Settles the container's rows of the type of `schema` that wait to merge, again only when the container committed since: the
     /// drafts are read by the query itself, so they never call for settling.
-    private func update(_ schema: Database.Schema, isCount: Bool = false, drafts: inout Database.Connection) throws {
+    private func update(_ schema: Database.Schema, hidesUnreadable: Bool = false, drafts: inout Database.Connection) throws {
         let version: Int64 = try drafts.dataVersion(of: "container")
-        guard (isCount ? drafts.counted : drafts.checked)[schema.table] != version else { return }
-        try Self.settle(schema, isCount: isCount, drafts: &drafts)
+        guard (hidesUnreadable ? drafts.hiding : drafts.checked)[schema.table] != version else { return }
+        try Self.settle(schema, hidesUnreadable: hidesUnreadable, drafts: &drafts)
         drafts.checked[schema.table] = version
-        if isCount { drafts.counted[schema.table] = version }
+        if hidesUnreadable { drafts.hiding[schema.table] = version }
         drafts.built[schema.table] = nil
     }
 }
@@ -233,8 +235,8 @@ extension Database.Context {
     /// A server's changes can leave such rows at any time. Usually this is one look through the rows waiting to merge, through their index, that finds none and
     /// writes nothing. A missing table means none.
     ///
-    /// For a count, a row the type cannot read is kept too, as no value, as SQLite cannot tell it from the others.
-    static func settle(_ schema: Database.Schema, isCount: Bool = false, drafts: inout Database.Connection) throws {
+    /// With `hidesUnreadable`, a row the type cannot read is kept too, as no value, as SQLite cannot tell it from the others.
+    static func settle(_ schema: Database.Schema, hidesUnreadable: Bool = false, drafts: inout Database.Connection) throws {
         let table: String = schema.table
         guard let handle: OpaquePointer = drafts.handle else { throw DatabaseError.closed }
         // Nothing settled before has no table to clear.
@@ -258,7 +260,7 @@ extension Database.Context {
             }
         }
         var unreadable: [Database.Row.ID] = []
-        if isCount {
+        if hidesUnreadable {
             let stamp: UUID = schema.stamp(isRead: false)
             let isUnreadable: String = "schema = x'\(stamp.uuidString.replacing("-", with: ""))'"
             try drafts.forEachRow(in: table, of: "container", where: "\(isUnreadable) OR \(schema.isUnchecked)") { (row: Database.Row) -> Void in
@@ -662,7 +664,7 @@ extension Database.Context {
 
     /// How many values a context shows in `table`, those `predicate` selects or all, as
     /// ``list(_:by:orderedBy:limit:selecting:drafts:)`` counts them: SQLite counts, through an index where one serves, and
-    /// nothing is decoded. One that would not decode is settled as no value: see ``settle(_:isCount:drafts:)``.
+    /// nothing is decoded. One that would not decode is settled as no value: see ``settle(_:hidesUnreadable:drafts:)``.
     ///
     /// Beside drafts or settled rows, the container's rows are counted as if there were none, which an index does alone. Then
     /// each row one of those takes the place of is found by its id, and not counted, and they are counted themselves.
