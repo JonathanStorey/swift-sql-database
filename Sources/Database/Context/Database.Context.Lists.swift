@@ -55,8 +55,8 @@ extension Database.Context {
     private static var followedLimit: Int { 256 }
     /// The most edits a ``Followed`` follows unread. Then its readers are told, changed or not, as only one on a screen is read again: a view
     /// runs its `body` once more for that, over what is kept, and what a view asked before, as a search does for each letter typed, costs
-    /// edits no more.
-    private static var editsLimit: Int { 64 }
+    /// edits no more. Still unread after as many again, it is let go of.
+    private static var editsLimit: Int { 16 }
 
     /// Has whoever reads now told as an edit changes what `query` shows, and returns what follows it: `make()` the first time.
     func register<Kept: Followed>(_ query: Query, drafts: inout Database.Connection, _ make: () -> Kept) -> Kept {
@@ -88,8 +88,11 @@ extension Database.Context {
             let own: [Database.Relationship.End] = values.filter { (value: Database.Relationship.End) -> Bool in value.type == query.table }
             guard isRelated || !own.isEmpty else { continue }
             // Its readers know already. Off screen, nothing reads it again, so it costs no more.
-            if followed.isTold { followed.forget(); continue }
             followed.edits += 1
+            if followed.isTold {
+                if followed.edits < 2 * Self.editsLimit { followed.forget() } else { drafts.followed[query] = nil }
+                continue
+            }
             // Many at once are quicker for its query to find.
             if isRelated || own.count > 16 {
                 followed.forget()
