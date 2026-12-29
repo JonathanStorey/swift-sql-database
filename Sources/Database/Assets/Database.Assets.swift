@@ -265,21 +265,10 @@ extension Database.Row {
 }
 
 extension Database.Connection {
-    /// Takes the database's write lock for the rest of the transaction, before a file is copied, so that no launch of another process looks for unused
-    /// ones until the row that names it is saved.
-    mutating func lockForWriting() throws {
-        guard let handle: OpaquePointer = handle else { throw DatabaseError.closed }
-        guard sqlite3_txn_state(handle, "main") != SQLITE_TXN_WRITE else { return }
-        // The one write that needs no table: the version already there.
-        let code: Int32 = sqlite3_exec(handle, "PRAGMA main.user_version = \(Database.collationVersion)", nil, nil, nil)
-        guard code == SQLITE_OK else { throw DatabaseError(code: code, handle: handle) }
-    }
-
     /// `document`, the server's version of the row with `id` in `table`, with each of `files`, by property, copied into the row's folder and
     /// named in it. One that cannot be read leaves the name the server gave.
     mutating func adopt(_ files: [String: URL], for document: Data, of id: Database.Row.ID, in table: String) throws -> Data {
         guard let assetsDirectory, case .object(var fields) = try JSONBDecoder().decode(JSONRepresentation.self, from: document) else { return document }
-        try lockForWriting()
         let original: JSONRepresentation = .object(fields)
         for (name, file): (String, URL) in files {
             let value: JSONRepresentation = .string(file.absoluteString)

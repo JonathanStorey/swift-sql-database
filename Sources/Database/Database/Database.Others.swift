@@ -28,9 +28,21 @@ extension Database {
         // SQLite keeps the log for as long as a connection is open, as this database's is.
         let file: Int32 = Darwin.open(path + "-wal", O_EVTONLY)
         guard file >= 0 else { return }
-        let source: any DispatchSourceFileSystemObject = DispatchSource.makeFileSystemObjectSource(fileDescriptor: file, eventMask: [.write, .extend], queue: DispatchQueue(label: "Database.followOthers", qos: .userInitiated))
-        source.setEventHandler { [weak self] in self?.followOthers() }
-        source.setCancelHandler { Darwin.close(file) }
+        let queue: DispatchQueue = DispatchQueue(label: "Database.followOthers", qos: .userInitiated)
+        let source: any DispatchSourceFileSystemObject = DispatchSource.makeFileSystemObjectSource(fileDescriptor: file, eventMask: [.write, .extend], queue: queue)
+        // SQLite writes to the log a moment before it lets others see the save, so the last write is looked at once more.
+        let last: any DispatchSourceTimer = DispatchSource.makeTimerSource(queue: queue)
+        last.setEventHandler { [weak self] in self?.followOthers() }
+        last.schedule(deadline: .distantFuture)
+        last.activate()
+        source.setEventHandler { [weak self] in
+            self?.followOthers()
+            last.schedule(deadline: .now() + .milliseconds(100), leeway: .milliseconds(20))
+        }
+        source.setCancelHandler {
+            last.cancel()
+            Darwin.close(file)
+        }
         source.activate()
         watcher.withLock { (watcher: inout (any DispatchSourceProtocol)?) -> Void in watcher = source }
         #endif
@@ -59,10 +71,11 @@ extension Database.Connection {
     ///
     /// A save the file does not name, as before it keeps what each changed, may have changed anything.
     mutating func savedByOthers() throws -> Database.Changes? {
+        // Most looks are at this process's own saves.
+        guard try dataVersion(of: "main") != log.version else { return nil }
         // One read, so that no save comes between what tells of one and what it changed.
         let changed: Database.Changes? = try snapshot { (connection: inout Database.Connection) throws -> Database.Changes? in
             let version: Int64 = try connection.dataVersion(of: "main")
-            guard version != connection.log.version else { return nil }
             var changed: Database.Changes = Database.Changes()
             var isNamed: Bool = false
             if let last: Int64 = connection.log.last, let statement: OpaquePointer = try connection.statement(ifTablesExist: #"SELECT id, writer, changed FROM main."_changes" WHERE id > ?1 ORDER BY id"#) {

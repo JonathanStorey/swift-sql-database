@@ -484,8 +484,7 @@ extension Scenarios {
                     try app.mainContext.save()
                     try edit(app.mainContext) { $0.scan = Data([2]) }
                     try app.mainContext.save()
-                    try app.transaction { (connection: inout Database.Connection) throws -> Void in
-                        try connection.lockForWriting()
+                    try app.transaction { (_: inout Database.Connection) throws -> Void in
                         let clock: ContinuousClock = ContinuousClock()
                         #expect(clock.measure { launchADayLater(`extension`) } < .seconds(1))
                         #expect(try isKept(Data([1]), in: app))

@@ -105,7 +105,15 @@ public final class Database: Sendable {
         // SQLite waits for 20,000 pages, about 80 MB, so a save of a large download held 86 MB more than the same save
         // on Linux, where SQLite's default spills past its 2 MB cache, about 500 pages. Both now spill there: a save
         // streams its rows to the file, at a cost on Apple platforms of under 10% in time.
-        if tuned == SQLITE_OK { tuned = sqlite3_exec(handle, "PRAGMA journal_mode=WAL; PRAGMA synchronous=NORMAL; PRAGMA cache_spill=500", nil, nil, nil) }
+        //
+        // SQLite does not wait where two connections switch a new file to its log at once, as an app and its extension that start together do.
+        let deadline: ContinuousClock.Instant = .now + .milliseconds(Int(Self.busyTimeoutMilliseconds))
+        while tuned == SQLITE_OK {
+            tuned = sqlite3_exec(handle, "PRAGMA journal_mode=WAL; PRAGMA synchronous=NORMAL; PRAGMA cache_spill=500", nil, nil, nil)
+            guard tuned & 0xFF == SQLITE_BUSY, .now < deadline else { break }
+            Thread.sleep(forTimeInterval: 0.005)
+            tuned = SQLITE_OK
+        }
         // The collations and functions predicates and sorts call, on every connection, so a context's own queries
         // find them too.
         if tuned == SQLITE_OK { tuned = PredicateSQL.register(on: handle) }
@@ -217,11 +225,11 @@ extension Database {
     /// After a commit, and once the lock is free, the contexts hear what it changed: see ``signal(_:from:)``. One that saves names itself as
     /// `context`, as it tells its own readers.
     ///
-    /// The transaction is deferred, SQLite's default: it takes no lock until it first reads, and SQLite's write lock
-    /// only when it first writes, so a transaction that only reads never blocks another connection's writer. One
-    /// connection per database means nothing in this process can take the write lock first. Another process on the
-    /// same file, such as an app extension, can: then the first write throws SQLITE_BUSY and the transaction rolls
-    /// back, like any other error. `R` is `Sendable` because `Mutex.withLock(_:)` sends its result out of the lock.
+    /// The transaction takes SQLite's write lock as it begins. Another process on the same file, such as an app extension, may hold it: then
+    /// this waits for that save, for up to ``busyTimeoutMilliseconds``. One that began by reading could not wait, as what it read would be old
+    /// by then. The lock is held before a file of an `@Asset` property is copied, too, so that no launch of another process takes it for an
+    /// unused one until the row that names it is saved.
+    /// `R` is `Sendable` because `Mutex.withLock(_:)` sends its result out of the lock.
     func transaction<R: Sendable>(for context: Context? = nil, _ body: (inout Connection) throws -> R) throws -> R {
         // One made meanwhile may have read what this changes, so it is told of anything.
         var unnamed: Changes = Changes()
@@ -233,7 +241,7 @@ extension Database {
             let isKept: Bool = connection.log.last != nil
             connection.written = isHeard || isKept ? Changes() : nil
             let writes: Int64 = sqlite3_total_changes64(handle)
-            try connection.run("BEGIN")
+            try connection.run("BEGIN IMMEDIATE")
             do {
                 let result: R = try body(&connection)
                 // Also what changes nothing they show, such as a tag, or they would take anything to have changed.

@@ -49,7 +49,8 @@ import Testing
                 await turn()
                 #expect(first.allSatisfy { (watch: Watch) -> Bool in watch.isTold })
                 // The app has the file keep them from the first on, and the extension once it has seen that.
-                #expect(others.contains { (watch: Watch) -> Bool in watch.isTold } == (round < 2))
+                // There, where the file tells of a save, the extension may have seen it before its next one.
+                if round != 1 { #expect(others.contains { (watch: Watch) -> Bool in watch.isTold } == (round == 0)) }
                 #expect(context.fetch(Note.self, id: "n1")?.title == title)
                 widget.followOthers()
                 #expect(keeps(app) && keeps(widget))
@@ -192,6 +193,37 @@ import Testing
                 }
             }
         }
+    }
+
+    /// One that finds the other saving waits for it.
+    @Test nonisolated func savesAtTheSameMomentBothLand() throws {
+        let url: URL = FileManager.default.temporaryDirectory.appending(path: "\(UUID()).sqlite")
+        defer { for suffix: String in ["", "-wal", "-shm"] { try? FileManager.default.removeItem(at: URL(filePath: url.path(percentEncoded: false) + suffix)) } }
+        let databases: [Database] = [try Database(at: url), try Database(at: url)]
+        let failures: Mutex<[String]> = Mutex([])
+        DispatchQueue.concurrentPerform(iterations: 2) { (index: Int) -> Void in
+            let context: Database.Context = Database.Context(databases[index])
+            for number: Int in 0..<300 {
+                context.insert(Note(id: "n\(index)", title: "\(number)"))
+                do { try context.save() } catch { failures.withLock { (failures: inout [String]) -> Void in failures.append("\(error)") } }
+                if number % 10 == 0 { databases[index].followOthers() }
+            }
+        }
+        #expect(failures.withLock { (failures: inout [String]) -> [String] in failures }.isEmpty)
+        #expect(databases[0].mainContext.fetch(Note.self).map(\.title) == ["299", "299"])
+    }
+
+    /// An app and its extension that start together both make the file.
+    @Test nonisolated func aNewFileOpensTwiceAtTheSameMoment() throws {
+        let failures: Mutex<[String]> = Mutex([])
+        for _: Int in 0..<40 {
+            let url: URL = FileManager.default.temporaryDirectory.appending(path: "\(UUID()).sqlite")
+            defer { for suffix: String in ["", "-wal", "-shm"] { try? FileManager.default.removeItem(at: URL(filePath: url.path(percentEncoded: false) + suffix)) } }
+            DispatchQueue.concurrentPerform(iterations: 2) { (_: Int) -> Void in
+                do { _ = try Database(at: url) } catch { failures.withLock { (failures: inout [String]) -> Void in failures.append("\(error)") } }
+            }
+        }
+        #expect(failures.withLock { (failures: inout [String]) -> [String] in failures }.isEmpty)
     }
 
     #if canImport(Darwin)
