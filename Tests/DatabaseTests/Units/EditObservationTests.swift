@@ -297,6 +297,39 @@ import Testing
         #expect(context.fetch(Note.self, id: "n1")?.title == "Title")
     }
 
+    /// A view is told of what changes once its `body` ends, so an edit another thread makes while it runs is told of again after it.
+    @Test func anEditOnAnotherThreadDuringAReadIsTold() async throws {
+        let edits: [@Sendable (Database.Context) -> Void] = [
+            { (context: Database.Context) -> Void in context.insert(Note(id: "n1", title: "Edited")) },
+            { (context: Database.Context) -> Void in context.rollback() },
+            { (context: Database.Context) -> Void in context.delete(Note.self, id: "n1") },
+        ]
+        let reads: [(Database.Context) -> Void] = [
+            { (context: Database.Context) -> Void in _ = context.fetch(Note.self, id: "n1") },
+            { (context: Database.Context) -> Void in _ = context.fetch(Note.self, sortedBy: [SortDescriptor(\.title)]) },
+            { (context: Database.Context) -> Void in _ = context.fetchCount(Note.self, where: #Predicate { $0.title == "Title" }) },
+            { (context: Database.Context) -> Void in _ = context.hasChanges },
+        ]
+        let context: Database.Context = context
+        for read: (Database.Context) -> Void in reads {
+            for edit: @Sendable (Database.Context) -> Void in edits {
+                let watch: Watch = try Watch {
+                    read(context)
+                    let edited: DispatchSemaphore = DispatchSemaphore(value: 0)
+                    Thread.detachNewThread {
+                        edit(context)
+                        edited.signal()
+                    }
+                    edited.wait()
+                }
+                #expect(!watch.isTold)
+                await MainContextTests().turn()
+                #expect(watch.isTold)
+            }
+            context.rollback()
+        }
+    }
+
     /// One told may read at once, on the same thread, so nothing is told while the drafts are held.
     @Test func oneToldMayReadAtOnce() throws {
         nonisolated(unsafe) var titles: [String?] = []

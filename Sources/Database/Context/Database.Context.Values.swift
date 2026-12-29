@@ -128,12 +128,14 @@ extension Database.Context {
             // The views that show the list hold the same values as it keeps, which are only read.
             nonisolated(unsafe) var values: [T] = []
             let isFar: Bool = try drafts.connection.withLock { (drafts: inout Database.Connection) throws -> Bool in
-                let relationships: Database.Relationship.Properties = drafts.types[type].relationships
+                let schema: Database.Schema = drafts.types[type]
+                let types: [String: Database.Schema] = drafts.types
                 let list: List<T>? = register(query, drafts: &drafts) { () -> List<T> in
                     // A value alone does not tell what a predicate reads of another, so its own type is one it cannot follow then.
                     let read: [String] = condition?.related.map(\.table) ?? []
-                    let included: [String] = properties.isEmpty ? [] : relationships.values.map(\.target)
-                    return List(matches: predicate?.matches ?? { (_: T) -> Bool in true }, sortedBy: sort, limit: limit, including: properties, related: Set(read.isEmpty ? included : [table] + read + included))
+                    let included: [String] = properties.isEmpty ? [] : schema.relationships.values.map(\.target)
+                    return List(matches: predicate?.matches ?? { (_: T) -> Bool in true }, sortedBy: sort, limit: limit, including: properties, related: Set(read.isEmpty ? included : [table] + read + included),
+                                hasObjects: schema.hasObjects || included.contains { (target: String) -> Bool in types[target]?.hasObjects ?? false })
                 }
                 if let shown: [T] = try list?.values(at: drafts.dataVersion(of: "container")) {
                     values = shown

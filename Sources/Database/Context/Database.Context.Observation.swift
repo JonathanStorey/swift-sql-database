@@ -1,3 +1,4 @@
+import Foundation
 import Observation
 import Synchronization
 
@@ -6,6 +7,7 @@ extension Database.Context {
     func notify() {
         drafts.connection.withLock { (drafts: inout Database.Connection) -> Void in drafts.forgetFollowed() }
         notify(\.saved)
+        if isReadMeanwhile { DispatchQueue.main.async { [weak self] in self?.notify(\.saved) } }
     }
 
     /// Tells those who read what `keyPath` is for. Never call it while holding the drafts, as one may read them at once.
@@ -23,6 +25,21 @@ extension Database.Context {
     /// As that, what the observers of one list or count track.
     private subscript(query: Query) -> Void { () }
 
+    /// Whether a view may be reading while this runs: true for the main context, off the main thread. A view is told only of what changes
+    /// after its `body` ends, so what changes before is told again on the main thread's next turn.
+    private var isReadMeanwhile: Bool {
+        !Thread.isMainThread && container.main.withLock { (main: inout Database.Context?) -> Bool in main === self }
+    }
+
+    /// Tells those who read what one edit changed. `isFirst` when nothing waited to be saved before it.
+    private func notify(isFirst: Bool, isCounted: Bool, values: [Database.Relationship.End], queries: [Query]) {
+        if isFirst { notify(\.hasChanges) }
+        if isCounted { notify(\.count) }
+        for value: Database.Relationship.End in values { notify(\.[value]) }
+        for query: Query in queries { notify(\.[query]) }
+        notify(\.edited)
+    }
+
     /// Changes the drafts with `body`, and then tells those who read what changed: the values it returns, and with `isCounted` how many
     /// values or relationships there are.
     func edit(_ body: (inout Database.Connection) throws -> (values: [Database.Relationship.End], isCounted: Bool)) {
@@ -32,11 +49,8 @@ extension Database.Context {
                 let (values, isCounted): ([Database.Relationship.End], Bool) = try body(&drafts)
                 return (!hadChanges && !drafts.changed.isEmpty, values, isCounted, try follow(values, isCounted: isCounted, drafts: &drafts))
             }
-            if isFirst { notify(\.hasChanges) }
-            if isCounted { notify(\.count) }
-            for value: Database.Relationship.End in values { notify(\.[value]) }
-            for query: Query in queries { notify(\.[query]) }
-            notify(\.edited)
+            notify(isFirst: isFirst, isCounted: isCounted, values: values, queries: queries)
+            if isReadMeanwhile { DispatchQueue.main.async { [weak self] in self?.notify(isFirst: isFirst, isCounted: isCounted, values: values, queries: queries) } }
         } catch {
             // The drafts live in memory, and the container is read without a lock to wait on: only a closed or
             // failing database, or running out of memory, fails them.
