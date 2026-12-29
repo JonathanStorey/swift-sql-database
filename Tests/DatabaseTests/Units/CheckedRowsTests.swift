@@ -68,6 +68,29 @@ import Versioning
         #expect(try JSONBDecoder().decode(JSONRepresentation.self, from: value)["color"] == .string("red"))
     }
 
+    /// A save that throws keeps no answers, so the next one asks again.
+    @Test func aSaveThatThrowsLeavesTheRowsToCheck() throws {
+        try download(0..<2) { (id: Int) -> String in #"{"id":\#(id + id),"title":"a"}"# }
+        // The server's names another record, which no save replaces.
+        context.insert(Item(id: 1, title: "mine"))
+        #expect(throws: Database.Failure.schemaMismatch) { try context.save() }
+        #expect(try unchecked() == 2)
+        context.rollback()
+        try context.save()
+        #expect(try unchecked() == 0)
+        #expect(context.fetchCount(Item.self) == 1)
+    }
+
+    /// An edit made before the type changed, which it reads no more, with a server's version still to merge.
+    @Test func anUnreadableEditThatWaitsToMergeDoesNotCount() throws {
+        func value(_ title: String) throws -> Data { try JSONBEncoder().encode(parsing: #"{"id":1,"title":\#(title)}"#) }
+        try database.insert(Database.Row(id: "1", schema: nil, modified: Date(), ours: value("5"), theirs: value("6"), base: value("7"), tag: Data([1])), into: table)
+        for _: Int in 0..<2 {
+            #expect(context.fetch(Item.self).isEmpty && context.fetchCount(Item.self) == 0)
+            try context.save()
+        }
+    }
+
     /// An update of the app changes what it reads: every row is checked again, a part with each save, and the count is right throughout.
     @Test func aChangedTypeChecksItsRowsAPartAtATime() throws {
         try download(0..<2_500) { (id: Int) -> String in id == 2_400 ? #"{"id":\#(id),"title":7}"# : #"{"id":\#(id),"title":"a"}"# }
