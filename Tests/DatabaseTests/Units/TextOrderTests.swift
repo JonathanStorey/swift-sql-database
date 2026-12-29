@@ -115,6 +115,39 @@ import Testing
         }
     }
 
+    /// Such a list is kept, so an edit runs no query, for a type of any properties and id.
+    @Test func aFilterByOrderIsKept() throws {
+        struct Page: Codable, Identifiable {
+            struct ID: Codable, Hashable { var book: Int; var number: Int }
+            var id: ID
+            var title: String
+            var added: Date = Date(timeIntervalSinceReferenceDate: 1)
+            @Asset var scan: Data? = nil
+            @Reference var next: Page?
+        }
+        let database: Database = try Database()
+        let context: Database.Context = database.mainContext
+        func page(_ number: Int, _ title: String) -> Page { Page(id: Page.ID(book: 1, number: number), title: title, scan: Data([1])) }
+        context.insert((1...4).map { (number: Int) -> Page in page(number, "b\(number)") })
+        try context.save()
+        let next: Page = try #require(context.fetch(Page.self, id: Page.ID(book: 1, number: 1)))
+        context.insert(page(2, "b2"), into: next.next)
+        try context.save()
+        func shown() -> [Page] { context.fetch(Page.self, where: #Predicate { $0.title < "\u{E9}a" && $0.title != "x" }, sortedBy: [SortDescriptor(\.title, comparator: .lexical)]) }
+        for (title, numbers): (String, [Int]) in [("a", [1, 2, 3, 4]), ("e\u{301}", [2, 3, 4, 1]), ("z", [2, 3, 4, 1]), ("e\u{301}b", [2, 3, 4]), ("b9", [2, 3, 4, 1])] {
+            _ = (shown(), shown())
+            var edited: Page = try #require(context.fetch(Page.self, id: Page.ID(book: 1, number: 1)))
+            edited.title = title
+            context.insert(edited)
+            let isKept: Bool = context.drafts.connection.withLock { (drafts: inout Database.Connection) -> Bool in
+                guard let version: Int64 = try? drafts.dataVersion(of: "container") else { return false }
+                return drafts.followed.values.contains { (followed: any Database.Context.Followed) -> Bool in (followed as? Database.Context.List<Page>)?.values(at: version) != nil }
+            }
+            #expect(isKept)
+            #expect(shown().map(\.id.number) == numbers, "\(title)")
+        }
+    }
+
     /// Swift holds these two ids equal, and they are of two rows.
     @Test func idsThatLookTheSameAreTwo() async throws {
         let (one, two): (String, String) = ("\u{E9}", "e\u{301}")

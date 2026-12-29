@@ -81,7 +81,7 @@ struct PredicateSQL {
     /// serves the test.
     var related: [(table: String, columns: [String])] = []
     /// Whether it tests which of two texts comes first. Beside an accent stored as a scalar of its own, Swift's `<` contradicts itself, so only
-    /// the query tells then: see ``Swift/String/compareComposed(_:_:)``.
+    /// SQL tells what it selects: see ``Swift/String/compareComposed(_:_:)``.
     var ordersText: Bool = false
     /// The queries for the related values that meet a test, each of their ids as a relationship holds them, which `condition` reads as
     /// `found0` and on. A query names each once, however many times it spells the condition.
@@ -573,9 +573,6 @@ extension PredicateSQL {
         }
         return "decimal_compare(\(sides[0]), \(sides[1]))"
     }
-
-    /// The tables, `table` its own, where any edit runs its query again, as Swift alone cannot tell what it selects then. Empty where it can.
-    func read(from table: String) -> [String] { related.isEmpty && !ordersText ? [] : [table] + related.map(\.table) }
 
     /// ` COLLATE SWIFT` for text, which then compares as `String` does, and nothing for anything else.
     static func collation(_ type: Any.Type) -> String {
