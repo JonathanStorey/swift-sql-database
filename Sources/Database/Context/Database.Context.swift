@@ -65,11 +65,23 @@ extension Database {
         /// The observers of what is read through this context, told by ``Context/notify(_:)``.
         let registrar: ObservationRegistrar = ObservationRegistrar()
         /// What the observers track, for its key path alone: all that is read here, for a change too large to name.
-        var saved: Void { registrar.access(self, keyPath: \.saved) }
+        var saved: Void {
+            // Before it reads, so a change that does not see this yet is one it sees.
+            if !isShown.load(ordering: .sequentiallyConsistent), Self.isMainThread { isShown.store(true, ordering: .sequentiallyConsistent) }
+            registrar.access(self, keyPath: \.saved)
+        }
+        /// Whether the main thread read anything here, as a view does: see ``Context/isReadMeanwhile``.
+        let isShown: Atomic<Bool> = Atomic(false)
+        /// Whether this runs on the main thread, or may: on Linux the main queue can run on any.
+        private static var isMainThread: Bool {
+            #if canImport(Darwin)
+            Thread.isMainThread
+            #else
+            true
+            #endif
+        }
         /// As ``saved``, what a count of all track: how many values and relationships there are, whatever an edit makes of one.
         var count: Void { registrar.access(self, keyPath: \.count) }
-        /// As ``saved``, what a list or count tracks that is one too many to follow: every edit. See ``followedLimit``.
-        var edited: Void { registrar.access(self, keyPath: \.edited) }
 
         /// A new, empty context for `container`, separate from its ``Database/mainContext``, as
         /// `ModelContext(container)` is: it keeps `container` alive for as long as the context lives.
@@ -442,7 +454,8 @@ extension Database.Context {
     ///
     ///     if let failure: Database.Failure = context.failure(of: Note.self, id: note.id) { /* show it beside the note */ }
     ///
-    /// The app resolves one by inserting or deleting the value again, which saves its choice, and it is stuck no longer from then on. The container's row is
+    /// The app resolves one by inserting or deleting the value again, changed or as it is, which saves its choice, and it is stuck no longer
+    /// from then on: a refused value is sent again, and stuck again only if the server refuses it once more. The container's row is
     /// read as ``fetch(_:id:)`` reads it, from its last commit, with a merge the server left waiting settled in
     /// memory, so a merge that would fail shows its failure before anything saves it.
     ///
@@ -478,7 +491,7 @@ extension Database.Context {
     public func failures<T: Codable & Identifiable>(of type: T.Type) -> [T.ID: Database.Failure] where T.ID: Codable {
         read { () throws -> [T.ID: Database.Failure] in
             let found: [Database.Row.ID: Database.Failure] = try drafts.connection.withLock { (drafts: inout Database.Connection) throws -> [Database.Row.ID: Database.Failure] in
-                let followed: Failures<T>? = register(Query(Database.tableName(for: type), as: Failures<T>.self), drafts: &drafts) { () -> Failures<T> in Failures() }
+                let followed: Failures<T> = register(Query(Database.tableName(for: type), as: Failures<T>.self), drafts: &drafts) { () -> Failures<T> in Failures() }
                 // One snapshot, so every failure is from the same commit.
                 return try drafts.snapshot { (drafts: inout Database.Connection) throws -> [Database.Row.ID: Database.Failure] in
                     let schema: Database.Schema = drafts.types[type]
@@ -489,7 +502,7 @@ extension Database.Context {
                     }
                     // Read last, as what a draft says is what the app sees.
                     if drafts.changed.contains(schema.table) { try drafts.forEachRow(in: schema.table) { (draft: Database.Row) -> Void in found[draft.id] = draft.failure } }
-                    followed?.failures = found
+                    followed.failures = found
                     return found
                 }
             }
@@ -529,14 +542,16 @@ extension Database.Context {
                 // One that failed is made afresh below.
                 if var draft: Database.Row = try drafts.fetch(id: id, in: schema.table), draft.failure == nil {
                     let hadValue: Bool = draft.value != nil
-                    guard draft.base == ours else {
+                    // Over one that is stuck, even the value it has is the app's answer.
+                    let stored: Database.Row? = draft.base == ours ? try drafts.fetch(id: id, in: schema) : nil
+                    guard draft.base == ours, stored?.failure == nil else {
                         (draft.ours, draft.modified) = (ours, now)
                         try drafts.insert(draft, into: schema.table)
                         return hadValue == (ours == Database.Row.tombstone)
                     }
                     // What it was made from again: nothing to save, so it follows the container again.
                     try drafts.drop(id: id, from: schema.table)
-                    return try !hadValue || drafts.fetch(id: id, in: schema.table, of: "container")?.value == nil
+                    return !hadValue || stored?.value == nil
                 }
             }
             // Capture resolved bytes, including any fields the app's decoder did not consume.

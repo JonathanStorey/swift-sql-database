@@ -164,6 +164,9 @@ public final class Database: Sendable {
     /// Closes the writer and invalidates associated contexts. Closing twice is harmless.
     /// Reads already in progress may finish. Contexts release their attached readers
     /// when destroyed. Use a new database and new contexts to reopen the file.
+    ///
+    /// Take the views that read it off the screen first: a view told of a change just before may run its `body` after, and to read a closed
+    /// database traps.
     public func close() throws {
         try connection.withLock { (connection: inout Connection) throws -> Void in
             guard let open: OpaquePointer = connection.handle else { return }

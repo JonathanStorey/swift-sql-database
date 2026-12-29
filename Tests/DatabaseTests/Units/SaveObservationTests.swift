@@ -112,8 +112,8 @@ import Testing
         #expect(watches.allSatisfy { (watch: Watch) -> Bool in watch.isTold })
     }
 
-    /// The same value again is no change, so the next save anywhere drops its draft, and the refusal shows again.
-    @Test func anAnswerThatChangesNothingEndsWithTheNextSave() async throws {
+    /// The same value again answers a refusal, and still waits to be saved after another context saves.
+    @Test func anAnswerThatChangesNothingOutlastsAnothersSave() async throws {
         context.insert(Note(id: "n1", title: "Refused"))
         try context.save()
         try refuse()
@@ -124,8 +124,8 @@ import Testing
         sheet.insert(Tag(id: "y"))
         try sheet.save()
         await turn()
-        #expect(context.failure(of: Note.self, id: "n1") == .permissionDenied)
-        #expect(watches.allSatisfy { (watch: Watch) -> Bool in watch.isTold })
+        #expect(context.failure(of: Note.self, id: "n1") == nil && context.hasChanges)
+        #expect(!watches.contains { (watch: Watch) -> Bool in watch.isTold })
     }
 
     /// A value the type cannot read does not count, and a count is told as one comes to be so, or no longer is.
@@ -188,6 +188,37 @@ import Testing
         #expect(context.hasChanges && context.fetch(Note.self, id: "n2")?.title == "Two!")
     }
 
+    /// A refused value or deletion is sent again once the app saves it again, as it is, and is stuck no longer.
+    @Test func whatIsRefusedIsSentAgainAsItIs() async throws {
+        let answers: [() -> Void] = [
+            { () -> Void in context.insert(Note(id: "n1", title: "One")) },
+            // The same answer twice, and one typed and taken back, are the same answer.
+            { () -> Void in for _: Int in 0..<2 { context.insert(Note(id: "n1", title: "One")) } },
+            { () -> Void in for title: String in ["One!", "One"] { context.insert(Note(id: "n1", title: title)) } },
+        ]
+        func isStuck() -> Bool { context.failure(of: Note.self, id: "n1") == .permissionDenied && context.failures(of: Note.self) == ["n1": .permissionDenied] }
+        func answer(_ body: () -> Void) async throws {
+            try refuse()
+            #expect(isStuck())
+            let watch: Watch = try Watch { _ = context.failure(of: Note.self, id: "n1") }
+            body()
+            #expect(watch.isTold && context.hasChanges && context.failure(of: Note.self, id: "n1") == nil)
+            try context.save()
+            await turn()
+            #expect(context.failure(of: Note.self, id: "n1") == nil && context.failures(of: Note.self).isEmpty)
+            #expect(try database.fetchPending().contains { (pending: (type: String, row: Database.Row)) -> Bool in pending.row.id == "n1" })
+        }
+        for body: () -> Void in answers { try await answer(body) }
+        // Saved by the server, so that a deletion is sent.
+        let inbox: Inbox = Inbox(database)
+        for (type, row): (String, Database.Row) in try database.fetchPending() where row.id == "n1" { try inbox.insert(.saved(tag: Data([1])), for: row, type: type) }
+        try inbox.save()
+        context.delete(Note.self, id: "n1")
+        try context.save()
+        try await answer { () -> Void in context.delete(Note.self, id: "n1") }
+        #expect(context.fetch(Note.self, id: "n1") == nil)
+    }
+
     /// An edit of a value that is stuck answers it, before it is saved.
     @Test func aFailureEndsAsItIsAnswered() async throws {
         try database.learn(Note.self)
@@ -246,6 +277,39 @@ import Testing
         done.signal()
         for _: Int in 0..<100 where !watch.isTold { try await Task.sleep(for: .milliseconds(20)) }
         #expect(watch.isTold)
+    }
+
+    /// Two devices gave one value to two others. The later has it, and once the server ends that, what reads the earlier is told that it has it back.
+    @Test func aValueThatComesBackIsTold() async throws {
+        typealias Person = DeleteRuleTests.Person
+        typealias Passport = DeleteRuleTests.Passport
+        context.insert([1, 2].map { (id: Int) -> Author in Author(id: id, name: "Author", city: "") })
+        context.insert(Book(id: 1, title: "Book"))
+        context.insert([1, 2].map { (id: Int) -> Person in Person(id: id) })
+        context.insert(Passport(id: 1))
+        try context.save()
+        /// Has the server give the book to the author with `id`, and the passport to the person, or take them back.
+        func send(_ id: Int, isEnded: Bool = false) async throws {
+            var batch: Database.Batch = Database.Batch()
+            for (source, property, target): (String, String, String) in [(Database.tableName(for: Author.self), "books", Database.tableName(for: Book.self)), (Database.tableName(for: Person.self), "passport", Database.tableName(for: Passport.self))] {
+                let relationship: Database.Relationship = Database.Relationship(source: Database.Relationship.End(type: source, id: "\(id)"), property: property, target: Database.Relationship.End(type: target, id: "1"), added: Date(timeIntervalSinceReferenceDate: Double(id)))
+                if isEnded { batch.delete(type: Database.Relationship.table, id: relationship.id.text, tag: Data([9])) } else { batch.insert(relationship, tag: Data([1])) }
+            }
+            // By a context that knows neither type, so both relationships stay.
+            try database.save(batch)
+            await turn()
+        }
+        try await send(1)
+        try await send(2)
+        let reads: [() -> Bool] = [
+            { () -> Bool in context.fetch(Author.self, id: 1).map { (author: Author) -> [Book] in context.fetch(author.books) }?.isEmpty == false },
+            { () -> Bool in context.fetch(Author.self, id: 1, including: \.books)?.books.isEmpty == false },
+            { () -> Bool in context.fetch(Person.self, id: 1).flatMap { (person: Person) -> Passport? in context.fetch(person.passport) } != nil },
+            { () -> Bool in context.fetch(Person.self, id: 1, including: \.passport)?.passport != nil },
+        ]
+        let watches: [Watch] = try reads.map { (read: () -> Bool) throws -> Watch in try Watch { #expect(!read()) } }
+        try await send(2, isEnded: true)
+        for (read, watch): (() -> Bool, Watch) in zip(reads, watches) { #expect(read() && watch.isTold) }
     }
 
     /// Random edits, saves and rollbacks in three contexts, and a server's changes, against reads of every kind in two of them. Each shows what a query

@@ -130,14 +130,14 @@ extension Database.Context {
             let isFar: Bool = try drafts.connection.withLock { (drafts: inout Database.Connection) throws -> Bool in
                 let schema: Database.Schema = drafts.types[type]
                 let types: [String: Database.Schema] = drafts.types
-                let list: List<T>? = register(query, drafts: &drafts) { () -> List<T> in
+                let list: List<T> = register(query, drafts: &drafts) { () -> List<T> in
                     // A value alone does not tell what a predicate reads of another, so its own type is one it cannot follow then.
                     let read: [String] = condition?.related.map(\.table) ?? []
                     let included: [String] = properties.isEmpty ? [] : schema.relationships.values.map(\.target)
                     return List(matches: predicate?.matches ?? { (_: T) -> Bool in true }, sortedBy: sort, limit: limit, including: properties, related: Set(read.isEmpty ? included : [table] + read + included),
                                 hasObjects: schema.hasObjects || included.contains { (target: String) -> Bool in types[target]?.hasObjects ?? false })
                 }
-                if let shown: [T] = try list?.values(at: drafts.dataVersion(of: "container")) {
+                if let shown: [T] = try list.values(at: drafts.dataVersion(of: "container")) {
                     values = shown
                     return false
                 }
@@ -150,7 +150,7 @@ extension Database.Context {
                         try Self.forEachValue(of: type, in: schema.table, where: condition, orderedBy: order, limit: limit, drafts: &drafts) { (_: Database.Row.ID, value: T) -> Void in values.append(value) }
                     }
                     try include(properties, in: values, drafts: &drafts)
-                    try list?.keep(values, at: drafts.dataVersion(of: "container"))
+                    try list.keep(values, at: drafts.dataVersion(of: "container"))
                     return isFar
                 }
             }

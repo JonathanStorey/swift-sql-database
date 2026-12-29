@@ -34,8 +34,9 @@ extension Database.Context {
                     // It brings the type of the value holding it, when that refers back.
                     let schema: Database.Schema = drafts.types[Target.self]
                     let inverse: Database.Relationship.Side? = drafts.types.inverse(of: place.side)
-                    guard let id: String = try drafts.targets(of: place, inverse: inverse).first else { return nil }
-                    register(Database.Relationship.End(type: schema.table, id: id))
+                    let register: (String) -> Void = { (id: String) -> Void in self.register(Database.Relationship.End(type: schema.table, id: id)) }
+                    guard let id: String = try drafts.targets(of: place, inverse: inverse, forEachLost: register).first else { return nil }
+                    register(id)
                     // Nothing else holds it, as in `value(of:key:drafts:)`.
                     nonisolated(unsafe) let value: Target? = try value(of: Target.self, key: id, drafts: &drafts)
                     guard let target: Target = value, Database.Row.matches(target, id: id) else { return nil }
@@ -447,14 +448,15 @@ extension Database.Context {
         // It brings the type of the value holding it, when that refers back.
         let schema: Database.Schema = drafts.types[type]
         let inverse: Database.Relationship.Side? = drafts.types.inverse(of: sources[0].side)
-        let targets: [[String]] = try sources.map { (source: Database.Relationship.Place) throws -> [String] in try drafts.targets(of: source, inverse: inverse) }
+        let register: (String) -> Void = { (id: String) -> Void in if isRegistered { self.register(Database.Relationship.End(type: schema.table, id: id)) } }
+        let targets: [[String]] = try sources.map { (source: Database.Relationship.Place) throws -> [String] in try drafts.targets(of: source, inverse: inverse, forEachLost: register) }
         var ids: [String] = targets[0]
         if targets.count > 1 {
             var seen: Set<String> = []
             ids = targets.joined().filter { (id: String) -> Bool in seen.insert(id).inserted }
         }
         // One that shows no value may get one.
-        if isRegistered { for id: String in ids { register(Database.Relationship.End(type: schema.table, id: id)) } }
+        ids.forEach(register)
         var values: [Target] = []
         values.reserveCapacity(ids.count)
         // Where the value of each id is in `values`, asked only for several sources.

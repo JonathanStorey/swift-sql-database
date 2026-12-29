@@ -102,9 +102,9 @@ extension Database.Row {
     ///
     /// | Ours | Theirs | Outcome |
     /// |---|---|---|
-    /// | unmodified | any | Nothing to write, unless a merge with the server failed: then the draft as it is. |
+    /// | unmodified | any | Nothing to write, unless a merge with the server failed, or it refused the value: then the draft as it is. |
     /// | any | unmodified | Fast-forward: the draft as it is, a value or a tombstone. |
-    /// | deleted | deleted | Nothing to write, unless a merge with the server failed: then the tombstone. |
+    /// | deleted | deleted | Nothing to write, unless a merge with the server failed, or it refused the deletion: then the tombstone. |
     /// | updated | deleted | Restore: the draft as it is, so an edit is not lost to a delete. |
     /// | deleted | updated | The draft as it is: a deletion stays one. |
     /// | updated | updated | Three-way merge from the base, the draft winning each conflict; nothing if it equals this row. |
@@ -155,8 +155,8 @@ extension Database.Row {
                 guard entry.json.contains(checkout) else { return false }
                 return try entry.json.reads(checkout, asTheSameAs: decoder.decode(JSONRepresentation.self, from: edited))
             }()
-            // Saving it again still settles a merge with the server that failed.
-            if unchanged, failure == nil || base == nil { return nil }
+            // Saving it again still settles a merge with the server that failed, and sends what the server refused again.
+            if unchanged, failure == nil || base == nil && (failure == .missingFile || failure == .schemaMismatch) { return nil }
         }
 
         // A draft of a type that may not read every field is completed from the checkout, never from a newer version,
@@ -180,8 +180,8 @@ extension Database.Row {
         case .theirs:
             // Nothing new, unless a merge with the server failed under this row: the app writing its version again,
             // such as deleting a value whose merge failed, settles that merge as the app chose. So does writing it over a
-            // server's version that could not be read, which it replaces.
-            guard failure != nil, failure != .missingFile, base != nil || failure == .invalidData else { return nil }
+            // server's version that could not be read, which it replaces, or over a value the server refused, which is sent again.
+            guard failure != nil, failure != .missingFile, base != nil || failure != .schemaMismatch else { return nil }
             value = draft.value
         case .ours, .editedOverDeletion:
             // The app's edit over a deletion restores the value, so an edit is not lost to a delete.
