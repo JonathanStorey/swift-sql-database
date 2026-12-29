@@ -203,7 +203,6 @@ try FileManager.default.createDirectory(at: folder, withIntermediateDirectories:
 chapter("Opening a database")
 let url: URL = folder.appending(path: "Library.db")
 var library: Database = try step("Open a new file, Library.db") { try Database(at: url) }
-check(library.isOpen, "The database is open")
 
 //: ## 2. Saving
 
@@ -353,10 +352,8 @@ check(context.fetch(Book.self, id: book.id) == nil, "The deletion stays one")
 
 //: ## 8. Launching again
 
-chapter("Closing and opening the file again")
+chapter("Opening the file again")
 let before: Int = context.fetchCount(Book.self)
-try step("Close") { try library.close() }
-check(!library.isOpen, "The database is closed")
 library = try step("Open the same file") { try Database(at: url) }
 context = library.mainContext
 check(context.fetchCount(Book.self) == before, "All \(before) books are there")
@@ -450,8 +447,6 @@ check(plan(phone)?.title == "Still needed", "The page is back on the phone")
 //: ## The end
 
 endChapter()
-for database: Database in [library, phone, mac] { try database.close() }
-try FileManager.default.removeItem(at: folder)
 print("\n━━ Times")
 for (title, time): (String, Duration) in chapters { print("   \(text(time).padding(toLength: 10, withPad: " ", startingAt: 0)) \(title)") }
 print("\n\(checks.failed.isEmpty ? "✅ All \(checks.passed) checks passed" : "❌ \(checks.failed.count) of \(checks.passed + checks.failed.count) checks failed: \(checks.failed)") in \(text(clock.now - started))")

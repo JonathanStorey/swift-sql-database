@@ -11,7 +11,7 @@ extension Database {
     /// What a ``SyncableServer`` works with: what to upload, where the last download ended, and a way to save what arrives.
     ///
     /// Its work is done in the background, also for a server on the main actor. It does not keep the database alive, and throws
-    /// once that is closed or gone.
+    /// once that is gone.
     public actor Session {
         private weak var database: Database?
         /// The values whose last upload met a conflict, by type, each with the tag it had, as it is not handed out before another

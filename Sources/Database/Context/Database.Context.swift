@@ -204,7 +204,7 @@ extension Database.Context {
 
     /// Drops every draft waiting in the context, as `ModelContext.rollback()` does, and what showed one updates.
     ///
-    /// The drafts are in memory, so this works on a closed database too.
+    /// The drafts are in memory, so this never reads the file.
     public func rollback() {
         let (changed, hadChanges): (Database.Changes, Bool) = drafts.connection.withLock { (drafts: inout Database.Connection) -> (Database.Changes, Bool) in
             var changed: Database.Changes = Database.Changes()
@@ -323,7 +323,7 @@ extension Database.Context {
     /// encoded fields, including changes another context committed between that fetch and insert.
     ///
     /// It never throws, as SwiftData's does not: it writes only the drafts, in memory. A value or id that cannot
-    /// encode, a type with no schema, or a closed or failing container is a programmer error and traps.
+    /// encode, a type with no schema, or a failing container is a programmer error and traps.
     public func insert<T: Codable & Identifiable>(_ value: T) where T.ID: Encodable {
         precondition(container.isOpen, "The database is closed.")
         let (id, ours): Encoded = encode(value, using: learn(T.self))
@@ -415,8 +415,8 @@ extension Database.Context {
     /// A view that calls it in its `body` updates as the value is inserted or deleted here, before any save, even one that
     /// was nil.
     ///
-    /// A type with no schema, or an id that cannot encode, is a programmer error and traps. So does a closed database, or a file
-    /// that cannot be read, as they do for ``insert(_:)``.
+    /// A type with no schema, or an id that cannot encode, is a programmer error and traps. So does a file
+    /// that cannot be read, as it does for ``insert(_:)``.
     public func fetch<T: Codable & Identifiable>(_ type: T.Type, id: T.ID) -> T? where T.ID: Encodable {
         read { () throws -> T? in
             let key: Database.Row.ID = Database.Row.ID(key: id, of: type)
@@ -459,8 +459,8 @@ extension Database.Context {
     /// read as ``fetch(_:id:)`` reads it, from its last commit, with a merge the server left waiting settled in
     /// memory, so a merge that would fail shows its failure before anything saves it.
     ///
-    /// A type with no schema, or an id that cannot encode, is a programmer error and traps. So does a closed database, or a file
-    /// that cannot be read, as they do for ``insert(_:)``.
+    /// A type with no schema, or an id that cannot encode, is a programmer error and traps. So does a file
+    /// that cannot be read, as it does for ``insert(_:)``.
     public func failure<T: Codable & Identifiable>(of type: T.Type, id: T.ID) -> Database.Failure? where T.ID: Encodable {
         read { () throws -> Database.Failure? in
             let key: Database.Row.ID = Database.Row.ID(key: id, of: type)
