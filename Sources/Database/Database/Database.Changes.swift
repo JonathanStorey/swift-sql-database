@@ -2,8 +2,8 @@ import Foundation
 import Versioning
 
 extension Database {
-    /// What a save, a sync or a rollback changed, which tells whose readers to tell.
-    struct Changes: Sendable {
+    /// What a save, a sync or a rollback changed, which tells whose readers to tell. A file that several processes save to keeps the last ones.
+    struct Changes: Codable, Sendable {
         /// The values changed, and both ends of each relationship changed. Nil when they are too many to name, so anything may have.
         private(set) var values: Set<Relationship.End>? = []
         /// Whether there are more or fewer values or relationships, or more or fewer that can be read.

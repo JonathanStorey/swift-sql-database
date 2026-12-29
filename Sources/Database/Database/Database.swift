@@ -31,6 +31,8 @@ public final class Database: Sendable {
     let main: Mutex<Context?> = Mutex(nil)
     /// The server this syncs with, if any, and what it works with.
     let remote: Mutex<(server: any SyncableServer, session: Session)?> = Mutex(nil)
+    /// Watches the file for what other processes save, on Apple's platforms: see ``watch(_:)``.
+    let watcher: Mutex<(any DispatchSourceProtocol)?> = Mutex(nil)
     /// The URI a context attaches this database by, read-only: its file's, or its shared database in memory's.
     let readOnlyURI: String
     /// Where the files of `@Asset` properties are kept, or nil for a context's drafts: see ``Assets``.
@@ -49,6 +51,7 @@ public final class Database: Sendable {
         let encoded: String = path.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? path
         try self.init(path: path, readOnlyURI: "file:\(encoded)?mode=ro", assetsPath: path + ".assets")
         connection.withLock { (connection: inout Connection) -> Void in connection.removeUnusedAssets(notedBefore: Date(timeIntervalSinceNow: -Assets.age)) }
+        watch(path)
         if let server { open(server) }
     }
 
@@ -113,11 +116,15 @@ public final class Database: Sendable {
         }
         var opened: Connection = Connection(handle: handle, assetsPath: assetsPath)
         // Drafts in memory have no indexes.
-        if path != ":memory:" { opened.rebuildStaleIndexes() }
+        if path != ":memory:" {
+            opened.rebuildStaleIndexes()
+            try? opened.startFollowing()
+        }
         connection = Mutex(opened)
     }
 
     deinit {
+        watcher.withLock { (watcher: inout (any DispatchSourceProtocol)?) -> Void in watcher?.cancel() }
         connection.withLock { (connection: inout Connection) -> Void in connection.close() }
         if let assetsPath, readOnlyURI.hasSuffix("?vfs=memdb&mode=ro"), FileManager.default.fileExists(atPath: assetsPath) { try? FileManager.default.removeItem(atPath: assetsPath) }
     }
@@ -125,8 +132,8 @@ public final class Database: Sendable {
     // MARK: Telling the contexts
 
     /// Tells every context but the one that saved what a commit `changed`, on the main thread. Every transaction that changed a value does, a
-    /// server's included. Commits before the main thread is free are told of together.
-    private func signal(_ changed: Changes, from saving: Context?) {
+    /// server's and another process's included. Commits before the main thread is free are told of together.
+    func signal(_ changed: Changes, from saving: Context?) {
         for context: Context in listeners(to: saving) { context.hear(changed) }
     }
 
@@ -160,6 +167,7 @@ public final class Database: Sendable {
                 throw DatabaseError(code: code, message: String(cString: sqlite3_errmsg(open)))
             }
             connection.handle = nil
+            watcher.withLock { (watcher: inout (any DispatchSourceProtocol)?) -> Void in watcher?.cancel() }
             closed.store(true, ordering: .releasing)
         }
     }
@@ -221,11 +229,18 @@ extension Database {
         let isHeard: Bool = !listeners(to: context).isEmpty
         let (result, written): (R, Changes?) = try connection.withLock { (connection: inout Connection) throws -> (R, Changes?) in
             guard let handle: OpaquePointer = connection.handle else { throw DatabaseError.closed }
-            connection.written = isHeard ? Changes() : nil
+            // Other processes hear of it by the file.
+            let isKept: Bool = connection.log.last != nil
+            connection.written = isHeard || isKept ? Changes() : nil
+            let writes: Int64 = sqlite3_total_changes64(handle)
             try connection.run("BEGIN")
             do {
                 let result: R = try body(&connection)
+                // Also what changes nothing they show, such as a tag, or they would take anything to have changed.
+                let saved: Int64? = if isKept, let written: Changes = connection.written, sqlite3_total_changes64(handle) != writes { try connection.keep(written) } else { nil }
                 try connection.run("COMMIT")
+                // One of another process may be between, still to be read.
+                if let saved, saved - 1 == connection.log.last { connection.log.last = saved }
                 buildWantedIndexes(&connection)
                 return (result, connection.written)
             } catch {

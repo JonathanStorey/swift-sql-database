@@ -37,7 +37,9 @@ extension Database {
                             failed = (table: table, id: draft.id)
                             let row: Row? = try connection.merge(draft, over: connection.fetch(id: draft.id, in: table), into: table, using: schema)
                             failed = nil
-                            if row?.value != draft.value || row?.failure != nil { merged.insert(draft.id, in: table, from: draft.value, to: row?.value, isCounted: row?.failure != nil) }
+                            // The draft may still say why an earlier save failed.
+                            let isFailed: Bool = draft.failure != row?.failure
+                            if row?.value != draft.value || isFailed { merged.insert(draft.id, in: table, from: draft.value, to: row?.value, isCounted: isFailed) }
                             if table != Relationship.table {
                                 if draft.value == nil { deleted.append((table: table, id: draft.id)) }
                             } else if draft.value != nil {

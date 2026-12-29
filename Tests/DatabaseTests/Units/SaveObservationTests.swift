@@ -150,6 +150,26 @@ import Testing
         try inbox.save()
     }
 
+    /// A save that failed left its reason on the draft, and it is gone once a save succeeds, though the value shown stays.
+    @Test func aFailureEndsWithTheSaveThatSucceeds() async throws {
+        func send(_ id: String) throws {
+            let inbox: Inbox = Inbox(database)
+            inbox.insert(json: #"{"id":"\#(id)","title":"Theirs","body":"","likes":0}"#, id: "n1", tag: Data(id.utf8), type: "Note")
+            try inbox.save()
+        }
+        try context.save()
+        sheet.insert(Note(id: "n1", title: "Mine"))
+        // One that names another record, and then the right one.
+        try send("other")
+        #expect(throws: Database.Failure.schemaMismatch) { try sheet.save() }
+        try send("n1")
+        await turn()
+        let watches: [Watch] = [try Watch { #expect(sheet.failure(of: Note.self, id: "n1") == .schemaMismatch) }, try Watch { _ = sheet.failures(of: Note.self) }]
+        try sheet.save()
+        #expect(sheet.failure(of: Note.self, id: "n1") == nil && sheet.fetch(Note.self, id: "n1")?.title == "Mine")
+        #expect(watches.allSatisfy { (watch: Watch) -> Bool in watch.isTold })
+    }
+
     /// Nothing waits once a value is as it was saved.
     @Test func whatIsTypedBackIsNoChange() throws {
         context.insert(Note(id: "n1", title: "One"))

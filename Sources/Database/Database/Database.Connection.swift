@@ -32,6 +32,9 @@ extension Database {
         /// On a database's own connection, what the transaction under way changed, which the contexts are told of when it commits. Nil when no
         /// context would be, so nothing is spent on it.
         var written: Changes? = nil
+        /// On a database's own connection, how far it follows the saves of other processes: the file's `data_version`, and the last save read of
+        /// those the file keeps, nil while it keeps none. `writer` tells its own from theirs.
+        var log: (version: Int64, last: Int64?, writer: Int64) = (version: 0, last: nil, writer: Int64.random(in: Int64.min...Int64.max))
         /// On a database's own connection, the tables whose every row was found checked, each with the schema it was checked against, until a
         /// row that may not be is written there: see ``reconcile(_:limit:)``.
         var stamped: [String: UUID] = [:]

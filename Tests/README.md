@@ -342,6 +342,7 @@ later or in reverse, relaunch, a newer app saving a field this one lacks), then 
 - `LearningTests`: What a context learned of a type, applied to the merges that waited for it, also after a failed commit.
 - `MainContextTests`: What a save from any context does to the main one: its drafts merge.
 - `CheckedRowsTests`: What a save or a sync keeps of whether a type reads each stored value, so that a count leaves out the others and decodes nothing.
+- `OtherProcessTests`: One file opened twice, as an app and its extension do. Each is told exactly what the other saved, also when saves cross, more were made than the file keeps, or random ones of both mix.
 - `SaveObservationTests`: Who is told of a save, a sync and a rollback, in every context: what reads a value that changed, and no other. Random changes in three contexts and from a server check that no read of any kind misses one.
 - `EditObservationTests`: Who is told of what before any save, in that context: of an edit, only what read the value by its id or through a relationship, and of a value or relationship more or less, lists and counts too. Also `hasChanges`, a save that fails and a rollback.
 - `ViewTests`: On macOS, SwiftUI views and a property wrapper that read the main context from the environment.
