@@ -36,6 +36,9 @@ extension Database {
                 self.type = type
                 self.id = id
             }
+
+            /// Whether both are of one row. Two ids that Swift holds equal, as an accent can be stored in two ways, may be of two.
+            public static func == (left: End, right: End) -> Bool { left.type == right.type && left.id == right.id && left.id.utf8.elementsEqual(right.id.utf8) }
         }
 
         /// The checksum of everything but `added`.

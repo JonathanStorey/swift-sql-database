@@ -128,7 +128,7 @@ extension Database.Context {
         let related: Set<String>
         /// Whether its predicate selects a value.
         private let matches: (T) -> Bool
-        private let sort: [SortDescriptor<T>]
+        private let sort: [(T, T) -> ComparisonResult]
         private let limit: Int?
         private let properties: [PartialKeyPath<T>]
         /// Whether its values, or those they come with, hold objects: see ``Database/Schema/hasObjects``.
@@ -146,7 +146,7 @@ extension Database.Context {
 
         init(matches: @escaping (T) -> Bool, sortedBy sort: [SortDescriptor<T>], limit: Int?, including properties: [PartialKeyPath<T>], related: Set<String>, hasObjects: Bool) {
             self.matches = matches
-            self.sort = sort
+            self.sort = sort.map { (descriptor: SortDescriptor<T>) -> (T, T) -> ComparisonResult in descriptor.composed ?? descriptor.compare }
             self.limit = limit
             self.properties = properties
             self.related = related
@@ -166,8 +166,8 @@ extension Database.Context {
         func forget() { values = nil }
 
         private func compare(_ value: T, _ other: T) -> ComparisonResult {
-            for descriptor: SortDescriptor<T> in sort {
-                let order: ComparisonResult = descriptor.compare(value, other)
+            for compare: (T, T) -> ComparisonResult in sort {
+                let order: ComparisonResult = compare(value, other)
                 if order != .orderedSame { return order }
             }
             return .orderedSame
@@ -183,7 +183,9 @@ extension Database.Context {
             let index: Int?
             if let value {
                 let key: T.ID = value.id
-                index = values.indices.contains(last) && values[last].id == key ? last : values.firstIndex { (shown: T) -> Bool in shown.id == key }
+                // Two rows can have ids that Swift holds equal, as an accent can be stored in two ways.
+                func isShown(_ shown: T) -> Bool { shown.id == key && ((key as? String).map { (key: String) -> Bool in (shown.id as? String)?.utf8.elementsEqual(key.utf8) ?? false } ?? true) }
+                index = values.indices.contains(last) && isShown(values[last]) ? last : values.firstIndex(where: isShown)
             } else {
                 index = values.firstIndex { (shown: T) -> Bool in Database.Row.matches(shown, id: id) }
             }

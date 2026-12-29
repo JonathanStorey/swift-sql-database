@@ -606,6 +606,27 @@ extension Set: UnorderedCollection {}
 
 extension Dictionary: UnorderedCollection {}
 
+extension SortDescriptor {
+    /// How the database orders text by this descriptor, or nil where that is as ``compare(_:_:)`` does: see ``Swift/String/compareComposed(_:)``.
+    var composed: ((Compared, Compared) -> ComparisonResult)? {
+        guard stringComparator == nil || stringComparator == .lexical else { return nil }
+        let isReverse: Bool = order == .reverse
+        func compare(_ left: String?, _ right: String?) -> ComparisonResult {
+            // Nil sorts first.
+            guard let first: String = isReverse ? right : left else { return (isReverse ? left : right) == nil ? .orderedSame : .orderedAscending }
+            guard let second: String = isReverse ? left : right else { return .orderedDescending }
+            return first.compareComposed(second)
+        }
+        if let text: KeyPath<Compared, String> = keyPath as? KeyPath<Compared, String> {
+            return { (left: Compared, right: Compared) -> ComparisonResult in compare(left[keyPath: text], right[keyPath: text]) }
+        }
+        if let text: KeyPath<Compared, String?> = keyPath as? KeyPath<Compared, String?> {
+            return { (left: Compared, right: Compared) -> ComparisonResult in compare(left[keyPath: text], right[keyPath: text]) }
+        }
+        return nil
+    }
+}
+
 extension SortDescriptor where Compared: Decodable {
     /// This descriptor as an `ORDER BY` term on the JSONB `document`, or `nil` when SQLite cannot sort exactly as it
     /// does, such as by a computed property, or by a value whose Swift order is not its stored order, such as an enum.

@@ -11,7 +11,8 @@ extension PredicateSQL {
     /// filters and sorts exactly as Swift does, and returns `SQLITE_OK` or the first error's code. Every connection a
     /// ``Database`` opens has them, a context's drafts included.
     ///
-    /// - Collations `SWIFT`, with `String`'s own `<` and `==`, and `LEXICAL`, with `String.StandardComparator.lexical`,
+    /// - Collations `SWIFT`, for `String`'s own `<` and `==`, and `LEXICAL`, for `String.StandardComparator.lexical`, both by
+    ///   ``Swift/String/compareComposed(_:_:)``,
     ///   and on Apple platforms `LOCALIZED` and `LOCALIZED_STANDARD`, whose indexes a file rebuilds when it opens under
     ///   another locale.
     /// - Functions `contains`, `starts_with` and, on Apple platforms, `localized_standard_contains`, as
@@ -33,27 +34,13 @@ extension PredicateSQL {
                 let lhs: UnsafeRawBufferPointer = UnsafeRawBufferPointer(start: lhsBytes, count: Int(lhsCount))
                 let rhs: UnsafeRawBufferPointer = UnsafeRawBufferPointer(start: rhsBytes, count: Int(rhsCount))
                 let kind: Int = Int(bitPattern: context)
-                if kind == 1, lhs.allSatisfy({ $0 < 0x80 }), rhs.allSatisfy({ $0 < 0x80 }) {
-                    for (left, right): (UInt8, UInt8) in zip(lhs, rhs) where left != right { return left < right ? -1 : 1 }
-                    return lhsCount < rhsCount ? -1 : lhsCount == rhsCount ? 0 : 1
-                }
-                let left: String = String(decoding: lhs, as: UTF8.self)
-                let right: String = String(decoding: rhs, as: UTF8.self)
-                var comparator: String.StandardComparator? = nil
-                switch kind {
-                case 2: comparator = .lexical
                 #if canImport(Darwin)
-                case 3: comparator = .localized
-                case 4: comparator = .localizedStandard
+                if kind > 2 {
+                    let comparator: String.StandardComparator = kind == 3 ? .localized : .localizedStandard
+                    return Int32(comparator.compare(String(decoding: lhs, as: UTF8.self), String(decoding: rhs, as: UTF8.self)).rawValue)
+                }
                 #endif
-                default: comparator = nil
-                }
-                guard let comparator else { return left < right ? -1 : left == right ? 0 : 1 }
-                switch comparator.compare(left, right) {
-                case .orderedAscending: return -1
-                case .orderedSame: return 0
-                case .orderedDescending: return 1
-                }
+                return Int32(String.compareComposed(lhs, rhs).rawValue)
             }, nil)
             guard code == SQLITE_OK else { return code }
         }
