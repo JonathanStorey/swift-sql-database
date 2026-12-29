@@ -380,16 +380,18 @@ extension Database.Context {
     }
 
     /// Drafts the deletion of each value a `.deleteOrphans` property let go of that nothing refers to, and then of each that only
-    /// those kept, as a save starts.
-    static func deleteOrphans(drafts: inout Database.Connection) throws {
-        guard !drafts.released.isEmpty else { return }
-        try drafts.snapshot { (drafts: inout Database.Connection) throws -> Void in
+    /// those kept, as a save starts. Returns the values deleted.
+    static func deleteOrphans(drafts: inout Database.Connection) throws -> [Database.Relationship.End] {
+        guard !drafts.released.isEmpty else { return [] }
+        return try drafts.snapshot { (drafts: inout Database.Connection) throws -> [Database.Relationship.End] in
+            var deleted: [Database.Relationship.End] = []
             var orphans: [Database.Relationship.End]
             repeat {
                 orphans = try drafts.released.filter { (end: Database.Relationship.End) throws -> Bool in try !drafts.isReferred(to: end) }
                 drafts.released.subtract(orphans)
-                for orphan: Database.Relationship.End in orphans where try isDeletable(orphan, drafts: &drafts) { try delete(orphan, drafts: &drafts) }
+                for orphan: Database.Relationship.End in orphans where try isDeletable(orphan, drafts: &drafts) { deleted += try delete(orphan, drafts: &drafts) }
             } while !orphans.isEmpty
+            return deleted
         }
     }
 

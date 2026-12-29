@@ -68,9 +68,11 @@ import Versioning
         try peer.save()
         let deletion = try db.fetch(id: "n1", in: "Note")
         #expect((deletion != nil) == synced)
-        #expect(editor.fetchCount(Note.self) == 1)
-        #expect(editor.fetch(Note.self) == [note])
-        #expect(editor.fetch(Note.self, id: note.id) == note)
+        // One inserted as it was saved is no draft, so it follows the deletion.
+        #expect(editor.hasChanges == edited)
+        #expect(editor.fetchCount(Note.self) == (edited ? 1 : 0))
+        #expect(editor.fetch(Note.self) == (edited ? [note] : []))
+        #expect(editor.fetch(Note.self, id: note.id) == (edited ? note : nil))
         try editor.save()
         #expect(peer.fetch(Note.self, id: note.id) == (edited ? note : nil))
         if !edited { #expect(try db.fetch(id: "n1", in: "Note") == deletion) }

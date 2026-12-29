@@ -3,11 +3,23 @@ import Observation
 import Synchronization
 
 extension Database.Context {
-    /// Tells all who read through this context that anything may have changed.
-    func notify() {
-        drafts.connection.withLock { (drafts: inout Database.Connection) -> Void in drafts.forgetFollowed() }
-        notify(\.saved)
-        if isReadMeanwhile { DispatchQueue.main.async { [weak self] in self?.notify(\.saved) } }
+    /// Tells those who read what `changed`, and those who read whether anything waits to be saved, when that is no
+    /// longer `hadChanges`, which is nil where no draft changed.
+    func notify(_ changed: Database.Changes, hadChanges: Bool? = nil) {
+        let (hasTurned, queries): (Bool, [Query]?) = drafts.connection.withLock { (drafts: inout Database.Connection) -> (Bool, [Query]?) in
+            // A list that cannot be read says so where it is fetched.
+            let queries: [Query]? = changed.values.flatMap { (values: Set<Database.Relationship.End>) -> [Query]? in try? follow(Array(values), isCounted: changed.isCounted, drafts: &drafts) }
+            if queries == nil { drafts.forgetFollowed() }
+            return (hadChanges.map { (hadChanges: Bool) -> Bool in hadChanges != !drafts.changed.isEmpty } ?? false, queries)
+        }
+        /// A thread of the app's own may do this while a view reads, so it is told again as in `edit(_:)`.
+        @Sendable func notify(_ context: Database.Context) {
+            if queries == nil { context.notify(\.saved) }
+            context.notify(hasTurned: hasTurned, isCounted: changed.isCounted, values: Array(changed.values ?? []), queries: queries ?? [])
+        }
+        guard hasTurned || !changed.isEmpty else { return }
+        notify(self)
+        if !Thread.isMainThread { DispatchQueue.main.async { [weak self] in self.map(notify) } }
     }
 
     /// Tells those who read what `keyPath` is for. Never call it while holding the drafts, as one may read them at once.
@@ -31,9 +43,9 @@ extension Database.Context {
         !Thread.isMainThread && container.main.withLock { (main: inout Database.Context?) -> Bool in main === self }
     }
 
-    /// Tells those who read what one edit changed. `isFirst` when nothing waited to be saved before it.
-    private func notify(isFirst: Bool, isCounted: Bool, values: [Database.Relationship.End], queries: [Query]) {
-        if isFirst { notify(\.hasChanges) }
+    /// Tells those who read these. `hasTurned` when something waits to be saved and nothing did, or the other way around.
+    private func notify(hasTurned: Bool, isCounted: Bool, values: [Database.Relationship.End], queries: [Query]) {
+        if hasTurned { notify(\.hasChanges) }
         if isCounted { notify(\.count) }
         for value: Database.Relationship.End in values { notify(\.[value]) }
         for query: Query in queries { notify(\.[query]) }
@@ -44,13 +56,13 @@ extension Database.Context {
     /// values or relationships there are.
     func edit(_ body: (inout Database.Connection) throws -> (values: [Database.Relationship.End], isCounted: Bool)) {
         do {
-            let (isFirst, values, isCounted, queries): (Bool, [Database.Relationship.End], Bool, [Query]) = try drafts.connection.withLock { (drafts: inout Database.Connection) throws -> (Bool, [Database.Relationship.End], Bool, [Query]) in
+            let (hasTurned, values, isCounted, queries): (Bool, [Database.Relationship.End], Bool, [Query]) = try drafts.connection.withLock { (drafts: inout Database.Connection) throws -> (Bool, [Database.Relationship.End], Bool, [Query]) in
                 let hadChanges: Bool = !drafts.changed.isEmpty
                 let (values, isCounted): ([Database.Relationship.End], Bool) = try body(&drafts)
-                return (!hadChanges && !drafts.changed.isEmpty, values, isCounted, try follow(values, isCounted: isCounted, drafts: &drafts))
+                return (hadChanges != !drafts.changed.isEmpty, values, isCounted, try follow(values, isCounted: isCounted, drafts: &drafts))
             }
-            notify(isFirst: isFirst, isCounted: isCounted, values: values, queries: queries)
-            if isReadMeanwhile { DispatchQueue.main.async { [weak self] in self?.notify(isFirst: isFirst, isCounted: isCounted, values: values, queries: queries) } }
+            notify(hasTurned: hasTurned, isCounted: isCounted, values: values, queries: queries)
+            if isReadMeanwhile { DispatchQueue.main.async { [weak self] in self?.notify(hasTurned: hasTurned, isCounted: isCounted, values: values, queries: queries) } }
         } catch {
             // The drafts live in memory, and the container is read without a lock to wait on: only a closed or
             // failing database, or running out of memory, fails them.

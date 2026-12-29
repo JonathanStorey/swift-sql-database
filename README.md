@@ -358,7 +358,7 @@ what was merged.
 ## SwiftUI
 
 A context is `Observable`. Put the main context in the environment, and any view that reads through it in its `body`
-updates after every save and `rollback()`:
+updates as a value it shows changes, whether by an edit, a save in any context, another device or a `rollback()`:
 
 ```swift
 struct NoteList: View {
@@ -376,6 +376,8 @@ NoteList().environment(database.mainContext)
 A property wrapper that conforms to `DynamicProperty` and reads the context from the environment updates its view the
 same way. A save by another process, such as an app extension, is not observed.
 
+Only the views that read what changed update. A context other than the main one, such as an edit sheet's, tells its views too.
+
 Before any save, a view also updates with the drafts it shows:
 
 | A view that reads | Updates before a save as |
@@ -385,7 +387,8 @@ Before any save, a view also updates with the drafts it shows:
 | a list, such as `fetch(Book.self, where: …, sortedBy: …)` | a book it shows is edited, or one enters, leaves or moves |
 | `fetchCount(Book.self, where: …)` | a book starts or stops matching |
 | `fetchCount(Book.self)`, `fetchCount(book.tags)` | there are more or fewer values, or relationships, of any type |
-| `hasChanges` | it turns true |
+| `hasChanges` | it turns true or false, also as a value is typed back to what was saved |
+| `failure(of: Book.self, id: id)`, `failures(of: Book.self)` | an edit answers a failure |
 
 So an editor follows each keystroke:
 

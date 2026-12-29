@@ -313,7 +313,11 @@ import Versioning
         // Whichever of the shapes above asked for one of their own, too.
         #expect(ListFetchTests.built(on: database).count >= 2)
         for isDrafted: Bool in [false, true] {
-            if isDrafted { context.insert(PredicateTests.items[1]) }
+            if isDrafted {
+                var item: Item = PredicateTests.items[1]
+                item.score += 1
+                context.insert(item)
+            }
             try check()
             // Any will do, and the shapes above may have others built.
             #expect(try !indexes(on: [""]) { _ = context.fetchCount(Item.self) }.isEmpty)

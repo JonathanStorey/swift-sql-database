@@ -5,7 +5,7 @@ import Synchronization
 // puts it where the predicate and the sort have it, in Swift. The query runs again only where Swift alone cannot tell.
 
 extension Database.Context {
-    /// What a list, or a count, asks, which tells it from every other: two views that ask the same follow one ``Followed``.
+    /// What a list, a count or the failures of a type ask, which tells it from every other: two views that ask the same follow one ``Followed``.
     ///
     /// `@unchecked`, as key paths are immutable, and only compared.
     struct Query: Hashable, @unchecked Sendable {
@@ -19,9 +19,10 @@ extension Database.Context {
         let limit: Int?
         /// The relationships each value comes with.
         let properties: [AnyKeyPath]
-        let isCount: Bool
+        /// What follows it: a ``List``, a ``Count`` or ``Failures``.
+        let kind: ObjectIdentifier
 
-        init(_ table: String, where predicate: PredicateSQL?, sortedBy order: [String] = [], limit: Int? = nil, including properties: [AnyKeyPath] = [], isCount: Bool = false) {
+        init(_ table: String, as kind: any Followed.Type, where predicate: PredicateSQL? = nil, sortedBy order: [String] = [], limit: Int? = nil, including properties: [AnyKeyPath] = []) {
             self.table = table
             condition = predicate.map { (predicate: PredicateSQL) -> [String] in [predicate.condition] + predicate.found } ?? []
             // `Data` describes itself by its size alone.
@@ -29,11 +30,11 @@ extension Database.Context {
             self.order = order
             self.limit = limit
             self.properties = properties
-            self.isCount = isCount
+            self.kind = ObjectIdentifier(kind)
         }
     }
 
-    /// A list or a count that was fetched, and follows the edits made since: a ``List`` or a ``Count``. The drafts' connection keeps
+    /// A list, a count or the failures of a type that were fetched, and follow the edits made since: a ``List``, a ``Count`` or ``Failures``. The drafts' connection keeps
     /// them, under its lock.
     protocol Followed: AnyObject {
         /// Whether its readers were told of a change, and none has read it since.
@@ -241,6 +242,24 @@ extension Database.Context {
         func follow(_ id: Database.Row.ID, in context: Database.Context, drafts: inout Database.Connection) throws -> Bool {
             let isNow: Bool = try context.value(of: T.self, key: id, drafts: &drafts).map(matches) ?? false
             return isCounted.updateValue(isNow, forKey: id) != isNow
+        }
+    }
+
+    /// Why each stuck value of a type is stuck, told as an edited one becomes stuck, or no longer is.
+    final class Failures<T: Codable & Identifiable>: Followed where T.ID: Encodable {
+        var isTold: Bool = false
+        let related: Set<String> = []
+        /// What was fetched, nil when it must be again.
+        var failures: [Database.Row.ID: Database.Failure]? = nil
+
+        func forget() { failures = nil }
+
+        func follow(_ id: Database.Row.ID, in context: Database.Context, drafts: inout Database.Connection) throws -> Bool {
+            guard failures != nil else { return true }
+            let isNow: Database.Failure? = try context.failure(of: T.self, key: id, drafts: &drafts)
+            guard isNow != failures?[id] else { return false }
+            failures?[id] = isNow
+            return true
         }
     }
 }

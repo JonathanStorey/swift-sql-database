@@ -340,7 +340,8 @@ later or in reverse, relaunch, a newer app saving a field this one lacks), then 
 - `PreservationOptimizationTests`: Reordered keys and identities do not count as edits.
 - `ReadingTests`: A context's read-only view of the last commit.
 - `LearningTests`: What a context learned of a type, applied to the merges that waited for it, also after a failed commit.
-- `MainContextTests`: What a save from any context does to the main one: its drafts merge, and its observers are told.
+- `MainContextTests`: What a save from any context does to the main one: its drafts merge.
+- `SaveObservationTests`: Who is told of a save, a sync and a rollback, in every context: what reads a value that changed, and no other. Random changes in three contexts and from a server check that no read of any kind misses one.
 - `EditObservationTests`: Who is told of what before any save, in that context: of an edit, only what read the value by its id or through a relationship, and of a value or relationship more or less, lists and counts too. Also `hasChanges`, a save that fails and a rollback.
 - `ViewTests`: On macOS, SwiftUI views and a property wrapper that read the main context from the environment.
 - `DeleteRuleTests`: `deleteRule:`: each rule, what keeps a value, moves within a save, rings, values never saved, types a launch has not used, relationships older than `from:`, what `.cascade` needs, values deleted and inserted again before a save, and random changes against a model.

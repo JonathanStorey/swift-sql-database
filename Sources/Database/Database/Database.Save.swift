@@ -11,19 +11,23 @@ extension Database {
     ///
     /// All or nothing: on any error nothing is written, the drafts stay, and the error is thrown. A ``Failure`` is stamped on the
     /// draft that has it too.
-    func save(_ context: Context) throws {
+    ///
+    /// `changed` gains what the context shows otherwise than before, also when this throws: its readers know its drafts already, so only
+    /// what the save merged in from elsewhere, or deleted, and the draft that failed.
+    func save(_ context: Context, changing changed: inout Changes) throws {
         // The context's lock first, then the database's, as every save takes them.
         try context.drafts.connection.withLock { (drafts: inout Connection) throws -> Void in
             guard drafts.handle != nil else { throw DatabaseError.closed }
             // What nothing refers to any more goes too, now that the app has moved all it meant to. Before the transaction, as a
             // container in memory cannot be read beside one.
-            try Context.deleteOrphans(drafts: &drafts)
+            changed.insert(try Context.deleteOrphans(drafts: &drafts), isCounted: true)
             // The draft that failed to merge, to stamp once the save has rolled back.
             var failed: (table: String, id: Row.ID)? = nil
             do {
-                try transaction { (connection: inout Connection) throws -> Void in
+                changed.insert(try transaction(for: context) { (connection: inout Connection) throws -> Changes in
                     for schema: Schema in drafts.types.values { try connection.reconcile(schema) }
-                    guard !drafts.changed.isEmpty else { return }
+                    var merged: Changes = Changes()
+                    guard !drafts.changed.isEmpty else { return merged }
                     // What the relationships must follow once every value has merged.
                     var deleted: [(table: String, id: Row.ID)] = []
                     var added: [Row.ID] = []
@@ -31,8 +35,9 @@ extension Database {
                         guard let schema: Schema = drafts.types[table] else { preconditionFailure("A context learns the type of each draft.") }
                         try drafts.forEachRow(in: table) { (draft: Row) throws -> Void in
                             failed = (table: table, id: draft.id)
-                            try connection.merge(draft, over: connection.fetch(id: draft.id, in: table), into: table, using: schema)
+                            let row: Row? = try connection.merge(draft, over: connection.fetch(id: draft.id, in: table), into: table, using: schema)
                             failed = nil
+                            if row?.value != draft.value || row?.failure != nil { merged.insert(draft.id, in: table, from: draft.value, to: row?.value, isCounted: row?.failure != nil) }
                             if table != Relationship.table {
                                 if draft.value == nil { deleted.append((table: table, id: draft.id)) }
                             } else if draft.value != nil {
@@ -40,13 +45,22 @@ extension Database {
                             }
                         }
                     }
-                    if !deleted.isEmpty || !added.isEmpty { try connection.settleRelationships(deleted: deleted, added: added, using: drafts.types) }
-                }
+                    if !deleted.isEmpty || !added.isEmpty {
+                        // No draft has what this ends, so it is told apart from the rest.
+                        let written: Changes = connection.written
+                        connection.written = Changes()
+                        try connection.settleRelationships(deleted: deleted, added: added, using: drafts.types)
+                        merged.insert(connection.written)
+                        connection.written.insert(written)
+                    }
+                    return merged
+                })
             } catch let failure as Failure {
                 // Rolled back, every draft kept; the one that failed says why.
                 if let failed, var draft: Row = try drafts.fetch(id: failed.id, in: failed.table) {
                     draft.failure = failure
                     try drafts.insert(draft, into: failed.table)
+                    changed.insert(draft.id, in: failed.table, from: draft.value, to: draft.value)
                 }
                 throw failure
             }

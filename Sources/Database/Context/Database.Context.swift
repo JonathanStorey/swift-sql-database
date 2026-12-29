@@ -31,10 +31,9 @@ extension Database {
     /// Like `ModelContext`, a context made with ``init(_:)`` keeps its database alive, while the
     /// ``Database/mainContext`` does not: keep the database itself for as long as its main context is used.
     ///
-    /// Every save that writes the database, from any context, a server's included, reaches the main context: on the main thread,
-    /// its drafts merge with what was saved, as ``save()`` would merge them, and then its observers are told. The context is
-    /// `Observable`, so a SwiftUI view that reads through it in its `body` shows the latest saved data with the app's own
-    /// edits on top. Before a save, an edit tells only what read that value by its id, as ``fetch(_:id:)`` does, through a
+    /// The context is `Observable`, so a SwiftUI view that reads through it in its `body` shows the latest saved data with the app's own
+    /// edits on top. A save tells what it changed, from any context, a server's included, and only what read that is told, in every context, on
+    /// the main thread. In the main context its drafts first merge with what was saved, as ``save()`` would merge them. Before a save, an edit tells only what read that value by its id, as ``fetch(_:id:)`` does, through a
     /// relationship, or in a list, which takes the edited value in without running its query again wherever it can. A value or relationship
     /// more or less tells counts too. Another process's save tells no one.
     ///
@@ -45,8 +44,7 @@ extension Database {
     ///         List(notes) { (note: Note) in Text(note.title) }
     ///     }
     ///
-    /// Any other context's drafts hold still until it saves, which merges them, so background work is never changed midway,
-    /// and no save tells its observers.
+    /// Any other context's drafts hold still until it saves, which merges them, so background work is never changed midway.
     public final class Context: Observable, Sendable {
         /// The database the context commits to.
         ///
@@ -62,9 +60,11 @@ extension Database {
         /// A draft holds its value in `ours` and the container's value it was made from in `base`. Its connection's `types`
         /// keep each type the app used here, learned once, under the one lock that guards the drafts.
         let drafts: Database
+        /// What others saved that this context's readers are not told of yet: see ``Context/hear(_:)``.
+        let unheard: Mutex<Database.Changes> = Mutex(Database.Changes())
         /// The observers of what is read through this context, told by ``Context/notify(_:)``.
         let registrar: ObservationRegistrar = ObservationRegistrar()
-        /// What the observers track, for its key path alone: all that is read here, as any of it may change in a save or a rollback.
+        /// What the observers track, for its key path alone: all that is read here, for a change too large to name.
         var saved: Void { registrar.access(self, keyPath: \.saved) }
         /// As ``saved``, what a count of all track: how many values and relationships there are, whatever an edit makes of one.
         var count: Void { registrar.access(self, keyPath: \.count) }
@@ -107,6 +107,10 @@ extension Database {
                 }
             } catch {
                 preconditionFailure("A context could not open its drafts: \(error)")
+            }
+            container.contexts.withLock { (contexts: inout [@Sendable () -> Database.Context?]) -> Void in
+                contexts.removeAll { (context: @Sendable () -> Database.Context?) -> Bool in context() == nil }
+                contexts.append { [weak self] () -> Database.Context? in self }
             }
         }
     }
@@ -154,8 +158,8 @@ extension Database.Context {
     ///
     ///     if context.hasChanges { try context.save() }
     ///
-    /// Every insert or delete counts until ``save()`` or ``rollback()``, even one that leaves the value as it was, and a
-    /// save that throws keeps them all. A view that reads it updates with the first. While another thread saves this context, this waits for it.
+    /// An insert that leaves the value as it was saved does not count, nor does one that puts it back. A save that throws keeps all that
+    /// waits. A view that reads it updates as it turns true or false. While another thread saves this context, this waits for it.
     public var hasChanges: Bool {
         saved
         registrar.access(self, keyPath: \.hasChanges)
@@ -170,45 +174,77 @@ extension Database.Context {
     /// An app's draft is merged over the container's row from its `base`, the draft winning each conflict, so an edit
     /// made here and a change that reached the container since, such as a download, both survive; a draft that
     /// changes nothing writes nothing. A merge that a server's change left waiting for a type this context has used is written too.
-    /// What was written then merges into the main context's drafts, and its views update.
+    /// What was written then merges into the main context's drafts, and what reads it updates in every context.
     ///
     /// The save is all or nothing: if any draft fails, nothing is written, the error is thrown, and every draft still
-    /// waits, with the views updated to show why, so the caller can retry or drop the context. An app's draft whose merge fails, such as one the
+    /// waits, with its ``failure(of:id:)`` updated to say why, so the caller can retry or drop the context. An app's draft whose merge fails, such as one the
     /// app could not read back, is stamped with the ``Database/Failure``, for the app to resolve by inserting or
     /// deleting again.
     public func save() throws {
         try requireOpen()
         let isWaiting: Bool = hasChanges
-        do {
-            try container.save(self)
-        } catch {
-            // The draft that failed now tells why, and orphans may be gone. A closed database has nothing to read again.
-            if container.isOpen { notify() }
-            throw error
-        }
-        guard container.main.withLock({ (main: inout Database.Context?) -> Bool in main === self }) else { return }
-        // Its drafts are gone, even when they came to nothing to write.
-        if isWaiting { container.signal() }
-        // Its own save, at once, so a `withAnimation` around it applies.
-        if Thread.isMainThread { container.update() }
+        var changed: Database.Changes = Database.Changes()
+        // Told at once, so a `withAnimation` around the save applies. When it throws, the draft that failed now tells why, and orphans may
+        // be gone.
+        defer { notify(changed, hadChanges: isWaiting) }
+        try container.save(self, changing: &changed)
     }
 
-    /// Drops every draft waiting in the context, as `ModelContext.rollback()` does, and its views update.
+    /// Drops every draft waiting in the context, as `ModelContext.rollback()` does, and what showed one updates.
     ///
     /// The drafts are in memory, so this works on a closed database too.
     public func rollback() {
-        drafts.connection.withLock { (drafts: inout Database.Connection) -> Void in drafts.removeAll() }
-        notify()
+        let (changed, hadChanges): (Database.Changes, Bool) = drafts.connection.withLock { (drafts: inout Database.Connection) -> (Database.Changes, Bool) in
+            var changed: Database.Changes = Database.Changes()
+            for table: String in drafts.changed {
+                do {
+                    // Counted always: the container may have lost or gained the value since, and is not read, as it may be closed.
+                    try drafts.forEachRow(in: table) { (draft: Database.Row) -> Void in changed.insert(draft.id, in: table, from: draft.value, to: draft.base, isCounted: true) }
+                } catch {
+                    changed.insertAll()
+                }
+            }
+            let hadChanges: Bool = !drafts.changed.isEmpty
+            drafts.removeAll()
+            return (changed, hadChanges)
+        }
+        notify(changed, hadChanges: hadChanges)
     }
 
     // MARK: Following saves
 
-    /// Merges the container's last commit into every draft, keeping the app's edits, and tells the observers: what every
-    /// save does to the main context, on the main thread.
+    /// Takes in what another context, or a server, `changed`, on the next turn of the main thread, so no draft changes between two lines of
+    /// the code that edits it.
+    func hear(_ changed: Database.Changes) {
+        let isFirst: Bool = unheard.withLock { (unheard: inout Database.Changes) -> Bool in
+            defer { unheard.insert(changed) }
+            return unheard.isEmpty
+        }
+        guard isFirst else { return }
+        // The main context does not keep its database.
+        DispatchQueue.main.async { [weak self, weak container] in withExtendedLifetime(container) { (container: Database?) -> Void in if container != nil { self?.update() } } }
+    }
+
+    /// Tells the observers what others saved since the last time, on the main thread. The main context first merges it into every draft,
+    /// keeping the app's edits. Any other's drafts hold still until it saves.
     func update() {
+        var changed: Database.Changes = unheard.withLock { (unheard: inout Database.Changes) -> Database.Changes in
+            defer { unheard = Database.Changes() }
+            return unheard
+        }
+        guard !changed.isEmpty else { return }
+        guard container.main.withLock({ (main: inout Database.Context?) -> Bool in main === self }) else {
+            // One at work on another thread may hold its drafts for long, as while it saves, and the main thread never waits for that.
+            guard drafts.connection.withLockIfAvailable({ (_: inout Database.Connection) -> Void in }) != nil else {
+                unheard.withLock { (unheard: inout Database.Changes) -> Void in unheard.insert(changed) }
+                return DispatchQueue.main.asyncAfter(deadline: .now() + .milliseconds(100)) { [weak self] in self?.update() }
+            }
+            return notify(changed)
+        }
+        let hadChanges: Bool = drafts.connection.withLock { (drafts: inout Database.Connection) -> Bool in !drafts.changed.isEmpty }
         // A draft that cannot be read or merged now stays as it was, and its own save throws the reason.
-        try? refresh()
-        notify()
+        if let merged: Database.Changes = try? refresh() { changed.insert(merged) }
+        notify(changed, hadChanges: hadChanges)
     }
 
     /// Brings every draft in the context up to date with the container's last commit, keeping the app's edits: every
@@ -219,15 +255,18 @@ extension Database.Context {
     /// deleted since stays, and saving restores the value. A deletion of a value edited since stays a deletion. A merge that
     /// fails is stamped with the ``Database/Failure`` that ``failures(of:)`` lists, rather than thrown. A draft that no longer
     /// changes anything is dropped.
+    /// - Returns: What the drafts show otherwise than before.
     /// - Throws: A database error, or an error decoding a version being merged. No draft is changed then.
-    func refresh() throws {
+    @discardableResult
+    func refresh() throws -> Database.Changes {
         try requireOpen()
-        try drafts.connection.withLock { (drafts: inout Database.Connection) throws -> Void in
+        return try drafts.connection.withLock { (drafts: inout Database.Connection) throws -> Database.Changes in
+            var merged: Database.Changes = Database.Changes()
             let changed: Set<String> = drafts.changed
-            guard !changed.isEmpty else { return }
+            guard !changed.isEmpty else { return merged }
             // Every merge is made before any draft is written, so an error leaves them all as they were: the drafts keep
             // no journal to roll back to.
-            var rebased: [(table: String, draft: Database.Row, result: Database.Row?)] = []
+            var rebased: [(table: String, draft: Database.Row, result: Database.Row?, shown: Database.Row?)] = []
             // One snapshot, so every draft is made from the same commit.
             try drafts.snapshot { (drafts: inout Database.Connection) throws -> Void in
                 for schema: Database.Schema in drafts.types.values where changed.contains(schema.table) {
@@ -235,15 +274,20 @@ extension Database.Context {
                     try drafts.forEachRow(in: schema.table) { (draft: Database.Row) -> Void in found.append(draft) }
                     for draft: Database.Row in found {
                         let stored: Database.Row? = try drafts.fetch(id: draft.id, in: schema)
-                        rebased.append((table: schema.table, draft: draft, result: try draft.rebased(onto: stored, using: schema, in: drafts.assetsDirectory)))
+                        let result: Database.Row? = try draft.rebased(onto: stored, using: schema, in: drafts.assetsDirectory)
+                        // Without a draft, the container's shows again, and why that is stuck.
+                        rebased.append((table: schema.table, draft: draft, result: result, shown: result ?? stored))
                     }
                 }
             }
-            for (table, draft, result): (String, Database.Row, Database.Row?) in rebased where result != draft {
+            for (table, draft, result, shown): (String, Database.Row, Database.Row?, Database.Row?) in rebased where result != draft {
                 if let result { try drafts.insert(result, into: table) } else { try drafts.remove(id: draft.id, from: table) }
+                let isFailed: Bool = draft.failure != shown?.failure
+                if isFailed || draft.value != shown?.value { merged.insert(draft.id, in: table, from: draft.value, to: shown?.value, isCounted: isFailed) }
             }
             // A table left empty holds no draft, so the context has no changes there.
             for table: String in Set(rebased.map(\.table)) where try !drafts.hasRow(in: table) { drafts.changed.remove(table) }
+            return merged
         }
     }
 
@@ -393,12 +437,12 @@ extension Database.Context {
     }
 
     /// Why the value of `type` with `id` is stuck, as the app sees it through this context, or nil when it is not: the
-    /// failure a save stamped on its draft, otherwise the container's, such as ``Database/Failure/deletedOnServer``
+    /// failure a save stamped on its draft, or for one with no draft the container's, such as ``Database/Failure/deletedOnServer``
     /// after the server deleted a value edited here, or a refusal of its upload.
     ///
     ///     if let failure: Database.Failure = context.failure(of: Note.self, id: note.id) { /* show it beside the note */ }
     ///
-    /// The app resolves one by inserting or deleting the value again, which saves its choice. The container's row is
+    /// The app resolves one by inserting or deleting the value again, which saves its choice, and it is stuck no longer from then on. The container's row is
     /// read as ``fetch(_:id:)`` reads it, from its last commit, with a merge the server left waiting settled in
     /// memory, so a merge that would fail shows its failure before anything saves it.
     ///
@@ -407,14 +451,16 @@ extension Database.Context {
     public func failure<T: Codable & Identifiable>(of type: T.Type, id: T.ID) -> Database.Failure? where T.ID: Encodable {
         read { () throws -> Database.Failure? in
             let key: Database.Row.ID = Database.Row.ID(key: id, of: type)
-            return try drafts.connection.withLock { (drafts: inout Database.Connection) throws -> Database.Failure? in
-                let schema: Database.Schema = drafts.types[type]
-                if drafts.changed.contains(schema.table), let failure: Database.Failure = try drafts.fetch(id: key, in: schema.table)?.failure {
-                    return failure
-                }
-                return try drafts.fetch(id: key, in: schema.table, of: "container")?.resolve(as: type, using: schema, in: drafts.assetsDirectory).row.failure
-            }
+            register(Database.Relationship.End(type: Database.tableName(for: type), id: key))
+            return try drafts.connection.withLock { (drafts: inout Database.Connection) throws -> Database.Failure? in try failure(of: type, key: key, drafts: &drafts) }
         }
+    }
+
+    /// Why the value of `type` with `key` is stuck: what its draft says when it has one, as that is the app's answer to the container's.
+    func failure<T: Codable>(of type: T.Type, key: Database.Row.ID, drafts: inout Database.Connection) throws -> Database.Failure? {
+        let schema: Database.Schema = drafts.types[type]
+        if drafts.changed.contains(schema.table), let draft: Database.Row = try drafts.fetch(id: key, in: schema.table) { return draft.failure }
+        return try drafts.fetch(id: key, in: schema.table, of: "container")?.resolve(as: type, using: schema, in: drafts.assetsDirectory).row.failure
     }
 
     /// Why each stuck value of `type` is stuck, keyed by its id, as ``failure(of:id:)`` tells of one: empty when none is.
@@ -432,18 +478,18 @@ extension Database.Context {
     public func failures<T: Codable & Identifiable>(of type: T.Type) -> [T.ID: Database.Failure] where T.ID: Codable {
         read { () throws -> [T.ID: Database.Failure] in
             let found: [Database.Row.ID: Database.Failure] = try drafts.connection.withLock { (drafts: inout Database.Connection) throws -> [Database.Row.ID: Database.Failure] in
+                let followed: Failures<T>? = register(Query(Database.tableName(for: type), as: Failures<T>.self), drafts: &drafts) { () -> Failures<T> in Failures() }
                 // One snapshot, so every failure is from the same commit.
-                try drafts.snapshot { (drafts: inout Database.Connection) throws -> [Database.Row.ID: Database.Failure] in
+                return try drafts.snapshot { (drafts: inout Database.Connection) throws -> [Database.Row.ID: Database.Failure] in
                     let schema: Database.Schema = drafts.types[type]
                     var found: [Database.Row.ID: Database.Failure] = [:]
                     let directory: URL? = drafts.assetsDirectory
                     try drafts.forEachRow(in: schema.table, of: "container") { (row: Database.Row) -> Void in
                         if let failure: Database.Failure = row.resolve(as: type, using: schema, in: directory).row.failure { found[row.id] = failure }
                     }
-                    // Read last, as a draft's failure is the one the app sees.
-                    try drafts.forEachRow(in: schema.table, where: "failure IS NOT NULL") { (draft: Database.Row) -> Void in
-                        if let failure: Database.Failure = draft.failure { found[draft.id] = failure }
-                    }
+                    // Read last, as what a draft says is what the app sees.
+                    if drafts.changed.contains(schema.table) { try drafts.forEachRow(in: schema.table) { (draft: Database.Row) -> Void in found[draft.id] = draft.failure } }
+                    followed?.failures = found
                     return found
                 }
             }
@@ -477,11 +523,20 @@ extension Database.Context {
             // The app keeps it, whatever let go of it before.
             if !drafts.released.isEmpty, ours != Database.Row.tombstone { drafts.released.remove(Database.Relationship.End(type: schema.table, id: id)) }
             // A draft already kept: only its value changes, in one statement. A table with no drafts holds none.
-            if drafts.changed.contains(schema.table), let hadValue: Bool = try drafts.update(ours: ours, modified: now, id: id, in: schema.table) {
-                return hadValue == (ours == Database.Row.tombstone)
+            let isDrafted: Bool = drafts.changed.contains(schema.table)
+            if isDrafted, let (hadValue, isUnchanged): (Bool, Bool) = try drafts.update(ours: ours, modified: now, id: id, in: schema.table) {
+                guard isUnchanged else { return hadValue == (ours == Database.Row.tombstone) }
+                // What it was made from again: nothing to save, so it follows the container again.
+                try drafts.drop(id: id, from: schema.table)
+                return try !hadValue || drafts.fetch(id: id, in: schema.table, of: "container")?.value == nil
             }
             // Capture resolved bytes, including any fields the app's decoder did not consume.
             let stored: Database.Row? = try drafts.fetch(id: id, in: schema)
+            if let stored, stored.value == ours, stored.failure == nil {
+                // As the container has it. A draft that failed is answered by that.
+                if isDrafted { try drafts.drop(id: id, from: schema.table) }
+                return isDrafted
+            }
             let draft: Database.Row = Database.Row(id: id, schema: stored?.value == nil ? nil : stored?.schema, modified: now, ours: ours, base: stored?.value)
             try drafts.insert(draft, into: schema.table)
             // Lists leave out one that failed to decode, so an answer to that adds it.
