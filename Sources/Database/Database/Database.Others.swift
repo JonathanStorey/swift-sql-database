@@ -30,19 +30,17 @@ extension Database {
         guard file >= 0 else { return }
         let queue: DispatchQueue = DispatchQueue(label: "Database.followOthers", qos: .userInitiated)
         let source: any DispatchSourceFileSystemObject = DispatchSource.makeFileSystemObjectSource(fileDescriptor: file, eventMask: [.write, .extend], queue: queue)
-        // SQLite writes to the log a moment before it lets others see the save, so the last write is looked at once more.
-        let last: any DispatchSourceTimer = DispatchSource.makeTimerSource(queue: queue)
-        last.setEventHandler { [weak self] in self?.followOthers() }
-        last.schedule(deadline: .distantFuture)
-        last.activate()
+        // Looks at once, and again shortly after for all written meanwhile, so many saves in a row cost few looks. The second is needed after a
+        // single one too, as SQLite writes to the log a moment before it lets others see the save.
         source.setEventHandler { [weak self] in
             self?.followOthers()
-            last.schedule(deadline: .now() + .milliseconds(100), leeway: .milliseconds(20))
+            source.suspend()
+            queue.asyncAfter(deadline: .now() + .milliseconds(50)) { [weak self] in
+                self?.followOthers()
+                source.resume()
+            }
         }
-        source.setCancelHandler {
-            last.cancel()
-            Darwin.close(file)
-        }
+        source.setCancelHandler { Darwin.close(file) }
         source.activate()
         watcher.withLock { (watcher: inout (any DispatchSourceProtocol)?) -> Void in watcher = source }
         #endif
