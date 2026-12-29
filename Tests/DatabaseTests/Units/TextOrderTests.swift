@@ -18,7 +18,7 @@ import Testing
 
     /// Each word of a few letters, some with accents of their own.
     private static let words: [String] = {
-        let letters: [String] = ["e", "\u{E9}", "e\u{301}", "a", "z", "\u{304B}", "\u{304B}\u{3099}", "\u{AC00}", "\u{1100}\u{1161}", "\u{212B}", "\u{1F600}", "\u{915}\u{93C}"]
+        let letters: [String] = ["e", "\u{E9}", "e\u{301}", "a", "z", "\u{304B}", "\u{304B}\u{3099}", "\u{AC00}", "\u{1100}\u{1161}", "\u{212B}", "\u{1F600}", "\u{915}\u{93C}", "\u{11A8}"]
         return letters + letters.flatMap { (first: String) -> [String] in letters.map { (second: String) -> String in first + second } }
     }()
 
@@ -35,7 +35,7 @@ import Testing
     }
 
     @Test func theOrderIsSwiftsForComposedTextAndNeverContradictsItself() {
-        let composed: [String] = Self.words.map(\.precomposedStringWithCanonicalMapping)
+        let composed: [String] = Self.words.map(\.decomposedStringWithCanonicalMapping.precomposedStringWithCanonicalMapping)
         for (left, first): (String, String) in zip(Self.words, composed) {
             for (right, second): (String, String) in zip(Self.words, composed) {
                 let order: ComparisonResult = left.compareComposed(right)
@@ -84,6 +84,33 @@ import Testing
             for read: () -> [String] in reads {
                 let (shown, found): ([String], [String]) = LiveListTests.read(in: context, read)
                 #expect(shown == found)
+            }
+        }
+    }
+
+    /// A filter on which text comes first selects in a list, and in a count, what its query does.
+    @Test func aFilterByOrderFollowsEdits() throws {
+        let database: Database = try Database()
+        let context: Database.Context = database.mainContext
+        context.insert((0..<20).map { (id: Int) -> Label in Label(id: "\(id)", name: Self.words.randomElement()!) })
+        try context.save()
+        for _: Int in 0..<300 {
+            let word: String = Self.words.randomElement()!
+            let reads: [() -> [String]] = [
+                { () -> [String] in context.fetch(Label.self, where: #Predicate { $0.name < word }).map(\.id).sorted() },
+                { () -> [String] in context.fetch(Label.self, where: #Predicate { ("b"..<word).contains($0.name) || $0.name >= word }).map(\.id).sorted() },
+                { () -> [String] in ["\(context.fetchCount(Label.self, where: #Predicate { $0.name > word }))"] },
+            ]
+            let watches: [(shown: [String], watch: MainContextTests.Watch)] = try reads.map { (read: () -> [String]) throws -> (shown: [String], watch: MainContextTests.Watch) in
+                var shown: [String] = []
+                _ = read()
+                let watch: MainContextTests.Watch = try MainContextTests.Watch { shown = read() }
+                return (shown: shown, watch: watch)
+            }
+            context.insert(Label(id: "\(Int.random(in: 0..<20))", name: Self.words.randomElement()!))
+            for (read, before): (() -> [String], (shown: [String], watch: MainContextTests.Watch)) in zip(reads, watches) {
+                let now: (shown: [String], found: [String]) = LiveListTests.read(in: context, read)
+                #expect(now.shown == now.found && (before.watch.isTold || before.shown == now.found))
             }
         }
     }

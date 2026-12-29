@@ -15,7 +15,8 @@ extension String {
         if standsAlone(at: index, in: left), standsAlone(at: index, in: right) {
             return index == left.count || index < right.count && left[index] < right[index] ? .orderedAscending : .orderedDescending
         }
-        func composed(_ bytes: UnsafeRawBufferPointer) -> String { String(decoding: bytes, as: UTF8.self).precomposedStringWithCanonicalMapping }
+        // Taken apart first, as Apple's Foundation leaves a Korean syllable beside a last consonant of its own as it is.
+        func composed(_ bytes: UnsafeRawBufferPointer) -> String { String(decoding: bytes, as: UTF8.self).decomposedStringWithCanonicalMapping.precomposedStringWithCanonicalMapping }
         let (first, second): (String, String) = (composed(left), composed(right))
         if first.utf8.elementsEqual(second.utf8) { return .orderedSame }
         return first.utf8.lexicographicallyPrecedes(second.utf8) ? .orderedAscending : .orderedDescending

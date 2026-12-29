@@ -415,6 +415,7 @@ extension PredicateExpressions.Comparison: SQLOrdering {
         guard PredicateSQL.orders(LHS.Output.self) else {
             throw query.unsupported(because: "orders \(LHS.Output.self) values, which the database cannot order as their < does")
         }
+        if PredicateSQL.unwrapped(LHS.Output.self) == String.self { query.ordersText = true }
         let left: any SQLExpression = try query.part(lhs)
         let right: any SQLExpression = try query.part(rhs)
         if right.isConstant, let count: String = try query.relatedCount(left, symbol, right) { return count }
@@ -547,6 +548,7 @@ extension PredicateExpressions.RangeExpressionContains: SQLOrdering {
             throw query.unsupported(because: "orders \(Element.Output.self) values, which the database cannot order as their < does")
         }
         let collation: String = PredicateSQL.collation(Element.Output.self)
+        if !collation.isEmpty { query.ordersText = true }
         let lower: String = "\(try query.sql(element)) >= \(try query.sql(range.lowerBound))\(collation)"
         let upper: String = "\(try query.sql(element)) \(range.isClosed ? "<=" : "<") \(try query.sql(range.upperBound))\(collation)"
         return "(\(lower) AND \(upper))"

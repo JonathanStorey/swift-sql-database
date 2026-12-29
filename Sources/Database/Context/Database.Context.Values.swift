@@ -132,9 +132,9 @@ extension Database.Context {
                 let types: [String: Database.Schema] = drafts.types
                 let list: List<T> = register(query, drafts: &drafts) { () -> List<T> in
                     // A value alone does not tell what a predicate reads of another, so its own type is one it cannot follow then.
-                    let read: [String] = condition?.related.map(\.table) ?? []
+                    let read: [String] = condition?.read(from: table) ?? []
                     let included: [String] = properties.isEmpty ? [] : schema.relationships.values.map(\.target)
-                    return List(matches: predicate?.matches ?? { (_: T) -> Bool in true }, sortedBy: sort, limit: limit, including: properties, related: Set(read.isEmpty ? included : [table] + read + included),
+                    return List(matches: predicate?.matches ?? { (_: T) -> Bool in true }, sortedBy: sort, limit: limit, including: properties, related: Set(read + included),
                                 hasObjects: schema.hasObjects || included.contains { (target: String) -> Bool in types[target]?.hasObjects ?? false })
                 }
                 if let shown: [T] = try list.values(at: drafts.dataVersion(of: "container")) {
@@ -193,7 +193,7 @@ extension Database.Context {
             return try drafts.connection.withLock { (drafts: inout Database.Connection) throws -> Int in
                 if let predicate, let condition {
                     _ = register(Query(table, as: Count<T>.self, where: condition), drafts: &drafts) { () -> Count<T> in
-                        Count(matches: predicate.matches, related: condition.related.isEmpty ? [] : Set([table] + condition.related.map(\.table)))
+                        Count(matches: predicate.matches, related: Set(condition.read(from: table)))
                     }
                 }
                 return try drafts.snapshot { (drafts: inout Database.Connection) throws -> Int in
