@@ -63,7 +63,7 @@ import Testing
         return window
     }
 
-    /// Lets SwiftUI update until `isDone`, for at most two seconds.
+    /// Lets SwiftUI update until `isDone`, for at most two seconds. A field shows a value a little after the `body` that reads it ran.
     private func update(_ window: NSWindow, until isDone: () -> Bool) async throws {
         for _ in 0..<200 where !isDone() {
             window.contentView?.layoutSubtreeIfNeeded()
@@ -80,12 +80,12 @@ import Testing
         // An old copy only says which note it is.
         let window: NSWindow = window(Editor(note: Note(id: 1, title: "Old copy"), log: log))
         defer { window.close() }
-        try await update(window) { log.title == "One" }
+        try await update(window) { fields(window.contentView).map(\.stringValue) == ["One"] }
         #expect(log.title == "One" && fields(window.contentView).map(\.stringValue) == ["One"])
 
         // An edit elsewhere, a rollback, and another context's save.
         context.insert(Note(id: 1, title: "Edited"))
-        try await update(window) { log.title == "Edited" }
+        try await update(window) { fields(window.contentView).map(\.stringValue) == ["Edited"] }
         #expect(log.title == "Edited" && fields(window.contentView).map(\.stringValue) == ["Edited"])
         context.rollback()
         try await update(window) { log.title == "One" }
@@ -111,7 +111,7 @@ import Testing
 
         log.titleBinding?.wrappedValue = "Typed"
         #expect(note(1)?.title == "Typed" && log.titleBinding?.wrappedValue == "Typed" && context.hasChanges)
-        try await update(window) { log.title == "Typed" }
+        try await update(window) { fields(window.contentView).map(\.stringValue) == ["Typed"] }
         #expect(fields(window.contentView).map(\.stringValue) == ["Typed"])
 
         // Within a nested value, with the title kept, by a name `Record` has too, and through the property itself.
