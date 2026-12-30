@@ -46,6 +46,15 @@ extension Database.Context {
         }
     }
 
+    /// What a view keeps of the lists it shows, for as long as it is there, so that the context goes on following each however long it is
+    /// not read again. A view that shows another list instead lets go of the first.
+    package final class Reader {
+        /// By what each is for, an object that its ``List`` knows, and that all views of the same list keep.
+        fileprivate var lists: [Query.Use: AnyObject] = [:]
+
+        package init() {}
+    }
+
     /// A list, a count or the failures of a type that were fetched, and follow the edits made since: a ``List``, a ``Count`` or ``Failures``. The drafts' connection keeps
     /// them, under its lock.
     protocol Followed: AnyObject {
@@ -56,6 +65,8 @@ extension Database.Context {
         /// The tables of the other types it reads, through its predicate or for the values it comes with. A change there runs its query
         /// again, as does any value or relationship more or less.
         var related: Set<String> { get }
+        /// Whether a view keeps it, by a ``Reader``.
+        var isShown: Bool { get }
         /// Follows the edit of the value with `id`, of its own type, and returns whether what it shows changed, or may have.
         func follow(_ id: Database.Row.ID, in context: Database.Context, drafts: inout Database.Connection) throws -> Bool
         /// Forgets what it shows, so its query runs again.
@@ -65,7 +76,7 @@ extension Database.Context {
     /// The most ``Followed`` a context keeps. One more, and it starts over: the next edit tells the readers of all it kept, and those on a
     /// screen are read and kept again.
     private static var followedLimit: Int { 256 }
-    /// The most edits a ``Followed`` follows unread. Then its readers are told, changed or not, as only one on a screen is read again: a view
+    /// The most edits a ``Followed`` that no ``Reader`` keeps follows unread. Then its readers are told, changed or not, as only one on a screen is read again: a view
     /// runs its `body` once more for that, over what is kept, and what a view asked before, as a search does for each letter typed, costs
     /// edits no more. Still unread after as many again, it is let go of.
     private static var editsLimit: Int { 16 }
@@ -111,13 +122,17 @@ extension Database.Context {
             } else {
                 var isChanged: Bool = false
                 for value: Database.Relationship.End in own where try followed.follow(value.id, in: self, drafts: &drafts) { isChanged = true }
-                guard isChanged || followed.edits >= Self.editsLimit else { continue }
+                guard isChanged || !followed.isShown && followed.edits >= Self.editsLimit else { continue }
             }
             followed.isTold = true
             told.append(query)
         }
         return told
     }
+}
+
+extension Database.Context.Followed {
+    var isShown: Bool { false }
 }
 
 extension Database.Connection {
@@ -154,6 +169,9 @@ extension Database.Context {
         private var copies: Int = 0
         /// Where it found the last value edited, which is most often the next one too.
         private var last: Int = 0
+        /// What the views that show it keep.
+        private weak var shown: AnyObject? = nil
+        var isShown: Bool { shown != nil }
         /// Whether it was fetched before, or is a view's own. Only then are its values kept, so one fetched once, as most outside a view are,
         /// holds none.
         private var isFetched: Bool
@@ -180,6 +198,13 @@ extension Database.Context {
         }
 
         func forget() { values = nil }
+
+        /// Has `reader` keep it, in place of what it kept for the same use.
+        func show(to reader: Reader) {
+            let shown: AnyObject = shown ?? NSObject()
+            self.shown = shown
+            reader.lists[use] = shown
+        }
 
         private func compare(_ value: T, _ other: T) -> ComparisonResult {
             for compare: (T, T) -> ComparisonResult in sort {

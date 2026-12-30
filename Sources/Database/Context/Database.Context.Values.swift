@@ -84,19 +84,20 @@ extension Database.Context {
         fetch(type, where: predicate.map { (predicate: Predicate<T>) -> Condition<T> in Self.condition(predicate) }, sortedBy: sort, limit: limit, including: properties)
     }
 
-    /// As ``fetch(_:where:sortedBy:limit:including:)``, but each value is live, as one of ``fetch(_:live:)`` is, so it needs no `including:`.
+    /// As ``fetch(_:where:sortedBy:limit:including:)``, but each value is live, as one of ``fetch(_:live:)`` is, so it needs no `including:`. The context
+    /// follows it for as long as `reader` keeps it.
     package func fetch<T: Codable & Identifiable>(
-        live type: T.Type, where predicate: Predicate<Fields<T>>?, sortedBy sort: [SortDescriptor<T>], limit: Int?
+        live type: T.Type, where predicate: Predicate<Fields<T>>?, sortedBy sort: [SortDescriptor<T>], limit: Int?, reader: Reader? = nil
     ) -> [T] where T.ID: Encodable {
-        fetch(type, where: predicate.map { (predicate: Predicate<Fields<T>>) -> Condition<T> in Self.condition(predicate) }, sortedBy: sort, limit: limit, including: [], for: .live)
+        fetch(type, where: predicate.map { (predicate: Predicate<Fields<T>>) -> Condition<T> in Self.condition(predicate) }, sortedBy: sort, limit: limit, including: [], for: .live, reader: reader)
     }
 
     /// As ``fetch(_:where:sortedBy:limit:including:)``, for a list whose rows each fetch their own. Whoever reads it is told as a value enters,
-    /// leaves or moves, and not of an edit that does none of these.
+    /// leaves or moves, and not of an edit that does none of these. The context follows it for as long as `reader` keeps it.
     package func fetch<T: Codable & Identifiable>(
-        listing type: T.Type, where predicate: Predicate<Fields<T>>?, sortedBy sort: [SortDescriptor<T>], limit: Int?
+        listing type: T.Type, where predicate: Predicate<Fields<T>>?, sortedBy sort: [SortDescriptor<T>], limit: Int?, reader: Reader? = nil
     ) -> [T] where T.ID: Encodable {
-        fetch(type, where: predicate.map { (predicate: Predicate<Fields<T>>) -> Condition<T> in Self.condition(predicate) }, sortedBy: sort, limit: limit, including: [], for: .rows)
+        fetch(type, where: predicate.map { (predicate: Predicate<Fields<T>>) -> Condition<T> in Self.condition(predicate) }, sortedBy: sort, limit: limit, including: [], for: .rows, reader: reader)
     }
 
     /// What such a fetch asks, equal for two that ask the same, though a `Predicate` cannot be compared.
@@ -166,7 +167,7 @@ extension Database.Context {
     }
 
     private func fetch<T: Codable & Identifiable>(
-        _ type: T.Type, where predicate: Condition<T>?, sortedBy sort: [SortDescriptor<T>], limit: Int?, including properties: [PartialKeyPath<T>], for use: Query.Use = .copies
+        _ type: T.Type, where predicate: Condition<T>?, sortedBy sort: [SortDescriptor<T>], limit: Int?, including properties: [PartialKeyPath<T>], for use: Query.Use = .copies, reader: Reader? = nil
     ) -> [T] where T.ID: Encodable {
         read { () throws -> [T] in
             let (query, condition, order): (Query, PredicateSQL?, [String]) = try query(type, where: predicate, sortedBy: sort, limit: limit, including: properties, for: use)
@@ -184,6 +185,7 @@ extension Database.Context {
                     return List(matches: Self.matches(predicate, as: condition), sortedBy: sort, limit: limit, including: properties, for: use, related: Set(read.isEmpty ? included : [table] + read + included),
                                 hasObjects: schema.hasObjects || included.contains { (target: String) -> Bool in types[target]?.hasObjects ?? false })
                 }
+                if let reader { list.show(to: reader) }
                 if let shown: [T] = try list.values(at: drafts.dataVersion(of: "container")) {
                     values = shown
                     return false

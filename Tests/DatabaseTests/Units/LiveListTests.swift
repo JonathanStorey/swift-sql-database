@@ -225,6 +225,32 @@ import Testing
         }
     }
 
+    /// However long someone types in one row, as long as the view is there and shows that list.
+    @Test func aViewsListIsFollowedForAsLongAsItIsShown() throws {
+        context.insert((0..<20).map { (id: Int) -> Book in Book(id: id, title: "Title \(id)", rank: id * 10) })
+        func ids(_ limit: Int, reader: Database.Context.Reader?) { _ = context.fetch(listing: Book.self, where: nil, sortedBy: [SortDescriptor(\.rank)], limit: limit, reader: reader) }
+        /// The edits until who read `limit` is told, 100 at most.
+        func edits(_ limit: Int, reader: Database.Context.Reader?) throws -> Int {
+            let watch: Watch = try Watch { ids(limit, reader: reader) }
+            return (1...100).first { (count: Int) -> Bool in
+                context.insert(Book(id: 1, title: "\(limit) \(count)", rank: 10))
+                return watch.isTold
+            } ?? 100
+        }
+        let (reader, other): (Database.Context.Reader, Database.Context.Reader) = (Database.Context.Reader(), Database.Context.Reader())
+        #expect(try edits(5, reader: reader) == 100 && kept == 1)
+        // Two views show it, and one goes on to another.
+        ids(5, reader: other)
+        #expect(try edits(6, reader: reader) == 100 && kept == 2)
+        let watch: Watch = try Watch { ids(5, reader: nil) }
+        ids(6, reader: other)
+        for count: Int in 0..<40 { context.insert(Book(id: 1, title: "\(count)", rank: 10)) }
+        #expect(watch.isTold && kept == 1)
+        // None at all.
+        #expect(try edits(7, reader: nil) == 16)
+        withExtendedLifetime((reader, other)) {}
+    }
+
     /// As `@Records` reads them, from the query and from what the context keeps of an edited one.
     @Test func aLiveListReadsRelationships() throws {
         context.insert([Book(id: 1, title: "One"), Book(id: 2, title: "Two")])

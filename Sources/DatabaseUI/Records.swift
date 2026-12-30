@@ -42,6 +42,9 @@ public struct Records<Value: Codable & Identifiable>: DynamicProperty where Valu
     /// The limit ``Collection/limit`` was set to, and the query declared then: another one, as for a new search, begins with its own limit.
     @State private var changed: (query: AnyHashable, limit: Int?)? = nil
 
+    /// Has the context follow what the view shows for as long as the view is there.
+    @State private var reader: Database.Context.Reader = Database.Context.Reader()
+
     /// The values `predicate` selects, or all, sorted by `sort`. `limit` is how many it begins with, at most, and ``Collection/limit`` changes it.
     public init(where predicate: Predicate<Fields<Value>>? = nil, sortedBy sort: [SortDescriptor<Value>] = [], limit: Int? = nil) {
         self.predicate = predicate
@@ -62,7 +65,7 @@ public struct Records<Value: Codable & Identifiable>: DynamicProperty where Valu
     }
 
     /// The values as the context has them now.
-    public var wrappedValue: [Value] { context.fetch(live: Value.self, where: predicate, sortedBy: sort, limit: current) }
+    public var wrappedValue: [Value] { context.fetch(live: Value.self, where: predicate, sortedBy: sort, limit: current, reader: reader) }
 
     /// The same values as records, `$notes`. A view that reads it alone does not update as a value is edited where it is: that value's row does.
     public var projectedValue: Collection { Collection(self) }
@@ -81,7 +84,7 @@ extension Records {
         fileprivate init(_ source: Records) {
             self.source = source
             let context: Database.Context = source.context
-            records = context.fetch(listing: Value.self, where: source.predicate, sortedBy: source.sort, limit: source.current)
+            records = context.fetch(listing: Value.self, where: source.predicate, sortedBy: source.sort, limit: source.current, reader: source.reader)
                 .map { (value: Value) -> Record<Value> in Record(value, in: context) }
         }
 

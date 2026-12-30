@@ -146,6 +146,13 @@ import Testing
         try await shows(window, "1 typed", "2")
         #expect(log.bodies == 0 && Set(log.rows) == [1], "\(log.bodies) \(log.rows)")
         #expect(context.hasChanges && context.fetch(Note.self, id: 1)?.title == "1 typed")
+        // However long someone types.
+        (log.rows, log.bodies) = ([], 0)
+        for count: Int in 1...40 {
+            log.fields[1]?.wrappedValue = "1 typed \(count)"
+            try await shows(window, "1 typed \(count)", "2")
+        }
+        #expect(log.bodies == 0 && Set(log.rows) == [1], "\(log.bodies) \(Set(log.rows))")
         // Moves past the page, and what is typed late still goes to it.
         let first: Binding<String> = try #require(log.fields[1])
         first.wrappedValue = "9"
