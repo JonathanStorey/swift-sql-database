@@ -255,6 +255,12 @@ extension Database.Relationship {
             self.reader = reader
         }
 
+        /// For naming one that refers to many as if it referred to `values`.
+        convenience init<Target>(reading values: [Target]) {
+            self.init()
+            samples = values
+        }
+
         /// The relationship `reference` names, such as `book.author`, and what its value's type declares, or nil
         /// when no context has inserted or fetched that value. Traps when it is not exactly one relationship.
         static func place<Target>(of reference: () -> Target?) -> (place: Database.Relationship.Place, relationships: Database.Relationship.Properties)? {
@@ -276,8 +282,7 @@ extension Database.Relationship {
 
         /// Whether `references` returns all it reads, when that is many copies of `sample`.
         static func isItself<Target>(_ references: () -> [Target], of sample: Target) -> Bool {
-            let scope: Scope = Scope()
-            scope.samples = Array(repeating: sample, count: 1_000)
+            let scope: Scope = Scope(reading: Array(repeating: sample, count: 1_000))
             return scope.isLast(scope.name(references))
         }
 

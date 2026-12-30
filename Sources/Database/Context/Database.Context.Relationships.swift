@@ -140,8 +140,20 @@ extension Database.Context {
         Database.Relationship.Scope.$current.withValue(Database.Relationship.Scope(live: self)) { () -> T? in fetch(type, id: id) }
     }
 
-    /// The values `relationship` refers to now, live too when they `areLive`.
-    func values<Relationship: Database.Relationship.Wrapper>(of relationship: Relationship, areLive: Bool = true) -> [Relationship.Target] {
+    /// The values `references` refers to now, such as those of `note.tags`, for a list whose rows each fetch their own. Whoever reads them
+    /// is told as the list gets or loses one, as by ``fetchCount(_:)``, and not of an edit of one. Of anything made of a relationship by what
+    /// its values hold, such as a filter, it is nil.
+    package func fetch<Target: Codable & Identifiable>(listing references: () -> [Target]) -> [Target]? where Target.ID: Codable {
+        let named: Database.Relationship.Scope = Database.Relationship.Scope()
+        let none: [Target] = named.name(references)
+        guard named.read.count == 1, named.isLast(none), let relationship: References<Target> = named.read[0] as? References<Target> else { return nil }
+        // Run again on them, as the first few of none is none.
+        return Database.Relationship.Scope(reading: values(of: relationship, isFollowed: false)).name(references)
+    }
+
+    /// The values `relationship` refers to now, live too when they `areLive`. Whoever reads now is told of an edit of any of them when it
+    /// `isFollowed`, and otherwise only as there are more or fewer.
+    func values<Relationship: Database.Relationship.Wrapper>(of relationship: Relationship, areLive: Bool = true, isFollowed: Bool = true) -> [Relationship.Target] {
         // The wrappers do not require it of `Target`, as ``Reference`` tells.
         guard let type: any Codable.Type = Relationship.Target.self as? any Codable.Type else {
             preconditionFailure("\(Relationship.Target.self) is isolated to an actor this is not running on, so it cannot be read here.")
@@ -153,12 +165,13 @@ extension Database.Context {
                 return []
             }
             register(Database.Relationship.End(type: place.side.type, id: place.id))
+            if !isFollowed { count }
             return try drafts.connection.withLock { (drafts: inout Database.Connection) throws -> [Relationship.Target] in
                 try drafts.snapshot { (drafts: inout Database.Connection) throws -> [Relationship.Target] in
                     // Nothing else holds them, as in `value(of:key:drafts:)`.
                     nonisolated(unsafe) var found: [Relationship.Target] = []
                     try Database.Relationship.Scope.$current.withValue(areLive ? Database.Relationship.Scope(live: self) : nil) { () throws -> Void in
-                        found = try values(of: type, as: Relationship.Target.self, at: [place], isRegistered: true, drafts: &drafts)[0]
+                        found = try values(of: type, as: Relationship.Target.self, at: [place], isRegistered: isFollowed, drafts: &drafts)[0]
                     }
                     return found
                 }

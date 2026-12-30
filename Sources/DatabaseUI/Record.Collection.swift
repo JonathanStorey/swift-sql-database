@@ -10,7 +10,8 @@ extension Record {
     ///         .onDelete { $note.tags.remove(atOffsets: $0) }
     ///     Button("Add") { $note.tags.insert(Tag(name: "New")) }
     ///
-    /// They are as of when it was read, in order, and each record then follows its own value. It is read-only as a collection, so `filter` and
+    /// They are as of when it was read, in order, and each record then follows its own value: as one tag is edited, only what reads that tag
+    /// runs again. It is read-only as a collection, so `filter` and
     /// `prefix` are Swift's own, on the records: `$note.tags.filter { $0.wrappedValue.isPinned }`. What it can change is what the list holds, by
     /// ``insert(_:)`` and ``remove(_:)``.
     public struct Collection: @MainActor RandomAccessCollection {
@@ -35,7 +36,8 @@ extension Record {
         /// As ``insert(_:)`` of each of `values`, in order.
         public func insert(_ values: [Value]) { add(values) }
 
-        /// Takes `value` out of the list, as `context.remove(_:from:)` does, which does not delete it.
+        /// Takes `value` out of the list, as `context.remove(_:from:)` does. That deletes it only by the relationship's
+        /// ``DeleteRule/deleteOrphans``, once nothing else refers to it.
         public func remove(_ value: Value) { drop([value]) }
 
         /// As ``remove(_:)`` of each of `values`.
@@ -54,7 +56,9 @@ extension Record {
     public subscript<Target>(dynamicMember keyPath: KeyPath<Value, [Target]>) -> Record<Target>.Collection {
         let context: Database.Context = context
         // As for an edit, nothing is added to a value the context does not have.
-        return Record<Target>.Collection(wrappedValue[keyPath: keyPath], in: context, add: { (targets: [Target]) -> Void in
+        let value: Value = wrappedValue
+        // Each row then runs alone as its own value is edited.
+        return Record<Target>.Collection(context.fetch(listing: { () -> [Target] in value[keyPath: keyPath] }) ?? value[keyPath: keyPath], in: context, add: { (targets: [Target]) -> Void in
             guard let value: Value = context.fetch(Value.self, id: id) else { return }
             context.insert(targets, into: value[keyPath: keyPath])
         }, drop: { (targets: [Target]) -> Void in

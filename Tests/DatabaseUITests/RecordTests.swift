@@ -261,6 +261,7 @@ import Testing
         final class Log {
             var bodies: Int = 0
             var names: [String: Binding<String>] = [:]
+            var rows: [String] = []
             var insert: ([Tag]) -> Void = { _ in }
             var removeAt: (IndexSet) -> Void = { _ in }
             var remove: (Tag) -> Void = { _ in }
@@ -334,6 +335,44 @@ import Testing
         context.delete(Note.self, id: 1)
         log.insert([Tag(id: "late")])
         #expect(context.fetch(Tag.self, id: "late") == nil)
+    }
+
+    /// Tags alone, which log each time one's row runs.
+    struct PlainRows: View {
+        @Record var note: Note
+        let log: TagList.Log
+        var body: some View {
+            let _: Void = { log.bodies += 1 }()
+            VStack {
+                ForEach($note.tags) { $tag in
+                    let _: Void = {
+                        log.rows.append(tag.id)
+                        log.names[tag.id] = $tag.name
+                    }()
+                    TextField("Tag", text: $tag.name)
+                }
+            }
+        }
+    }
+
+    @Test func aKeystrokeRunsItsOwnRow() async throws {
+        let note: Note = try #require(note(1))
+        context.insert(["a", "b", "c"].map { (id: String) -> Tag in Tag(id: id, name: id) }, into: note.tags)
+        let log: TagList.Log = TagList.Log()
+        let window: NSWindow = window(PlainRows(note: note, log: log))
+        defer { window.close() }
+        try await update(window) { fields(window.contentView).map(\.stringValue) == ["a", "b", "c"] }
+        log.rows = []
+        log.bodies = 0
+        log.names["b"]?.wrappedValue = "typed"
+        try await update(window) { fields(window.contentView).map(\.stringValue) == ["a", "typed", "c"] }
+        #expect(fields(window.contentView).map(\.stringValue) == ["a", "typed", "c"])
+        #expect(log.bodies == 0 && Set(log.rows) == ["b"], "\(log.bodies) \(log.rows)")
+        // One more, one gone, and one deleted.
+        context.insert(Tag(id: "d", name: "d"), into: note.tags)
+        context.delete(Tag.self, id: "a")
+        try await update(window) { fields(window.contentView).map(\.stringValue) == ["typed", "c", "d"] }
+        #expect(fields(window.contentView).map(\.stringValue) == ["typed", "c", "d"])
     }
 
     /// As an app has them, in a `List`.
