@@ -12,7 +12,7 @@ let swiftSettings: [SwiftSetting] = [
     .enableUpcomingFeature("MemberImportVisibility"),
 ]
 
-/// An app's own settings, as Xcode makes one: every type is main-actor isolated by default, with nothing said of it.
+/// An app's own settings, as Xcode makes one: every type is main-actor isolated by default, with nothing said of it. `DatabaseUI` has them too.
 let appSettings: [SwiftSetting] = swiftSettings + [
     .defaultIsolation(MainActor.self),
     .enableUpcomingFeature("InferIsolatedConformances"),
@@ -36,13 +36,26 @@ let sqlite: [Target.Dependency] = []
 let systemLibraries: [Target] = []
 #endif
 
+// What needs SwiftUI, which Linux does not have, is a library of its own that `Database` knows nothing of.
+#if os(Linux)
+let interfaceProducts: [Product] = []
+let interfaceTargets: [Target] = []
+#else
+let interfaceProducts: [Product] = [.library(name: "DatabaseUI", targets: ["DatabaseUI"])]
+let interfaceTargets: [Target] = [
+    // Views are on the main actor, and so is all that is made for them.
+    .target(name: "DatabaseUI", dependencies: ["Database"], swiftSettings: appSettings),
+    .testTarget(name: "DatabaseUITests", dependencies: ["Database", "DatabaseUI"], swiftSettings: appSettings),
+]
+#endif
+
 let package = Package(
     name: "swift-sql-database",
     // The 26 releases ship SQLite 3.51, which includes JSONB (3.45+); they also cover Synchronization.Mutex.
     platforms: [.macOS(.v26), .iOS(.v26), .tvOS(.v26), .watchOS(.v26), .visionOS(.v26)],
     products: [
         .library(name: "Database", targets: ["Database"]),
-    ],
+    ] + interfaceProducts,
     dependencies: [
         .package(url: "https://github.com/JonathanStorey/swift-versioning", .upToNextMinor(from: "0.7.2")),
     ],
@@ -67,6 +80,6 @@ let package = Package(
             dependencies: ["Database"],
             swiftSettings: appSettings
         ),
-    ] + systemLibraries,
+    ] + systemLibraries + interfaceTargets,
     swiftLanguageModes: [.v6]
 )

@@ -26,6 +26,8 @@ targets: [
 ]
 ```
 
+`DatabaseUI`, a second product for SwiftUI apps, has `@Record`: see [SwiftUI](#swiftui). It is not there on Linux.
+
 ## A tour
 
 `Database.playground` uses every part of the package, from a first save to two devices that sync, and prints each step, what it
@@ -404,6 +406,21 @@ struct NoteTitle: View {
     }
 }
 ```
+
+`@Record`, from `import DatabaseUI`, does that for one value, both ways. The view is given a plain value, and `$` makes a binding to any
+of its properties:
+
+```swift
+struct NoteEditor: View {
+    @Record var note: Note
+
+    var body: some View { TextField("Title", text: $note.title) }
+}
+
+NoteEditor(note: note)
+```
+
+Insert a value before a view edits it: a change to one the context does not have, or no longer has, is ignored.
 
 A list follows it too, and always shows what its query would find now. The context keeps what the list shows, and puts the edited
 value in its place there, so a keystroke rarely runs the query. It does run again when:

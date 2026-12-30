@@ -1,0 +1,47 @@
+public import Database
+public import SwiftUI
+
+/// A value in a view, read and written through the ``Database/Context`` in the environment.
+///
+///     struct NoteEditor: View {
+///         @Record var note: Note
+///
+///         var body: some View {
+///             TextField("Title", text: $note.title)
+///             Text("\(note.title.count) characters")
+///         }
+///     }
+///
+///     NoteEditor(note: note).environment(database.mainContext)
+///
+/// The view is given a plain value, and shows what the context has for its id now, however old the copy it was given is. It updates as
+/// that value changes, whether by an edit here, a save in another context, another device or a rollback. A change is a draft, as one
+/// made by `context.insert(_:)` is, until the context saves.
+///
+/// Insert a value before a view edits it. A change to one the context does not have, never inserted or deleted since, is ignored, so a
+/// last keystroke cannot bring a deleted value back. The view then shows the copy it was given.
+@propertyWrapper @dynamicMemberLookup
+public struct Record<Value: Codable & Identifiable>: DynamicProperty, Identifiable where Value.ID: Codable {
+    @Environment(Database.Context.self) private var context
+    /// The copy the view was given: it says which value this is.
+    private let given: Value
+
+    /// The value with the id of `wrappedValue`. Swift's own initializer of a view calls it: `NoteEditor(note: note)`.
+    public init(wrappedValue: Value) { given = wrappedValue }
+
+    public var id: Value.ID { given.id }
+
+    /// The value as the context has it now.
+    public var wrappedValue: Value {
+        get { context.fetch(Value.self, id: id) ?? given }
+        nonmutating set { if context.fetch(Value.self, id: id) != nil { context.insert(newValue) } }
+    }
+
+    /// This, whose members are bindings: `$note.title` is a `Binding<String>`, as it is of a `Bindable`.
+    public var projectedValue: Record<Value> { self }
+
+    /// A binding to the property of the value that `keyPath` names.
+    public subscript<Member>(dynamicMember keyPath: WritableKeyPath<Value, Member>) -> Binding<Member> {
+        Binding(get: { wrappedValue[keyPath: keyPath] }, set: { (member: Member) -> Void in wrappedValue[keyPath: keyPath] = member })
+    }
+}
