@@ -209,7 +209,7 @@ import Testing
         func ids() -> [Int] { context.fetch(listing: Book.self, where: #Predicate { !$0.isDone }, sortedBy: [SortDescriptor(\.rank)], limit: 5).map(\.id) }
         // The same query, followed in full.
         func ranks() -> [Int] { context.fetch(live: Book.self, where: #Predicate { !$0.isDone }, sortedBy: [SortDescriptor(\.rank)], limit: 5).map(\.rank) }
-        _ = (ids(), ids(), ranks(), ranks())
+        // From the first fetch on, as a view may read it once before the first keystroke.
         let steps: [(book: Book, isTold: Bool, ids: [Int])] = [
             (book: Book(id: 3, title: "Typed", rank: 30), isTold: false, ids: [0, 1, 2, 3, 4]),
             (book: Book(id: 3, title: "Typed", rank: 31), isTold: false, ids: [0, 1, 2, 3, 4]),

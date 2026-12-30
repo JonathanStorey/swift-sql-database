@@ -154,8 +154,9 @@ extension Database.Context {
         private var copies: Int = 0
         /// Where it found the last value edited, which is most often the next one too.
         private var last: Int = 0
-        /// Whether it was fetched before. Only then are its values kept, so one fetched once, as most outside a view are, holds none.
-        private var isFetched: Bool = false
+        /// Whether it was fetched before, or is a view's own. Only then are its values kept, so one fetched once, as most outside a view are,
+        /// holds none.
+        private var isFetched: Bool
 
         init(matches: @escaping (T, inout Database.Connection) throws -> Bool, sortedBy sort: [SortDescriptor<T>], limit: Int?, including properties: [PartialKeyPath<T>], for use: Query.Use, related: Set<String>, hasObjects: Bool) {
             self.matches = matches
@@ -163,6 +164,7 @@ extension Database.Context {
             self.limit = limit
             self.properties = properties
             self.use = use
+            isFetched = use != .copies
             self.related = related
             self.hasObjects = hasObjects
         }
