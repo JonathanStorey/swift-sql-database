@@ -69,6 +69,14 @@ import Testing
         Self.check(result, says: "which is not stored")
     }
 
+    @Test func aMainContextWhoseDatabaseIsGone() async throws {
+        let result: ExitTest.Result? = await #expect(processExitsWith: .failure, observing: [\.standardErrorContent]) {
+            let context: Database.Context = try Database().mainContext
+            _ = context.fetch(Note.self)
+        }
+        Self.check(result, says: "Keep the Database for as long as its mainContext is used")
+    }
+
     @Test func aCountByAComputedProperty() async throws {
         let result: ExitTest.Result? = await #expect(processExitsWith: .failure, observing: [\.standardErrorContent]) {
             let context: Database.Context = Database.Context(try Database())

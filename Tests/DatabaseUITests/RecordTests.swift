@@ -399,6 +399,8 @@ import Testing
             var link: (Author?) -> Void = { _ in }
             /// Whether `$author == nil` says there is none, as the last run of the view had it.
             var isNone: Bool?
+            /// As a `Picker` takes it, from the last run of the view.
+            var choice: Binding<Author?>?
         }
 
         @Record var author: Author?
@@ -409,6 +411,7 @@ import Testing
                 log.sections += 1
                 log.link = { (new: Author?) -> Void in author = new }
                 log.isNone = $author == nil
+                log.choice = Binding($author)
             }()
             if $author != nil {
                 let _: Void = { log.name = $author.name }()
@@ -478,6 +481,15 @@ import Testing
         #expect(context.fetchCount(Author.self) == 2)
         choice.id = 2
         try await shows("Two", "Bob", "None")
+
+        // Chosen in a picker.
+        #expect(log.choice?.wrappedValue?.name == "Bob")
+        log.choice?.wrappedValue = context.fetch(Author.self, id: 1)
+        try await shows("Two", "Edited", "Bath")
+        #expect(log.choice?.wrappedValue?.name == "Edited")
+        log.choice?.wrappedValue = nil
+        try await shows("Two", "Nobody")
+        #expect(log.choice?.wrappedValue == nil && context.fetchCount(Author.self) == 2)
 
         // Nothing comes to a note that is gone.
         context.delete(Note.self, id: 2)

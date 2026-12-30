@@ -499,6 +499,17 @@ struct AuthorSection: View {
 AuthorSection(author: note.author)
 ```
 
+To choose one, a `Picker` takes `Binding($author)`, with an `Author` that is `Hashable` too, as `Picker` and `NavigationLink(value:)` ask:
+
+```swift
+Picker("Author", selection: Binding($author)) {
+    Text("None").tag(nil as Author?)
+    ForEach(authors) { (author: Author) in Text(author.name).tag(author) }     // From @Records.
+}
+```
+
+Tag with authors from `@Records`, as one from `context.fetch` never equals a live one.
+
 `$author.name` stops the app when there is no author, so check first. `if let $author = Record($author)` has the compiler ask for that.
 
 Give it the property itself: nothing says whose author `nil` is, or one fetched before, so both stop the app as the view is made, as does

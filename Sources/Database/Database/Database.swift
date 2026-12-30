@@ -132,6 +132,7 @@ public final class Database: Sendable {
     }
 
     deinit {
+        main.withLock { (main: inout Context?) -> Void in main?.isOutliving.store(true, ordering: .releasing) }
         watcher.withLock { (watcher: inout (any DispatchSourceProtocol)?) -> Void in watcher?.cancel() }
         connection.withLock { (connection: inout Connection) -> Void in connection.close() }
         if let assetsPath, readOnlyURI.hasSuffix("?vfs=memdb&mode=ro"), FileManager.default.fileExists(atPath: assetsPath) { try? FileManager.default.removeItem(atPath: assetsPath) }
@@ -191,6 +192,11 @@ public struct DatabaseError: Error, CustomStringConvertible {
     public let message: String
 
     public var description: String { "Database error \(code): \(message)" }
+}
+
+extension DatabaseError: LocalizedError {
+    /// What an alert shows by `error.localizedDescription`: the ``message``.
+    public var errorDescription: String? { message }
 }
 
 extension DatabaseError {

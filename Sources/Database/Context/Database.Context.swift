@@ -50,7 +50,13 @@ extension Database {
         ///
         /// Unowned: a database owns its main context, so a strong reference back would be a cycle. A context made
         /// with ``init(_:)`` keeps its container alive through `owner` instead.
-        unowned let container: Database
+        var container: Database {
+            precondition(!isOutliving.load(ordering: .acquiring), "The database of this mainContext is gone. Keep the Database for as long as its mainContext is used, such as in a property of the app.")
+            return unowned
+        }
+        private unowned let unowned: Database
+        /// Whether the database is gone, which it says as it goes.
+        let isOutliving: Atomic<Bool> = Atomic(false)
         /// The container, held strongly, for a context made with ``init(_:)``; nil for the main context.
         private let owner: Database?
         /// The changes waiting for ``save()``: rows of the same shape as the database's, one table per type, in a
@@ -98,7 +104,7 @@ extension Database {
 
         /// A context for `container`, holding it strongly through `owner` when the context is not its main one.
         private init(_ container: Database, owner: Database?) {
-            self.container = container
+            unowned = container
             self.owner = owner
             do {
                 drafts = try Database(path: ":memory:", readOnlyURI: "")

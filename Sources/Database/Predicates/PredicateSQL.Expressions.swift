@@ -69,6 +69,14 @@ extension SQLExpression {
     func holding(in query: inout PredicateSQL, for purpose: PredicateSQL.Purpose, where test: (inout PredicateSQL, any SQLExpression, String) throws -> [String]) throws -> String? { nil }
 }
 
+extension PredicateExpression {
+    /// What this comes to when it reads none of the predicate's own values, only a constant's, such as the `isEmpty` of a search field's text.
+    fileprivate func value(from constant: Any) -> PredicateExpressions.Value<Output>? {
+        guard (constant as? any SQLExpression)?.isConstant == true else { return nil }
+        return (try? evaluate(PredicateBindings())).map(PredicateExpressions.Value.init)
+    }
+}
+
 /// An ordering, `<` and its kin or a range's `contains`, which is `NULL` when a value it orders is missing.
 private protocol SQLOrdering: SQLExpression {
     /// This ordering as SQL, `NULL` when a value it orders is missing, which only the top of a `WHERE` takes as it
@@ -172,6 +180,9 @@ extension PredicateExpressions.KeyPath: SQLExpression {
         return property == collection.countKeyPath || property == collection.isEmptyKeyPath
     }
 
+    var isConstant: Bool { (root as? any SQLExpression)?.isConstant == true }
+    var constant: PredicateSQL.Constant? { value(from: root)?.constant }
+    var id: Database.Row.ID? { value(from: root)?.id }
     var counted: Any? { (collection?.countKeyPath).flatMap { (count: AnyKeyPath) -> Any? in property == count ? root : nil } }
 
     func read(in query: inout PredicateSQL) -> PredicateSQL.Read? {
@@ -205,6 +216,7 @@ extension PredicateExpressions.KeyPath: SQLExpression {
 
     /// The stored value this reads, or the `count` or `isEmpty` of one.
     func sql(in query: inout PredicateSQL) throws -> String {
+        if let value: PredicateExpressions.Value<Output> = value(from: root) { return try value.sql(in: &query) }
         guard isCounting, let collection else {
             guard let read = read(in: &query) else {
                 throw query.unsupported(because: "reads \(Output.self) from a \(property.map { (property: AnyKeyPath) -> Any.Type in type(of: property).rootType } ?? Root.Output.self) that is not stored")
@@ -261,6 +273,7 @@ extension PredicateExpressions.OptionalFlatMap: SQLExpression {
 
     /// Optional chaining to anything else, such as `$0.subtitle?.isEmpty`, `NULL` when the wrapped value is `nil`.
     func sql(in query: inout PredicateSQL) throws -> String {
+        if let value = value(from: wrapped) { return try value.sql(in: &query) }
         if let read = read(in: &query) { return try query.sql(of: read) }
         if let value: String = try holding(in: &query, for: .value, where: { (query: inout PredicateSQL, inner: any SQLExpression, _: String) throws -> [String] in try [query.sql(inner)] }) { return value }
         guard let wrapped = unwrap(wrapped, in: &query) else {
@@ -273,6 +286,9 @@ extension PredicateExpressions.OptionalFlatMap: SQLExpression {
 
 extension PredicateExpressions.OptionalFlatMap {
     var isChain: Bool { true }
+    var isConstant: Bool { value(from: wrapped) != nil }
+    var constant: PredicateSQL.Constant? { value(from: wrapped)?.constant }
+    var id: Database.Row.ID? { value(from: wrapped)?.id }
 
     func holding(in query: inout PredicateSQL, for purpose: PredicateSQL.Purpose, where test: (inout PredicateSQL, any SQLExpression, String) throws -> [String]) throws -> String? {
         try query.holding(wrapped, as: variable.key, for: purpose, unwrapping: { (query: inout PredicateSQL, inner: Any) -> Bool in unwrap(inner, in: &query) != nil }) { (query: inout PredicateSQL, id: String) throws -> [String] in
