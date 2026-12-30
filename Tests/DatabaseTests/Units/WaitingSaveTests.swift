@@ -1,7 +1,11 @@
-import CSQLite
 @testable import Database
 import Foundation
 import Testing
+#if canImport(SQLite3)
+import SQLite3
+#else
+import CSQLite
+#endif
 
 /// A save while another is under way, held by a second connection to the file, as another process has one.
 @MainActor @Suite struct WaitingSaveTests {
