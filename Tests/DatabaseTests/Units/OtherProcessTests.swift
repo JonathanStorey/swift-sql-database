@@ -234,7 +234,7 @@ import Testing
             for title: String in ["First", "Second"] {
                 let watch: Watch = try Watch { _ = app.mainContext.fetch(Note.self, id: "n1") }
                 widget.mainContext.insert(Note(id: "n1", title: title))
-                try widget.mainContext.save()
+                try await widget.mainContext.save()
                 for _: Int in 0..<200 where !watch.isTold { try await Task.sleep(for: .milliseconds(10)) }
                 #expect(watch.isTold && app.mainContext.fetch(Note.self, id: "n1")?.title == title)
             }
