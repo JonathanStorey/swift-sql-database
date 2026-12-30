@@ -272,13 +272,13 @@ extension Database.Context {
         unrelate(targets, at: Database.Relationship.Scope.place(of: references))
     }
 
-    /// Makes `references` refer to no values, as a draft until ``save()``, without fetching them. None of them is deleted, unless
+    /// Makes `references` refer to no values, as a draft until ``save()``. None of them is deleted, unless
     /// a ``DeleteRule/deleteOrphans`` finds one that nothing refers to any more.
     ///
     ///     context.removeAll(from: book.tags)
     public func removeAll<Target: Codable & Identifiable>(from references: @autoclosure () -> [Target]) where Target.ID: Codable {
-        // Naming alone cannot tell the first few of them from all, which matters most here.
-        assert(values(of: references).count >= 0)
+        // Only named, `Array(book.tags.prefix(1))` is the same as all of them, and would remove them all.
+        _ = values(of: references)
         unrelate(nil as [Target]?, at: Database.Relationship.Scope.place(of: references))
     }
 

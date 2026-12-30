@@ -150,13 +150,11 @@ import Testing
             context.removeAll(from: book.tags.filter { (tag: Tag) -> Bool in tag.id == "0" })
         }
         Self.check(filtered, says: "is not a relationship itself")
-        #if DEBUG
         let few: ExitTest.Result? = await #expect(processExitsWith: .failure, observing: [\.standardErrorContent]) {
             let (context, book): (Database.Context, Book) = try TrapTests.tagged(3)
             context.removeAll(from: Array(book.tags.prefix(2)))
         }
         Self.check(few, says: "is not a relationship itself")
-        #endif
     }
 
     @Test func fetchingWhatIsNoRelationshipThroughOneThatIs() async throws {
