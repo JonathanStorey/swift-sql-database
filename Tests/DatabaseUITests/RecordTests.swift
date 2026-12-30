@@ -13,6 +13,8 @@ import Testing
         var cover: Cover = Cover()
         /// Named as what `Record` has inside, which must not hide it.
         var context: String = ""
+        /// Stored in the note, and so no relationship.
+        var photos: [Photo] = []
         @Reference var author: Author?
         @References var tags: [Tag]
     }
@@ -30,6 +32,11 @@ import Testing
 
     struct Tag: Codable, Identifiable {
         var id: String
+        var name: String = ""
+    }
+
+    struct Photo: Codable, Identifiable {
+        var id: Int
         var name: String = ""
     }
 
@@ -247,6 +254,140 @@ import Testing
         context.remove(Tag(id: "a"), from: note.tags)
         context.remove(ann, from: note.author)
         try await shows("None", "B")
+    }
+
+    /// A note's tags and photos, each edited in place, and what its buttons and swipes would do.
+    struct TagList: View {
+        final class Log {
+            var bodies: Int = 0
+            var names: [String: Binding<String>] = [:]
+            var rows: [String] = []
+            var insert: ([Tag]) -> Void = { _ in }
+            var removeAt: (IndexSet) -> Void = { _ in }
+            var remove: (Tag) -> Void = { _ in }
+            var removeAll: () -> Void = {}
+        }
+
+        @Record var note: Note
+        let log: Log
+
+        var body: some View {
+            let _: Void = {
+                log.bodies += 1
+                log.insert = { (tags: [Tag]) -> Void in $note.tags.insert(tags) }
+                log.removeAt = { (offsets: IndexSet) -> Void in $note.tags.remove(atOffsets: offsets) }
+                log.remove = { (tag: Tag) -> Void in $note.tags.remove(tag) }
+                log.removeAll = { () -> Void in $note.tags.removeAll() }
+            }()
+            VStack {
+                ForEach($note.tags) { $tag in
+                    let _: Void = { log.names[tag.id] = $tag.name }()
+                    TextField("Tag", text: $tag.name)
+                }
+                .onDelete { $note.tags.remove(atOffsets: $0) }
+                ForEach($note.tags.filter { $0.wrappedValue.name.hasPrefix("B") }) { $tag in TextField("Filtered", text: $tag.name) }
+                ForEach($note.photos) { $photo in TextField("Photo", text: $photo.name) }
+            }
+        }
+    }
+
+    @Test func aViewEditsTheTagsOfItsNote() async throws {
+        let note: Note = try #require(note(1))
+        let log: TagList.Log = TagList.Log()
+        let window: NSWindow = window(TagList(note: note, log: log))
+        defer { window.close() }
+        func shows(_ texts: String..., sourceLocation: SourceLocation = #_sourceLocation) async throws {
+            try await update(window) { fields(window.contentView).map(\.stringValue) == texts }
+            #expect(fields(window.contentView).map(\.stringValue) == texts, sourceLocation: sourceLocation)
+        }
+        try await update(window) { log.bodies > 0 }
+        log.insert([Tag(id: "a", name: "A"), Tag(id: "b", name: "B"), Tag(id: "c", name: "C")])
+        try await shows("A", "B", "C", "B")
+
+        // Each by its id, also one whose place has changed or that is in the list no more.
+        log.names["b"]?.wrappedValue = "B2"
+        try await shows("A", "B2", "C", "B2")
+        let last: Binding<String> = try #require(log.names["c"])
+        log.removeAt([0])
+        try await shows("B2", "C", "B2")
+        last.wrappedValue = "C2"
+        try await shows("B2", "C2", "B2")
+        #expect(context.fetch(note.tags).map(\.id) == ["b", "c"] && context.fetch(Tag.self, id: "a")?.name == "A")
+        context.delete(Tag.self, id: "c")
+        last.wrappedValue = "Late"
+        #expect(context.fetch(Tag.self, id: "c") == nil)
+        try await shows("B2", "B2")
+
+        // An array of its own is a plain binding.
+        context.insert(Note(id: 1, photos: [Photo(id: 1, name: "Sea")]))
+        try await shows("B2", "B2", "Sea")
+
+        // Removed, they stay in the database.
+        log.remove(Tag(id: "b"))
+        try await shows("Sea")
+        log.insert([Tag(id: "a", name: "A"), Tag(id: "b", name: "B")])
+        try await shows("A", "B", "B", "Sea")
+        log.removeAll()
+        try await shows("Sea")
+        #expect(context.fetchCount(Tag.self) == 2)
+
+        // Nor does one come to a note that is gone.
+        context.delete(Note.self, id: 1)
+        log.insert([Tag(id: "late")])
+        #expect(context.fetch(Tag.self, id: "late") == nil)
+    }
+
+    /// Tags alone, which log each time one's row runs.
+    struct PlainRows: View {
+        @Record var note: Note
+        let log: TagList.Log
+        var body: some View {
+            let _: Void = { log.bodies += 1 }()
+            VStack {
+                ForEach($note.tags) { $tag in
+                    let _: Void = {
+                        log.rows.append(tag.id)
+                        log.names[tag.id] = $tag.name
+                    }()
+                    TextField("Tag", text: $tag.name)
+                }
+            }
+        }
+    }
+
+    @Test func aKeystrokeRunsItsOwnRow() async throws {
+        let note: Note = try #require(note(1))
+        context.insert(["a", "b", "c"].map { (id: String) -> Tag in Tag(id: id, name: id) }, into: note.tags)
+        let log: TagList.Log = TagList.Log()
+        let window: NSWindow = window(PlainRows(note: note, log: log))
+        defer { window.close() }
+        try await update(window) { fields(window.contentView).map(\.stringValue) == ["a", "b", "c"] }
+        log.rows = []
+        log.bodies = 0
+        log.names["b"]?.wrappedValue = "typed"
+        try await update(window) { fields(window.contentView).map(\.stringValue) == ["a", "typed", "c"] }
+        #expect(fields(window.contentView).map(\.stringValue) == ["a", "typed", "c"])
+        #expect(log.bodies == 0 && Set(log.rows) == ["b"], "\(log.bodies) \(log.rows)")
+        // One more, one gone, and one deleted.
+        context.insert(Tag(id: "d", name: "d"), into: note.tags)
+        context.delete(Tag.self, id: "a")
+        try await update(window) { fields(window.contentView).map(\.stringValue) == ["typed", "c", "d"] }
+        #expect(fields(window.contentView).map(\.stringValue) == ["typed", "c", "d"])
+    }
+
+    /// As an app has them, in a `List`.
+    struct TagRows: View {
+        @Record var note: Note
+        var body: some View { List($note.tags) { $tag in TextField("Tag", text: $tag.name) } }
+    }
+
+    @Test func aListShowsTheTagsOfItsNote() async throws {
+        let note: Note = try #require(note(1))
+        context.insert([Tag(id: "a", name: "A"), Tag(id: "b", name: "B")], into: note.tags)
+        let window: NSWindow = window(TagRows(note: note))
+        defer { window.close() }
+        try await update(window) { fields(window.contentView).map(\.stringValue) == ["A", "B"] }
+        #expect(fields(window.contentView).map(\.stringValue) == ["A", "B"])
     }
 }
 #endif

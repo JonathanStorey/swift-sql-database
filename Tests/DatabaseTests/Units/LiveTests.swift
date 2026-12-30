@@ -114,6 +114,27 @@ import Testing
         #expect(watch.isTold && after.map(\.title) == ["Emma"])
     }
 
+    /// As `$note.tags` lists them, for rows that each read their own.
+    @Test(arguments: [false, true]) func listsWithoutFollowingEach(isSaved: Bool) throws {
+        if isSaved { try context.save() }
+        let ann: Author = try #require(live().author)
+        let other: Book = Book(title: "Sanditon")
+        context.insert(other, into: ann.books)
+        func isTold(by change: () -> Void) throws -> Bool {
+            let watch: Watch = try Watch { _ = context.fetch(listing: { () -> [Book] in ann.books }) }
+            change()
+            return watch.isTold
+        }
+        #expect(context.fetch(listing: { () -> [Book] in ann.books })?.map(\.title) == ["Emma", "Sanditon"])
+        #expect(context.fetch(listing: { () -> [Book] in Array(ann.books.prefix(1)) })?.map(\.title) == ["Emma"])
+        #expect(context.fetch(listing: { () -> [Book] in ann.books.filter { (book: Book) -> Bool in book.title == "Emma" } }) == nil)
+        #expect(try !isTold { context.insert(Book(id: other.id, title: "Edited")) })
+        #expect(try isTold { context.insert(Book(title: "New"), into: ann.books) })
+        #expect(try isTold { context.remove(other, from: ann.books) })
+        #expect(try isTold { context.delete(Book.self, id: book.id) })
+        #expect(try isTold { context.rollback() })
+    }
+
     @Test func isUnlikeOneThatIsNot() throws {
         let plain: Book = try #require(context.fetch(Book.self, id: book.id))
         #expect(try live() == live() && live() != plain && plain == context.fetch(Book.self, id: book.id))

@@ -1,4 +1,4 @@
-public import Database
+import Database
 public import SwiftUI
 
 /// A value in a view, read and written through the ``Database/Context`` in the environment.
@@ -24,19 +24,33 @@ public import SwiftUI
 ///     ForEach(note.tags) { (tag: Tag) in Text(tag.name) }
 ///
 /// Each reading of `note.tags` fetches them, so keep them in a constant to use them twice, and count them by
-/// `context.fetchCount(note.tags)`, which decodes none. They stay read-only: `context.insert(_:into:)` and `context.remove(_:from:)`
-/// change them.
+/// `context.fetchCount(note.tags)`, which decodes none. They stay read-only. `$note.tags` is a ``Collection`` of
+/// records, to edit each tag, or to add and remove some.
 ///
 /// Insert a value before a view edits it. A change to one the context does not have, never inserted or deleted since, is ignored, so a
 /// last keystroke cannot bring a deleted value back. The view then shows the copy it was given.
 @propertyWrapper @dynamicMemberLookup
 public struct Record<Value: Codable & Identifiable>: DynamicProperty, Identifiable where Value.ID: Codable {
-    @Environment(Database.Context.self) private var context
+    @Environment(Database.Context.self) private var environment
+    /// The context of one that no view holds, as those of a ``Collection``, for which SwiftUI sets no environment.
+    private let own: Database.Context?
+    var context: Database.Context { own ?? environment }
     /// The copy the view was given: it says which value this is.
     private let given: Value
 
     /// The value with the id of `wrappedValue`. Swift's own initializer of a view calls it: `NoteEditor(note: note)`.
-    public init(wrappedValue: Value) { given = wrappedValue }
+    public init(wrappedValue: Value) {
+        given = wrappedValue
+        own = nil
+    }
+
+    /// `record` itself. Swift calls it for a closure's `$tag`, as in `ForEach($note.tags) { $tag in … }`.
+    public init(projectedValue record: Record<Value>) { self = record }
+
+    init(_ value: Value, in context: Database.Context) {
+        given = value
+        own = context
+    }
 
     public var id: Value.ID { given.id }
 
