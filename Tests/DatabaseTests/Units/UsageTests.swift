@@ -33,8 +33,26 @@ import Testing
         context.delete(Task.self, id: task.id)
         try context.save()
         #expect(Database.Context(database).fetch(Task.self).isEmpty)
-        try database.close()
-        #expect(!database.isOpen)
+    }
+
+    /// An app closes a file by letting go of its database: a context of its own keeps the file open until it goes too.
+    @Test func aDatabaseThatNothingHoldsCloses() throws {
+        let folder: URL = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString, directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let url: URL = folder.appending(path: "Store.db")
+        let task: Task = Task(title: "Groceries")
+        var database: Database? = try Database(at: url)
+        let isHeld: () -> Bool = { [weak database] () -> Bool in database != nil }
+        var context: Database.Context? = try Database.Context(#require(database))
+        context?.insert(task)
+        try context?.save()
+        database = nil
+        #expect(isHeld())
+        #expect(context?.fetch(Task.self, id: task.id) == task)
+        context = nil
+        #expect(!isHeld())
+        #expect(try Database.Context(Database(at: url)).fetch(Task.self, id: task.id) == task)
     }
 
     struct Person: Codable, Equatable, Identifiable {

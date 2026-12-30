@@ -11,7 +11,7 @@ import Versioning
 /// A store of `Codable` values, in a file or in memory.
 ///
 /// Read and change its values through a ``Context``, such as ``mainContext``. It is safe to use from any thread, and
-/// closes when ``close()`` is called or the database is deinitialized.
+/// closes its file once nothing holds it any longer: neither the app nor a context made with ``Context/init(_:)``.
 ///
 ///     let database: Database = try Database(at: URL.documentsDirectory.appending(path: "Store.db"))
 ///     let scratch: Database = try Database()   // in memory
@@ -157,7 +157,7 @@ public final class Database: Sendable {
     private let closed: Atomic<Bool> = Atomic(false)
 
     /// Whether the connection is open.
-    public var isOpen: Bool {
+    var isOpen: Bool {
         !closed.load(ordering: .acquiring)
     }
 
@@ -165,9 +165,8 @@ public final class Database: Sendable {
     /// Reads already in progress may finish. Contexts release their attached readers
     /// when destroyed. Use a new database and new contexts to reopen the file.
     ///
-    /// Take the views that read it off the screen first: a view told of a change just before may run its `body` after, and to read a closed
-    /// database traps.
-    public func close() throws {
+    /// Internal, as an app lets go of the database instead: contexts share it, and one that a view still reads would trap.
+    func close() throws {
         try connection.withLock { (connection: inout Connection) throws -> Void in
             guard let open: OpaquePointer = connection.handle else { return }
             // SQLite refuses to close while statements are unfinalized, so they go first.
