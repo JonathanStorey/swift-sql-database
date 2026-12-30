@@ -453,7 +453,9 @@ List {
 
 Each field writes to its tag by id, so what is typed never lands in another as the list changes. Beside `insert(_:)` there are `remove(_:)`,
 `remove(atOffsets:)` and `removeAll()`. The rest is Swift's: a record is not the tag itself, so a filter reads
-`$note.tags.filter { $0.wrappedValue.isPinned }`.
+`$note.tags.filter { $0.wrappedValue.isPinned }`. A keystroke runs every row written this way, as with an array in a
+`@State`. For hundreds of them, give each row a view with its own `@Record var tag: Tag`, as in `ForEach(note.tags) { TagRow(tag: $0) }`, and only
+that row runs.
 
 Insert a value before a view edits it: a change to one the context does not have, or no longer has, is ignored.
 
