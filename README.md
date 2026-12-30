@@ -16,7 +16,7 @@ let database: Database = try Database(at: URL.documentsDirectory.appending(path:
 let context: Database.Context = database.mainContext
 
 context.insert(Note(title: "Groceries"))
-try context.save()
+try await context.save()
 
 let open: [Note] = context.fetch(Note.self, where: #Predicate { !$0.isDone }, sortedBy: [SortDescriptor(\.title)])
 ```
@@ -91,7 +91,7 @@ import SwiftUI
 
 ### Change something and save it
 
-Inserting and deleting write drafts, which the context keeps in memory and every fetch from it already shows. `save()` writes them all, or none.
+Inserting and deleting write drafts, which the context keeps in memory and every fetch from it already shows. A save writes them all, or none.
 
 ```swift
 var note: Note = Note(title: "Groceries")
@@ -100,8 +100,10 @@ context.insert(note)
 note.isDone = true
 context.insert(note)                        // The same id, so this replaces it.
 
-try context.save()                          // Or context.rollback()
+try await context.save()                    // Or context.rollback()
 ```
+
+Outside of `async` code, such as in a button, leave out `try await`: `context.save()`.
 
 [Working with a context](Documentation/Context.md) has the rest.
 

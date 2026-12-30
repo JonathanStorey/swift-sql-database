@@ -56,7 +56,40 @@ import CSQLite
         sqlite3_close(other)
     }
 
-    /// Without `await` it gives up after a second, and saves the next time.
+    /// As in a button: done on return with nothing in the way, later behind another save, and told what went wrong.
+    @Test func aClosureHearsOfTheSave() async throws {
+        var log: [String] = []
+        func save() {
+            context.save { (result: Result<Void, any Error>) in
+                switch result {
+                case .success: log.append("saved")
+                case .failure(let error): log.append(error.localizedDescription)
+                }
+            }
+            log.append("returned")
+        }
+        context.insert(Note(id: "note", title: "Two"))
+        save()
+        #expect(log == ["saved", "returned"] && saved == "Two")
+
+        run("BEGIN IMMEDIATE")
+        context.insert(Note(id: "note", title: "Three"))
+        log = []
+        save()
+        try await Task.sleep(for: .milliseconds(60))
+        #expect(log == ["returned"] && context.hasChanges)
+        run("COMMIT")
+        while log.count < 2 { try await Task.sleep(for: .milliseconds(5)) }
+        #expect(log == ["returned", "saved"] && saved == "Three")
+
+        try database.close()
+        log = []
+        save()
+        #expect(log == ["The database is closed.", "returned"])
+        sqlite3_close(other)
+    }
+
+    /// The one that tests use gives up after a second, and saves the next time.
     @Test func aPlainSaveGivesUp() throws {
         run("BEGIN IMMEDIATE")
         context.insert(Note(id: "note", title: "Two"))

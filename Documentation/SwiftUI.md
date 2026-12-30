@@ -239,9 +239,17 @@ A note can be deleted while its editor is open, by another device too. The edito
 Nothing saves by itself. Do it when an editor closes or the app goes to the background, and use `hasChanges` for a button:
 
 ```swift
-Button("Save") { save() }.disabled(!context.hasChanges)
+Button("Save") { context.save() }.disabled(!context.hasChanges)
 
-.onChange(of: scenePhase) { if scenePhase == .background { save() } }
+.onChange(of: scenePhase) { if scenePhase == .background { context.save() } }
+```
+
+To say when it is done, or why it failed, give it a closure. Until then every draft waits, and `hasChanges` stays true:
+
+```swift
+context.save { result in
+    if case .failure(let error) = result { message = error.localizedDescription }
+}
 ```
 
 A save changes nothing that is on screen, since views already show the drafts, except where another's edits were [merged](Merging.md) in.

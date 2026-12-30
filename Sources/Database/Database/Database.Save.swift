@@ -3,7 +3,7 @@ import Synchronization
 import Versioning
 
 extension Database {
-    /// Merges `context`'s drafts into the database in one transaction, then clears them: the writer behind ``Context/save()``.
+    /// Merges `context`'s drafts into the database in one transaction, then clears them: the writer behind ``Context/save(isolation:)``.
     ///
     /// The types the context knows are borrowed for the call, and the database keeps none of it. First each merge that a
     /// server's change left waiting for one of those types is written, by ``Connection/reconcile(_:)``. Then each draft is merged

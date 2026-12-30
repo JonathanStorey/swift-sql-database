@@ -11,14 +11,14 @@ import Testing
                           chapters: [Chapter(title: "Arrakis", pages: 200), Chapter(title: "Muad'Dib", pages: 400)], words: ["spice", "worm"], scores: ["critics": 9])
     let emma: Book = Book(title: "Emma", pages: 300, size: Size(width: 9, height: 9), format: .paperback, words: ["spice"])
 
-    init() throws {
+    init() async throws {
         database = try Database()
         context = database.mainContext
         context.insert([dune, emma])
         context.insert(Author(name: "Frank"), into: dune.author)
         context.insert([Tag(name: "fiction"), Tag(name: "classic")], into: dune.tags)
         context.insert(Tag(name: "fiction"), into: emma.tags)
-        try context.save()
+        try await context.save()
     }
 
     private func titles(_ predicate: Predicate<Fields<Book>>) -> Set<String> { Set(context.fetch(Book.self, where: predicate).map(\.title)) }
@@ -107,12 +107,26 @@ import Testing
         #expect(titles(SortDescriptor(\.published, order: .reverse)) == ["Dune", "Emma"])
     }
 
-    @Test func editsAndDeletionsSave() throws {
+    /// As in a button's action.
+    @Test func aSaveNeedsNoAsync() {
+        context.insert(Book(title: "New", pages: 1))
+        context.save()
+        #expect(!context.hasChanges)
+
+        var isSaved: Bool = false
+        context.insert(Book(title: "Newer", pages: 1))
+        context.save { result in
+            if case .success = result { isSaved = true }
+        }
+        #expect(isSaved && !context.hasChanges)
+    }
+
+    @Test func editsAndDeletionsSave() async throws {
         var edited: Book = try #require(context.fetch(Book.self, id: emma.id))
         edited.title = "Persuasion"
         context.insert(edited)
         context.delete(Book.self, id: dune.id)
-        try context.save()
+        try await context.save()
         #expect(context.fetch(Book.self).map(\.title) == ["Persuasion"])
         #expect(context.failures(of: Book.self).isEmpty)
     }

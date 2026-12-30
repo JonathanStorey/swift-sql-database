@@ -24,8 +24,8 @@ theirs.isPinned = true
 context.insert(mine)
 other.insert(theirs)
 
-try context.save()
-try other.save()
+try await context.save()
+try await other.save()
 
 context.fetch(Note.self, id: id)                            // "Shopping", and pinned.
 ```

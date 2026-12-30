@@ -253,7 +253,7 @@ extension Database.Context {
         }
     }
 
-    /// Makes `reference` refer to `target`, in place of any value it refers to now, as a draft until ``save()``.
+    /// Makes `reference` refer to `target`, in place of any value it refers to now, as a draft until ``save(isolation:)``.
     ///
     ///     context.insert(ann, into: book.author)
     ///
@@ -268,7 +268,7 @@ extension Database.Context {
         relate([target], at: Database.Relationship.Scope.place(of: reference, sample: target))
     }
 
-    /// Adds `target` to the values `references` refers to, after the others, as a draft until ``save()``. One it refers to
+    /// Adds `target` to the values `references` refers to, after the others, as a draft until ``save(isolation:)``. One it refers to
     /// already keeps its place.
     ///
     ///     context.insert(fiction, into: book.tags)
@@ -278,7 +278,7 @@ extension Database.Context {
         relate([target], at: Database.Relationship.Scope.place(of: references, sample: target))
     }
 
-    /// Adds each of `targets` to the values `references` refers to, in order and after the others, as a draft until ``save()``.
+    /// Adds each of `targets` to the values `references` refers to, in order and after the others, as a draft until ``save(isolation:)``.
     ///
     ///     context.insert([fiction, classic], into: book.tags)
     ///
@@ -288,7 +288,7 @@ extension Database.Context {
         relate(targets, at: Database.Relationship.Scope.place(of: references, sample: targets.first))
     }
 
-    /// Makes `reference` refer to nothing, as a draft until ``save()``, if it refers to `target` now. Neither value is
+    /// Makes `reference` refer to nothing, as a draft until ``save(isolation:)``, if it refers to `target` now. Neither value is
     /// deleted, unless a ``DeleteRule/deleteOrphans`` finds one that nothing refers to any more.
     ///
     ///     context.remove(ann, from: book.author)
@@ -296,7 +296,7 @@ extension Database.Context {
         unrelate([target], at: Database.Relationship.Scope.place(of: reference, sample: target))
     }
 
-    /// Takes `target` out of the values `references` refers to, as a draft until ``save()``, if it is one now. Neither value
+    /// Takes `target` out of the values `references` refers to, as a draft until ``save(isolation:)``, if it is one now. Neither value
     /// is deleted, unless a ``DeleteRule/deleteOrphans`` finds one that nothing refers to any more.
     ///
     ///     context.remove(fiction, from: book.tags)
@@ -304,7 +304,7 @@ extension Database.Context {
         unrelate([target], at: Database.Relationship.Scope.place(of: references, sample: target))
     }
 
-    /// Takes each of `targets` out of the values `references` refers to, as a draft until ``save()``, if it is one now.
+    /// Takes each of `targets` out of the values `references` refers to, as a draft until ``save(isolation:)``, if it is one now.
     ///
     ///     context.remove([fiction, classic], from: book.tags)
     ///
@@ -313,7 +313,7 @@ extension Database.Context {
         unrelate(targets, at: Database.Relationship.Scope.place(of: references, sample: targets.first))
     }
 
-    /// Makes `references` refer to no values, as a draft until ``save()``. None of them is deleted, unless
+    /// Makes `references` refer to no values, as a draft until ``save(isolation:)``. None of them is deleted, unless
     /// a ``DeleteRule/deleteOrphans`` finds one that nothing refers to any more.
     ///
     ///     context.removeAll(from: book.tags)

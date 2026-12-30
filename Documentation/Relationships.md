@@ -166,7 +166,7 @@ struct Note: Codable, Identifiable {
 }
 
 context.delete(Author.self, id: ann.id)
-try context.save()                                        // Her notes are gone, and each tag that only they had.
+try await context.save()                                  // Her notes are gone, and each tag that only they had.
 ```
 
 | Rule | Deleting the value | Taking another out of the property |

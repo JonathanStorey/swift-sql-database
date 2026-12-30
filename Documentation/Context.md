@@ -25,12 +25,12 @@ struct Note: Codable, Identifiable {
 ```swift
 context.insert(Note(title: "Groceries"))
 context.insert([Note(title: "Plan"), Note(title: "Call Ann")])      // Many at once, which is faster than one by one.
-try context.save()
+try await context.save()
 ```
 
-`save()` writes every draft in one transaction. It is all or nothing: if any draft fails, nothing is written, and every draft still waits.
+A save writes every draft in one transaction. It is all or nothing: if any draft fails, nothing is written, and every draft still waits.
 
-Of all a context does, only `save()` throws, so a view can read in its `body` with no `try`. What an app cannot answer, such as a
+Of all a context does, only a save can fail, so a view can read in its `body` with no `try`. What an app cannot answer, such as a
 predicate the database cannot run, stops it with the reason, as an array's index out of range does.
 
 ## Edit a note
@@ -151,26 +151,33 @@ If you have no such work, the main context is enough. Saving a few notes from it
 
 ## Save while another save is under way
 
-Only one save writes at a time. In an `async` function or a `Task`, a save waits its turn without holding up the thread:
+Only one save writes at a time. A save waits its turn without holding up the thread, for as long as the other takes, so views stay alive meanwhile,
+and what the user types while it waits is saved too. Reading never waits.
+
+In an `async` function, `try await` it. Cancelling the task ends the wait, and every draft is still there:
+
+```swift
+try await context.save()
+```
+
+In a button, or any other code on the main actor that is not `async`, leave that out. With no other save under way, it has saved by the time it returns:
+
+```swift
+Button("Save") { context.save() }
+```
+
+A closure tells when it is done, and what went wrong. There is rarely more to do than say so, as every draft still waits:
 
 ```swift
 Button("Save") {
-    Task {
-        isSaving = true
-        defer { isSaving = false }
-        try await context.save()
+    isSaving = true
+    context.save { result in
+        isSaving = false
+        if case .failure(let error) = result { message = error.localizedDescription }
     }
 }
 if isSaving { ProgressView() }
 ```
-
-It waits for as long as the other takes, and views stay alive meanwhile. What the user types while it waits is saved too. Cancelling the task ends
-the wait, and every draft is still there.
-
-Outside of `async` code, `try context.save()` holds up its thread until an import in the same app is done. When another process saves, such as an app
-extension, it waits for up to a second, then throws a `DatabaseError`, and every draft still waits.
-
-Reading never waits, for either.
 
 ## Let an editor be cancelled
 
@@ -197,9 +204,8 @@ struct NoteSheet: View {
             .environment(context)
         Button("Cancel") { dismiss() }                              // Its drafts go with it.
         Button("Save") {
-            Task {
-                try await context.save()                            // Handle the error in your app.
-                dismiss()
+            context.save { result in
+                if case .success = result { dismiss() }             // Say why not in your app.
             }
         }
     }
@@ -227,7 +233,7 @@ struct Page: Codable, Identifiable {
 page.photo = data                                                   // The bytes,
 page.$photo = photoURL                                              // or a file you already have.
 context.insert(page)
-try context.save()
+try await context.save()
 
 let data: Data? = page.photo                                        // Read from the file when it is used.
 let url: URL? = page.$photo                                         // The file, as AsyncImage and AVPlayer take it.
@@ -261,7 +267,7 @@ launch a day later. A file can also [merge](Merging.md#merge-a-drawing).
 
 ## Handle a save that fails
 
-`save()` throws two kinds of error.
+A save fails with one of two kinds of error.
 
 A `DatabaseError` is about the whole database, such as a full disk. Its `localizedDescription` is SQLite's reason, and saving again later is all there
 is to do.
@@ -270,7 +276,7 @@ A `Database.Failure` is about one row, which keeps it, so an app can show it bes
 
 ```swift
 do {
-    try context.save()
+    try await context.save()
 } catch is Database.Failure {
     let stuck: [Note.ID: Database.Failure] = context.failures(of: Note.self)
 }

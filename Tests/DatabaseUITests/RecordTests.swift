@@ -72,11 +72,11 @@ import Testing
     let database: Database
     let context: Database.Context
 
-    init() throws {
+    init() async throws {
         database = try Database()
         context = database.mainContext
         context.insert([Note(id: 1, title: "One"), Note(id: 2, title: "Two")])
-        try context.save()
+        try await context.save()
     }
 
     private func note(_ id: Int) -> Note? { context.fetch(Note.self, id: id) }

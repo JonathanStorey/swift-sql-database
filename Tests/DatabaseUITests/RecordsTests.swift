@@ -31,11 +31,11 @@ import Testing
     let database: Database
     let context: Database.Context
 
-    init() throws {
+    init() async throws {
         database = try Database()
         context = database.mainContext
         context.insert((1...6).map { (id: Int) -> Note in Note(id: id, title: "\(id)") })
-        try context.save()
+        try await context.save()
     }
 
     private func window(_ view: some View) -> NSWindow {
