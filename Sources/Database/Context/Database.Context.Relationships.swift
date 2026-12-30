@@ -251,7 +251,7 @@ extension Database.Context {
     ///
     /// It traps as ``insert(_:)`` and ``fetch(_:including:)`` do, and when the value `reference` belongs to was not inserted or fetched first.
     public func insert<Target: Codable & Identifiable>(_ target: Target, into reference: @autoclosure () -> Target?) where Target.ID: Codable {
-        relate([target], at: Database.Relationship.Scope.place(of: reference))
+        relate([target], at: Database.Relationship.Scope.place(of: reference, sample: target))
     }
 
     /// Adds `target` to the values `references` refers to, after the others, as a draft until ``save()``. One it refers to
@@ -279,7 +279,7 @@ extension Database.Context {
     ///
     ///     context.remove(ann, from: book.author)
     public func remove<Target: Codable & Identifiable>(_ target: Target, from reference: @autoclosure () -> Target?) where Target.ID: Codable {
-        unrelate([target], at: Database.Relationship.Scope.place(of: reference))
+        unrelate([target], at: Database.Relationship.Scope.place(of: reference, sample: target))
     }
 
     /// Takes `target` out of the values `references` refers to, as a draft until ``save()``, if it is one now. Neither value
