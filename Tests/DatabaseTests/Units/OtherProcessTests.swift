@@ -210,7 +210,8 @@ import Testing
             }
         }
         #expect(failures.withLock { (failures: inout [String]) -> [String] in failures }.isEmpty)
-        #expect(databases[0].mainContext.fetch(Note.self).map(\.title) == ["299", "299"])
+        // An optimized build may let go of them before the fetch is done.
+        withExtendedLifetime(databases) { #expect(databases[0].mainContext.fetch(Note.self).map(\.title) == ["299", "299"]) }
     }
 
     /// An app and its extension that start together both make the file.

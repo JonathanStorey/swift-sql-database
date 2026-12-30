@@ -26,16 +26,22 @@ extension Database.Context {
     func notify<Value>(_ keyPath: KeyPath<Database.Context, Value>) { registrar.withMutation(of: self, keyPath: keyPath) {} }
 
     /// Has whoever reads now told of the next edit of the value at `end`, even when there is no such value yet.
-    func register(_ end: Database.Relationship.End) { registrar.access(self, keyPath: \.[end]) }
+    func register(_ end: Database.Relationship.End) { registrar.access(self, keyPath: \.[.value(end)]) }
 
     /// Has whoever reads now told as an edit changes what `query` shows.
-    func register(_ query: Query) { registrar.access(self, keyPath: \.[query]) }
+    func register(_ query: Query) { registrar.access(self, keyPath: \.[.list(query)]) }
 
-    /// What the observers of one value track, for its key path alone. It takes the type and the id as one argument, because a key path with
-    /// two gets slower to track with every value tracked.
-    private subscript(end: Database.Relationship.End) -> Void { () }
-    /// As that, what the observers of one list or count track.
-    private subscript(query: Query) -> Void { () }
+    /// What the observers of one value, or of one list or count, track, for its key path alone. It takes one argument, because a key path
+    /// with two gets slower to track with every value tracked.
+    ///
+    /// It must stay the only such subscript. In an app built for release, Apple's linker merges two with the same body into one function, and
+    /// Swift tells their key paths apart by its address alone. It then reads the argument of one as that of the other, which crashes.
+    private subscript(observed: Observed) -> Void { () }
+
+    private enum Observed: Hashable {
+        case value(Database.Relationship.End)
+        case list(Query)
+    }
 
     /// Whether a view may be reading while this runs: off the main thread, for a context that it reads. A view is told only of what changes
     /// after its `body` ends, so what changes before is told again on the main thread's next turn. One that only other threads use, as for
@@ -46,8 +52,8 @@ extension Database.Context {
     private func notify(hasTurned: Bool, isCounted: Bool, values: [Database.Relationship.End], queries: [Query]) {
         if hasTurned { notify(\.hasChanges) }
         if isCounted { notify(\.count) }
-        for value: Database.Relationship.End in values { notify(\.[value]) }
-        for query: Query in queries { notify(\.[query]) }
+        for value: Database.Relationship.End in values { notify(\.[.value(value)]) }
+        for query: Query in queries { notify(\.[.list(query)]) }
     }
 
     /// Changes the drafts with `body`, and then tells those who read what changed: the values it returns, and with `isCounted` how many
