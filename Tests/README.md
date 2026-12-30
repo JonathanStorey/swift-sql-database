@@ -19,6 +19,13 @@ BENCHMARK_MEMORY=1 swift test -c release -Xswiftc -enable-testing --filter strea
 
 CI runs all four on Linux, the last three on one release build.
 
+An optimized build for Apple's platforms can crash where no other does, so run what observes there before a release. It is no test of
+the messages of traps, which an optimized build leaves out:
+
+```sh
+swift test -c release -Xswiftc -enable-testing --skip TrapTests
+```
+
 ## Environment
 
 - `BENCHMARK=1`: Turns on the benchmark suites, and replays every scenario many times to time it.

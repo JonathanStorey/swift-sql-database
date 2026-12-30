@@ -69,6 +69,19 @@ import Testing
         #expect(reads[0].isTold && !here.isTold)
     }
 
+    /// As a page of many does, which once crashed in optimized builds alone, for Apple's platforms. Run it with `-c release` there.
+    @Test func aViewReadsManyValuesAndLists() throws {
+        let page: Watch = try Watch {
+            for index: Int in 0..<100 {
+                _ = context.fetch(Note.self, id: "n\(index)")
+                _ = context.fetch(Note.self, limit: index + 1)
+            }
+        }
+        #expect(!page.isTold)
+        context.insert(Note(id: "n1", title: "Edited"))
+        #expect(page.isTold)
+    }
+
     /// Of a value more or less, however it came to be a draft, and a list of an edit too.
     @Test func listsAndCountsAreToldOfNewAndDeletedValues() throws {
         let edits: [(edit: () -> Void, isTold: Bool)] = [
