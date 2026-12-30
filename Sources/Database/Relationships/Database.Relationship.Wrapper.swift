@@ -224,7 +224,7 @@ extension Database.Relationship {
         var read: [any Wrapper] = []
         /// The context each of them reads what it refers to now through, or nil when they are only named.
         private(set) var reader: Database.Context?
-        /// What each that refers to many reads instead, an array of its `Target`.
+        /// What each reads instead, an array of its `Target`, of which one that refers to one value reads the first.
         private var samples: Any?
         /// What the last of them read: through ``reader`` a `Target` or nil, or an array of them, kept so that no other takes its ``storage``.
         private(set) var last: Any?
@@ -255,7 +255,7 @@ extension Database.Relationship {
             self.reader = reader
         }
 
-        /// For naming one that refers to many as if it referred to `values`.
+        /// For naming one as if it referred to `values`.
         convenience init<Target>(reading values: [Target]) {
             self.init()
             samples = values
@@ -263,10 +263,15 @@ extension Database.Relationship {
 
         /// The relationship `reference` names, such as `book.author`, and what its value's type declares, or nil
         /// when no context has inserted or fetched that value. Traps when it is not exactly one relationship.
-        static func place<Target>(of reference: () -> Target?) -> (place: Database.Relationship.Place, relationships: Database.Relationship.Properties)? {
+        ///
+        /// Of none, `team.lead?.mentor` reads only the lead, and where both are a `Person` that is what `team.lead` reads too. Only when it
+        /// refers to a `sample` does it go on, and `book.author ?? book.editor` only when it does not, so it is read as each.
+        static func place<Target>(of reference: () -> Target?, sample: Target) -> (place: Database.Relationship.Place, relationships: Database.Relationship.Properties)? {
             let scope: Scope = Scope()
             _ = scope.name(reference)
-            return scope.place(as: Target?.self)
+            let further: Scope = Scope(reading: [sample])
+            _ = further.name(reference)
+            return (further.read.count > 1 ? further : scope).place(as: Target?.self)
         }
 
         /// As ``place(of:)`` of one value, for one that refers to many, such as `book.tags`. In debug builds, a `sample` of what it can refer
@@ -306,7 +311,7 @@ extension Database.Relationship {
         func read<Target>(_ reference: Reference<Target>) -> Target? {
             goOn(to: reference)
             // Decoding has the context locked.
-            guard let reader else { return (reference.included ?? (isDecoding ? nil : reference.live))?.first }
+            guard let reader else { return (samples as? [Target] ?? reference.included ?? (isDecoding ? nil : reference.live))?.first }
             let value: Target? = reader.values(of: reference, areLive: false).first
             last = value
             isStopped = value == nil

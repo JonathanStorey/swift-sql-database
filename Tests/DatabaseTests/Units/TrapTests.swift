@@ -95,6 +95,64 @@ import Testing
         Self.check(live, says: "reads 2 relationships")
     }
 
+    struct Person: Codable, Identifiable {
+        var id: Int
+        @Reference var mentor: Person?
+    }
+
+    struct Team: Codable, Identifiable {
+        var id: Int
+        @Reference var lead: Person?
+        @Reference var deputy: Person?
+    }
+
+    /// A context with a team, which has the person with id 1 as its lead when it `hasLead`.
+    static func team(hasLead: Bool) throws -> (context: Database.Context, team: Team) {
+        let context: Database.Context = Database.Context(try Database())
+        let team: Team = Team(id: 1)
+        context.insert(team)
+        if hasLead { context.insert(Person(id: 1), into: team.lead) }
+        return (context, team)
+    }
+
+    /// A lead's mentor is of the lead's own type, so nothing but the steps tells the two apart.
+    @Test func namingARelationshipThroughOneOfItsOwnType() async throws {
+        let inserted: ExitTest.Result? = await #expect(processExitsWith: .failure, observing: [\.standardErrorContent]) {
+            let (context, team): (Database.Context, Team) = try TrapTests.team(hasLead: true)
+            context.insert(Person(id: 2), into: team.lead?.mentor)
+        }
+        Self.check(inserted, says: "reads 2 relationships")
+        let insertedWithoutLead: ExitTest.Result? = await #expect(processExitsWith: .failure, observing: [\.standardErrorContent]) {
+            let (context, team): (Database.Context, Team) = try TrapTests.team(hasLead: false)
+            context.insert(Person(id: 2), into: team.lead?.mentor)
+        }
+        Self.check(insertedWithoutLead, says: "reads 2 relationships")
+        let removed: ExitTest.Result? = await #expect(processExitsWith: .failure, observing: [\.standardErrorContent]) {
+            let (context, team): (Database.Context, Team) = try TrapTests.team(hasLead: true)
+            context.remove(Person(id: 1), from: team.lead?.mentor)
+        }
+        Self.check(removed, says: "reads 2 relationships")
+        let either: ExitTest.Result? = await #expect(processExitsWith: .failure, observing: [\.standardErrorContent]) {
+            let (context, team): (Database.Context, Team) = try TrapTests.team(hasLead: true)
+            context.insert(Person(id: 2), into: team.lead ?? team.deputy)
+        }
+        Self.check(either, says: "reads 2 relationships")
+    }
+
+    /// One step at a time, each is its own.
+    @Test func aRelationshipToOneOfItsOwnType() throws {
+        let (context, team): (Database.Context, Team) = try Self.team(hasLead: true)
+        // Fetched first each time, as a macro would evaluate what each fetch is only to name.
+        let found: Person? = context.fetch(team.lead)
+        let lead: Person = try #require(found)
+        context.insert(Person(id: 2), into: lead.mentor)
+        let mentored: (lead: Int?, mentor: Int?) = (context.fetch(team.lead)?.id, context.fetch(team.lead?.mentor)?.id)
+        #expect(mentored == (1, 2))
+        context.remove(Person(id: 2), from: lead.mentor)
+        let alone: (lead: Int?, mentor: Int?) = (context.fetch(team.lead)?.id, context.fetch(team.lead?.mentor)?.id)
+        #expect(alone == (1, nil))
+    }
+
     @Test func fetchingThroughReferencesToMany() async throws {
         let result: ExitTest.Result? = await #expect(processExitsWith: .failure, observing: [\.standardErrorContent]) {
             let context: Database.Context = Database.Context(try Database())
