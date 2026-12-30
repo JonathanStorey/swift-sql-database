@@ -445,7 +445,7 @@ extension Database.Context {
 
     /// How a fetch reads the container: its predicate, spelled for that, the container's table as `shown`, and the test of its rows.
     ///
-    /// A page that walks an index in its order may go through nearly the whole table before it is full. It stops after `steps` of
+    /// A page that walks an index in its order may go through nearly the whole table before it is full, when a predicate selects few. It stops after `steps` of
     /// SQLite's own, and what is left of it is read from the table. It `isFar`, and indexes on the sides of its `||` would have been
     /// quicker, once it went through more than `most` values.
     typealias Way = (predicate: PredicateSQL?, source: String, test: String, steps: Int32?, most: Int64?)
@@ -518,9 +518,13 @@ extension Database.Context {
                 if !isListed { predicate = walking.testingEach }
             }
             if isPage {
+                // Every value is one of the page, so there are none to go past.
+                if predicate == nil { return indexed(nil) }
                 // Drafts and settled rows are read whole before the first, which says nothing of how far the walk went.
                 // Testing a relationship of each takes more.
                 var steps: Double = all * (predicate?.choices.isEmpty ?? true ? 1 : 40)
+                // Those of the page itself are no sign of a long way: each takes about 15, and 45 where it may have a draft.
+                steps += min(Double(limit), all) * (drafts.changed.contains(table) || drafts.settled.contains(table) ? 60 : 20)
                 if drafts.changed.contains(table) { steps += try rows(#"main."\#(table)""#) * 40 }
                 if drafts.settled.contains(table) { steps += try rows(#"temp."\#(table).settled""#) * 40 }
                 return indexed(predicate, steps: Int32(clamping: Int64(steps) + 1_000), most: selected?.walking == nil || drafts.changed.contains(table) || drafts.settled.contains(table) ? nil : most)

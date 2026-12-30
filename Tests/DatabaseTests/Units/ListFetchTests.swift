@@ -557,6 +557,35 @@ import Versioning
         }
     }
 
+    /// However large the page, a walk that finds its values is never given up for sorting the table, which runs a second query.
+    @Test(arguments: [false, true]) func aLargePageWalksItsIndex(isDrafted: Bool) throws {
+        struct Note: Codable, Identifiable {
+            var id: Int
+            var title: String
+            var rank: Int
+        }
+        let database: Database = try Database()
+        let context: Database.Context = Database.Context(database)
+        context.insert((0..<3_000).map { (id: Int) -> Note in Note(id: id, title: "\((id * 7_919) % 3_000)", rank: id % 10) })
+        try context.save()
+        func fetch(_ predicate: Predicate<Note>?, limit: Int) -> [Note] { context.fetch(Note.self, where: predicate, sortedBy: [SortDescriptor(\.title)], limit: limit) }
+        _ = (fetch(nil, limit: 1), fetch(nil, limit: 2))
+        context.insert(Note(id: 0, title: "0", rank: 0))
+        context.insert(Note(id: 3_000, title: "New", rank: 0))
+        try context.save()
+        if isDrafted { context.insert((0..<50).map { (id: Int) -> Note in Note(id: id, title: "Draft \(id)", rank: 0) }) }
+        let all: [Note] = (0...3_000).compactMap { (id: Int) -> Note? in context.fetch(Note.self, id: id) }.sorted(using: SortDescriptor(\.title))
+        nonisolated(unsafe) let handle: OpaquePointer = context.drafts.connection.withLock { (drafts: inout Database.Connection) -> Int in Int(bitPattern: drafts.handle) }.pointer
+        for (predicate, limits): (Predicate<Note>?, [Int]) in [(nil, [1_000, 2_900, 9_000]), (#Predicate { $0.rank >= 0 }, [1_000, 2_900, 9_000]), (#Predicate { $0.rank < 5 }, [1_000, 1_400])] {
+            for limit: Int in limits {
+                var found: [Int] = []
+                let queries: [String] = try ReadingGrid.statements(on: handle) { found = fetch(predicate, limit: limit).map(\.id) }.filter { (sql: String) -> Bool in sql.contains("ORDER BY") }
+                let expected: [Note] = try all.filter { (note: Note) throws -> Bool in try predicate?.evaluate(note) ?? true }
+                #expect(found == expected.prefix(limit).map(\.id) && queries.count == 1, "\(limit), \(queries.count) queries")
+            }
+        }
+    }
+
     /// A range reads its index only when that finds few, and a page that walks its sort's index too far ends from the table, with the same values.
     /// The score follows the order the items were added in, all of them or each of twenty runs, as dates from as many devices do.
     @Test(arguments: [1, 20]) func manyValuesAreReadFromTheTable(runs: Int) throws {

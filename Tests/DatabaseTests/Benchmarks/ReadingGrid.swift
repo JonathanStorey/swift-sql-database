@@ -304,7 +304,7 @@ import Testing
     }
 }
 
-private extension Int {
+extension Int {
     /// The connection at this address, which leaves its lock as a number.
     var pointer: OpaquePointer { OpaquePointer(bitPattern: self)! }
 }
