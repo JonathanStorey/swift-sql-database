@@ -439,8 +439,21 @@ var body: some View {
 }
 ```
 
-Every reading fetches again, so keep `note.tags` in a constant to use it twice, and count with `context.fetchCount(note.tags)`. They are still
-changed by `context.insert(_:into:)` and `context.remove(_:from:)`. A note fetched any other way reads as before.
+Every reading fetches again, so keep `note.tags` in a constant to use it twice, and count with `context.fetchCount(note.tags)`. A note fetched any other way reads as before.
+
+`$note.tags` is a collection of records, to edit each tag where it is, or to relate and take away tags:
+
+```swift
+List {
+    ForEach($note.tags) { $tag in TextField("Name", text: $tag.name) }
+        .onDelete { $note.tags.remove(atOffsets: $0) }                  // The tag stays in the database.
+    Button("Add") { $note.tags.insert(Tag(name: "New")) }
+}
+```
+
+Each field writes to its tag by id, so what is typed never lands in another as the list changes. Beside `insert(_:)` there are `remove(_:)`,
+`remove(atOffsets:)` and `removeAll()`. The rest is Swift's: a record is not the tag itself, so a filter reads
+`$note.tags.filter { $0.wrappedValue.isPinned }`.
 
 Insert a value before a view edits it: a change to one the context does not have, or no longer has, is ignored.
 
