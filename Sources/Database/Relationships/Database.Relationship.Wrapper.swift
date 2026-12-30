@@ -266,9 +266,11 @@ extension Database.Relationship {
         ///
         /// Of none, `team.lead?.mentor` reads only the lead, and where both are a `Person` that is what `team.lead` reads too. Only when it
         /// refers to a `sample` does it go on, and `book.author ?? book.editor` only when it does not, so it is read as each.
-        static func place<Target>(of reference: () -> Target?, sample: Target) -> (place: Database.Relationship.Place, relationships: Database.Relationship.Properties)? {
-            let scope: Scope = Scope()
+        /// Neither tells whoever reads now of what it refers to, as a live one read here would.
+        static func place<Target>(of reference: () -> Target?, sample: Target?) -> (place: Database.Relationship.Place, relationships: Database.Relationship.Properties)? {
+            let scope: Scope = Scope(reading: [Target]())
             _ = scope.name(reference)
+            guard let sample else { return scope.place(as: Target?.self) }
             let further: Scope = Scope(reading: [sample])
             _ = further.name(reference)
             return (further.read.count > 1 ? further : scope).place(as: Target?.self)
@@ -347,6 +349,19 @@ extension Database.Relationship {
         static func misuse(of type: Any.Type) -> String {
             "The \(type) given is not a relationship itself, such as note.tags. Fetch that, then filter, sort or count what it returns."
         }
+    }
+}
+
+extension Database.Relationship {
+    /// Where the one `@Reference` is that `reference` names, such as `note.author`, for a view to keep, or nil when no context has inserted or
+    /// fetched its value. Traps when it names none, or several.
+    package static func place<Target: Codable & Identifiable>(of reference: () -> Target?) -> Place? where Target.ID: Codable {
+        // A sample tells `team.lead?.mentor` from `team.lead`, but takes long to make.
+        assert({ () -> Bool in
+            _ = Scope.place(of: reference, sample: try? declarations(of: Target.self).value)
+            return true
+        }())
+        return Scope.place(of: reference, sample: nil)?.place
     }
 }
 

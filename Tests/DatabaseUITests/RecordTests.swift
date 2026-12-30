@@ -389,5 +389,150 @@ import Testing
         try await update(window) { fields(window.contentView).map(\.stringValue) == ["A", "B"] }
         #expect(fields(window.contentView).map(\.stringValue) == ["A", "B"])
     }
+
+    /// A note's author, if it has one, in a view that links and unlinks it.
+    struct AuthorSection: View {
+        final class Log {
+            var pages: Int = 0
+            var sections: Int = 0
+            var name: Binding<String>?
+            var link: (Author?) -> Void = { _ in }
+            /// Whether `$author == nil` says there is none, as the last run of the view had it.
+            var isNone: Bool?
+        }
+
+        @Record var author: Author?
+        let log: Log
+
+        var body: some View {
+            let _: Void = {
+                log.sections += 1
+                log.link = { (new: Author?) -> Void in author = new }
+                log.isNone = $author == nil
+            }()
+            if $author != nil {
+                let _: Void = { log.name = $author.name }()
+                TextField("Author", text: $author.name)
+                TextField("City", text: .constant(author?.city?.name ?? "None"))
+            } else {
+                TextField("Author", text: .constant("Nobody"))
+            }
+        }
+    }
+
+    struct AuthorPage: View {
+        @Record var note: Note
+        let log: AuthorSection.Log
+
+        var body: some View {
+            let _: Void = { log.pages += 1 }()
+            VStack {
+                TextField("Title", text: $note.title)
+                AuthorSection(author: note.author, log: log)
+            }
+        }
+    }
+
+    /// Shows the author of the note it is told to.
+    struct AuthorSwitcher: View {
+        @Environment(Database.Context.self) private var context
+        let choice: Switcher.Choice
+        let log: AuthorSection.Log
+        var body: some View { if let note: Note = context.fetch(Note.self, id: choice.id) { AuthorPage(note: note, log: log) } }
+    }
+
+    @Test func aViewLinksAndUnlinksAnAuthor() async throws {
+        let log: AuthorSection.Log = AuthorSection.Log()
+        let choice: Switcher.Choice = Switcher.Choice()
+        let window: NSWindow = window(AuthorSwitcher(choice: choice, log: log))
+        defer { window.close() }
+        func shows(_ texts: String..., sourceLocation: SourceLocation = #_sourceLocation) async throws {
+            try await update(window) { fields(window.contentView).map(\.stringValue) == texts }
+            #expect(fields(window.contentView).map(\.stringValue) == texts, sourceLocation: sourceLocation)
+        }
+        try await shows("One", "Nobody")
+        #expect(log.isNone == true)
+        log.link(Author(id: 1, name: "Ann"))
+        try await shows("One", "Ann", "None")
+        #expect(log.isNone == false)
+
+        // Typed, which runs the author's view alone, edited elsewhere, and with a relationship of its own.
+        log.pages = 0
+        log.name?.wrappedValue = "Ann B"
+        try await shows("One", "Ann B", "None")
+        #expect(log.pages == 0)
+        context.insert(Author(id: 1, name: "Edited"))
+        let edited: Author = try #require(context.fetch(Author.self, id: 1))
+        context.insert(City(id: 1, name: "Bath"), into: edited.city)
+        try await shows("One", "Edited", "Bath")
+
+        // Another note, which has none yet, and back.
+        choice.id = 2
+        try await shows("Two", "Nobody")
+        log.link(Author(id: 2, name: "Bob"))
+        try await shows("Two", "Bob", "None")
+        choice.id = 1
+        try await shows("One", "Edited", "Bath")
+        log.link(nil)
+        try await shows("One", "Nobody")
+        #expect(context.fetchCount(Author.self) == 2)
+        choice.id = 2
+        try await shows("Two", "Bob", "None")
+
+        // Nothing comes to a note that is gone.
+        context.delete(Note.self, id: 2)
+        log.link(Author(id: 3))
+        #expect(context.fetch(Author.self, id: 3) == nil && note(2) == nil)
+    }
+
+    /// Without a view of its own.
+    struct InlineAuthor: View {
+        @Record var note: Note
+        let log: AuthorSection.Log
+
+        var body: some View {
+            let _: Void = {
+                log.sections += 1
+                log.link = { (new: Author?) -> Void in $note.author = new.map(Record.init(wrappedValue:)) }
+            }()
+            if let $author = $note.author {
+                let _: Void = { log.name = $author.name }()
+                TextField("Author", text: $author.name)
+            }
+        }
+    }
+
+    @Test func aNoteHandsOutTheRecordOfItsAuthor() async throws {
+        let log: AuthorSection.Log = AuthorSection.Log()
+        let window: NSWindow = window(InlineAuthor(note: try #require(note(1)), log: log))
+        defer { window.close() }
+        try await update(window) { log.sections > 0 }
+        log.link(Author(id: 1, name: "Ann"))
+        try await update(window) { fields(window.contentView).map(\.stringValue) == ["Ann"] }
+        #expect(fields(window.contentView).map(\.stringValue) == ["Ann"])
+        // Edited elsewhere and typed, then another, which the old binding does not write to.
+        context.insert(Author(id: 1, name: "Edited"))
+        try await update(window) { fields(window.contentView).map(\.stringValue) == ["Edited"] }
+        #expect(fields(window.contentView).map(\.stringValue) == ["Edited"])
+        let first: Binding<String> = try #require(log.name)
+        first.wrappedValue = "Typed"
+        try await update(window) { fields(window.contentView).map(\.stringValue) == ["Typed"] }
+        #expect(fields(window.contentView).map(\.stringValue) == ["Typed"])
+        log.link(Author(id: 2, name: "Bob"))
+        try await update(window) { fields(window.contentView).map(\.stringValue) == ["Bob"] }
+        first.wrappedValue = "Late"
+        #expect(fields(window.contentView).map(\.stringValue) == ["Bob"] && context.fetch(Author.self, id: 2)?.name == "Bob")
+
+        // One it has already is linked as it is now, not as given.
+        log.link(Author(id: 1, name: "Old copy"))
+        try await update(window) { fields(window.contentView).map(\.stringValue) == ["Late"] }
+        #expect(fields(window.contentView).map(\.stringValue) == ["Late"])
+        log.link(nil)
+        try await update(window) { fields(window.contentView).isEmpty }
+        #expect(fields(window.contentView).isEmpty && context.fetchCount(Author.self) == 2)
+        context.delete(Note.self, id: 1)
+        log.link(Author(id: 3))
+        #expect(context.fetch(Author.self, id: 3) == nil)
+    }
 }
 #endif

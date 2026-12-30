@@ -139,6 +139,32 @@ import Testing
         Self.check(either, says: "reads 2 relationships")
     }
 
+    /// What an optional `@Record` is made with, whose author would be nobody's.
+    @Test func placingWhatIsNoRelationship() async throws {
+        let none: ExitTest.Result? = await #expect(processExitsWith: .failure, observing: [\.standardErrorContent]) {
+            _ = Database.Relationship.place { () -> Person? in nil }
+        }
+        Self.check(none, says: "is not a @Reference")
+        let fetched: ExitTest.Result? = await #expect(processExitsWith: .failure, observing: [\.standardErrorContent]) {
+            let (context, team): (Database.Context, Team) = try TrapTests.team(hasLead: true)
+            let lead: Person? = context.fetch(team.lead)
+            _ = Database.Relationship.place { () -> Person? in lead }
+        }
+        Self.check(fetched, says: "is not a @Reference")
+        // Through another of its type, whether that refers to one or not.
+        let further: ExitTest.Result? = await #expect(processExitsWith: .failure, observing: [\.standardErrorContent]) {
+            let (context, team): (Database.Context, Team) = try TrapTests.team(hasLead: false)
+            withExtendedLifetime(context) { () -> Void in _ = Database.Relationship.place { () -> Person? in team.lead?.mentor } }
+        }
+        Self.check(further, says: "reads 2 relationships")
+        let live: ExitTest.Result? = await #expect(processExitsWith: .failure, observing: [\.standardErrorContent]) {
+            let (context, team): (Database.Context, Team) = try TrapTests.team(hasLead: true)
+            let live: Team? = context.fetch(Team.self, live: team.id)
+            _ = Database.Relationship.place { () -> Person? in live?.lead?.mentor }
+        }
+        Self.check(live, says: "reads 2 relationships")
+    }
+
     /// One step at a time, each is its own.
     @Test func aRelationshipToOneOfItsOwnType() throws {
         let (context, team): (Database.Context, Team) = try Self.team(hasLead: true)

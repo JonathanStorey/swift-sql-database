@@ -155,10 +155,10 @@ extension Database.Relationship {
     }
 
     /// The other side of a relationship: the property, the table of the type it is in, and whether it refers to one value.
-    typealias Side = (type: String, property: String, isToOne: Bool)
+    package typealias Side = (type: String, property: String, isToOne: Bool)
 
     /// Where a lookup starts: a value's id as text, and the property of it that names the relationship.
-    typealias Place = (id: String, side: Side)
+    package typealias Place = (id: String, side: Side)
 }
 
 /// Two versions of one relationship differ only in when it was made, so the later one wins, as the last device to add it

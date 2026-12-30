@@ -441,6 +441,30 @@ var body: some View {
 
 Every reading fetches again, so keep `note.tags` in a constant to use it twice, and count with `context.fetchCount(note.tags)`. A note fetched any other way reads as before.
 
+They are read-only, and `$` is what edits them. `$note.author` is a record too, or nil when there is no author:
+
+```swift
+struct NoteEditor: View {
+    @Record var note: Note
+
+    var body: some View {
+        TextField("Title", text: $note.title)
+        if let $author = $note.author {
+            TextField("Author", text: $author.name)
+            Button("Remove") { $note.author = nil }                         // Deletes no author, unless by `.deleteOrphans`.
+        }
+    }
+}
+```
+
+What `$` gives depends on the property:
+
+```swift
+$note.title     // Binding<String>, as the note stores it
+$note.author    // Record<Author>?, a @Reference
+$note.tags      // Record<Tag>.Collection, a @References
+```
+
 `$note.tags` is a collection of records, to edit each tag where it is, or to relate and take away tags:
 
 ```swift
@@ -455,6 +479,30 @@ Each field writes to its tag by id, so what is typed never lands in another as t
 `remove(atOffsets:)` and `removeAll()`. The rest is Swift's: a record is not the tag itself, so a filter reads
 `$note.tags.filter { $0.wrappedValue.isPinned }`. A keystroke runs the row it is typed in alone, unless the `body`
 around it reads the tags too, as that filter does.
+
+A view that does not know the note takes an optional `@Record`, and is given the `@Reference`. It can link an author as well:
+
+```swift
+struct AuthorSection: View {
+    @Record var author: Author?
+
+    var body: some View {
+        if $author != nil {
+            TextField("Name", text: $author.name)
+            Button("Remove") { author = nil }
+        } else {
+            Button("Add") { author = Author() }                             // Inserted, and linked to the note.
+        }
+    }
+}
+
+AuthorSection(author: note.author)
+```
+
+`$author.name` stops the app when there is no author, so check first. `if let $author = Record($author)` has the compiler ask for that.
+
+Give it the property itself: nothing says whose author `nil` is, or one fetched before, so both stop the app as the view is made, as does
+`note.author?.city`.
 
 Insert a value before a view edits it: a change to one the context does not have, or no longer has, is ignored.
 

@@ -1,7 +1,7 @@
 import Database
 public import Foundation
 
-extension Record {
+extension Record where Value: Codable & Identifiable, Value.ID: Codable {
     /// The records of a list, each read and written by its id, such as those of `$note.tags`:
     ///
     ///     @Record var note: Note
@@ -53,7 +53,7 @@ extension Record {
     /// The records of the values that the `@References` property `keyPath` names refers to, in the order they were added. An array
     /// the value stores itself is a `Binding`, as any other property of it.
     @_disfavoredOverload
-    public subscript<Target>(dynamicMember keyPath: KeyPath<Value, [Target]>) -> Record<Target>.Collection {
+    public subscript<Target: Codable & Identifiable>(dynamicMember keyPath: KeyPath<Value, [Target]>) -> Record<Target>.Collection where Target.ID: Codable {
         let context: Database.Context = context
         // As for an edit, nothing is added to a value the context does not have.
         let value: Value = wrappedValue
