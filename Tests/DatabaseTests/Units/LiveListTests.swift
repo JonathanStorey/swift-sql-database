@@ -78,6 +78,11 @@ import Testing
             ("no author", { () -> [String] in context.fetch(Book.self, where: #Predicate { $0.author == nil }, sortedBy: [SortDescriptor(\.id)]).map(text) }),
             ("tagged and done", { () -> [String] in context.fetch(Book.self, where: #Predicate { $0.isDone && $0.tags.contains(x) }, sortedBy: [SortDescriptor(\.id)]).map(text) }),
             ("authors of a done book", { () -> [String] in context.fetch(Author.self, where: #Predicate { $0.books.contains { $0.isDone } }, sortedBy: [SortDescriptor(\.id)]).map { (author: Author) -> String in "\(author.id) \(author.name) \(author.city)" } }),
+            // As `@Records` reads them, whose relationships are read as its view reads them.
+            ("live, 5", { () -> [String] in context.fetch(live: Book.self, where: #Predicate { !$0.isDone }, sortedBy: [SortDescriptor(\.rank)], limit: 5).map(text) }),
+            ("live", { () -> [String] in context.fetch(live: Book.self, where: nil, sortedBy: [SortDescriptor(\.title, comparator: .lexical), SortDescriptor(\.id)], limit: nil).map(text) }),
+            ("listed, 5", { () -> [String] in context.fetch(listing: Book.self, where: #Predicate { !$0.isDone }, sortedBy: [SortDescriptor(\.rank)], limit: 5).map { "\($0.id)" } }),
+            ("listed", { () -> [String] in context.fetch(listing: Book.self, where: nil, sortedBy: [SortDescriptor(\.title, comparator: .lexical), SortDescriptor(\.id)], limit: nil).map { "\($0.id)" } }),
             ("count of done", { () -> [String] in ["\(context.fetchCount(Book.self, where: #Predicate { $0.isDone }))"] }),
             ("count by Ann", { () -> [String] in ["\(context.fetchCount(Book.self, where: #Predicate { $0.author?.name == "Ann" }))"] }),
         ]
@@ -195,6 +200,79 @@ import Testing
         }
         context.insert(Tag(id: "Another type"))
         #expect(kept == 1)
+    }
+
+    /// As `$notes` lists them, for rows that each read their own: told of what the list holds and in what order, and of nothing else.
+    @Test func aListOfRowsIsToldOfTheirOrderAlone() throws {
+        context.insert((0..<20).map { (id: Int) -> Book in Book(id: id, title: "Title \(id)", rank: id * 10) })
+        try context.save()
+        func ids() -> [Int] { context.fetch(listing: Book.self, where: #Predicate { !$0.isDone }, sortedBy: [SortDescriptor(\.rank)], limit: 5).map(\.id) }
+        // The same query, followed in full.
+        func ranks() -> [Int] { context.fetch(live: Book.self, where: #Predicate { !$0.isDone }, sortedBy: [SortDescriptor(\.rank)], limit: 5).map(\.rank) }
+        // From the first fetch on, as a view may read it once before the first keystroke.
+        let steps: [(book: Book, isTold: Bool, ids: [Int])] = [
+            (book: Book(id: 3, title: "Typed", rank: 30), isTold: false, ids: [0, 1, 2, 3, 4]),
+            (book: Book(id: 3, title: "Typed", rank: 31), isTold: false, ids: [0, 1, 2, 3, 4]),
+            (book: Book(id: 3, title: "Typed", rank: 15), isTold: true, ids: [0, 1, 3, 2, 4]),
+            (book: Book(id: 9, title: "Enters", rank: 5), isTold: true, ids: [0, 9, 1, 3, 2]),
+            (book: Book(id: 9, title: "Leaves", rank: 5, isDone: true), isTold: true, ids: [0, 1, 3, 2, 4]),
+        ]
+        for (index, step): (Int, (book: Book, isTold: Bool, ids: [Int])) in steps.enumerated() {
+            let (watch, other): (Watch, Watch) = try (Watch { _ = ids() }, Watch { _ = ranks() })
+            context.insert(step.book)
+            #expect(watch.isTold == step.isTold && other.isTold, "Step \(index)")
+            #expect(ids() == step.ids, "Step \(index)")
+        }
+    }
+
+    /// However long someone types in one row, as long as the view is there and shows that list.
+    @Test func aViewsListIsFollowedForAsLongAsItIsShown() throws {
+        context.insert((0..<20).map { (id: Int) -> Book in Book(id: id, title: "Title \(id)", rank: id * 10) })
+        func ids(_ limit: Int, reader: Database.Context.Reader?) { _ = context.fetch(listing: Book.self, where: nil, sortedBy: [SortDescriptor(\.rank)], limit: limit, reader: reader) }
+        /// The edits until who read `limit` is told, 100 at most.
+        func edits(_ limit: Int, reader: Database.Context.Reader?) throws -> Int {
+            let watch: Watch = try Watch { ids(limit, reader: reader) }
+            return (1...100).first { (count: Int) -> Bool in
+                context.insert(Book(id: 1, title: "\(limit) \(count)", rank: 10))
+                return watch.isTold
+            } ?? 100
+        }
+        let (reader, other): (Database.Context.Reader, Database.Context.Reader) = (Database.Context.Reader(), Database.Context.Reader())
+        #expect(try edits(5, reader: reader) == 100 && kept == 1)
+        // Two views show it, and one goes on to another.
+        ids(5, reader: other)
+        #expect(try edits(6, reader: reader) == 100 && kept == 2)
+        let watch: Watch = try Watch { ids(5, reader: nil) }
+        ids(6, reader: other)
+        for count: Int in 0..<40 { context.insert(Book(id: 1, title: "\(count)", rank: 10)) }
+        #expect(watch.isTold && kept == 1)
+        // None at all.
+        #expect(try edits(7, reader: nil) == 16)
+        withExtendedLifetime((reader, other)) {}
+    }
+
+    /// As `@Records` reads them, from the query and from what the context keeps of an edited one.
+    @Test func aLiveListReadsRelationships() throws {
+        context.insert([Book(id: 1, title: "One"), Book(id: 2, title: "Two")])
+        let one: Book = try #require(context.fetch(Book.self, id: 1))
+        context.insert(Author(id: 1, name: "Ann", city: "Bath"), into: one.author)
+        func names() -> [String?] { context.fetch(live: Book.self, where: nil, sortedBy: [SortDescriptor(\.id)], limit: nil).map { (book: Book) -> String? in book.author?.name } }
+        for title: String in ["O", "On", "One"] {
+            #expect(names() == ["Ann", nil])
+            context.insert(Book(id: 1, title: title))
+        }
+        #expect(names() == ["Ann", nil])
+        // A plain fetch of the same query reads as before.
+        #expect(context.fetch(Book.self, sortedBy: [SortDescriptor(\.id)]).allSatisfy { (book: Book) -> Bool in book.author == nil })
+        let watch: Watch = try Watch { _ = names() }
+        context.insert(Author(id: 1, name: "Ann B", city: "Bath"))
+        #expect(watch.isTold && names() == ["Ann B", nil])
+    }
+
+    @Test func queriesAreEqualThatAskTheSame() {
+        func query(_ title: String, limit: Int? = 5) -> AnyHashable { context.query(Book.self, where: #Predicate { $0.title == title }, sortedBy: [SortDescriptor(\.rank)], limit: limit) }
+        #expect(query("a") == query("a") && query("a") != query("b") && query("a") != query("a", limit: 6))
+        #expect(query("a") != context.query(Book.self, where: nil, sortedBy: [SortDescriptor(\.rank)], limit: 5))
     }
 
     /// The first edit of a value tells, as nothing knows whether it was counted.
