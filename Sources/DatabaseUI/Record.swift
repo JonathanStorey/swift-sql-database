@@ -24,17 +24,30 @@ public import SwiftUI
 ///     ForEach(note.tags) { (tag: Tag) in Text(tag.name) }
 ///
 /// Each reading of `note.tags` fetches them, so keep them in a constant to use them twice, and count them by
-/// `context.fetchCount(note.tags)`, which decodes none. They stay read-only. `$note.tags` is a ``Collection`` of
-/// records, to edit each tag, or to add and remove some.
+/// `context.fetchCount(note.tags)`, which decodes none. They stay read-only, and `$` is what edits them. `$note.author` is a record too, or nil
+/// when there is no author, and setting it to nil unlinks the one there is. `$note.tags` is a ``Collection`` of records, to edit each tag,
+/// or to add and remove some:
 ///
-/// An optional one is given a `@Reference`, and is what that refers to now. The view updates as the note gets another author or none, and
-/// it can link and unlink one:
+///     if let $author = $note.author {
+///         TextField("Name", text: $author.name)
+///         Button("Remove") { $note.author = nil }
+///     }
+///     ForEach($note.tags) { $tag in TextField("Tag", text: $tag.name) }
+///
+/// What `$` gives depends on the property:
+///
+///     $note.title     // Binding<String>, as the note stores it
+///     $note.author    // Record<Author>?, a @Reference
+///     $note.tags      // Record<Tag>.Collection, a @References
+///
+/// A view that does not know the note takes an optional, and is given the `@Reference`. It is what that refers to now, and setting it links
+/// another or none:
 ///
 ///     struct AuthorSection: View {
 ///         @Record var author: Author?
 ///
 ///         var body: some View {
-///             if let $author = Record($author) {
+///             if $author != nil {
 ///                 TextField("Name", text: $author.name)
 ///                 Button("Remove") { author = nil }
 ///             } else {
@@ -44,6 +57,8 @@ public import SwiftUI
 ///     }
 ///
 ///     AuthorSection(author: note.author)
+///
+/// `$author.name` traps when there is no author, so check first, or have the compiler ask for it: `if let $author = Record($author)`.
 ///
 /// Give it the property itself, as `context.fetch(_:)` takes one. With anything else, such as nil, an author fetched before or
 /// `note.author?.city`, it traps, as nothing says whose author it is.
@@ -133,9 +148,10 @@ private enum Referred<Target: Codable & Identifiable>: Source where Target.ID: C
 extension Record: Identifiable where Value: Codable & Identifiable, Value.ID: Codable {
     /// The record of the value `record` refers to now, or nil when it refers to none, as `Binding` has one of an optional:
     ///
-    ///     if let $author = Record($note.author) { TextField("Author", text: $author.name) }
+    ///     if let $author = Record($author) { TextField("Name", text: $author.name) }
     public init?(_ record: Record<Value?>) {
-        guard let value: Value = record.wrappedValue else { return nil }
+        // Told only of another or none: what reads this one's properties is told of its edits.
+        guard let place: Database.Relationship.Place = record.place, let value: Value = record.context.fetch(at: place, isFollowed: false) else { return nil }
         self.init(value, in: record.context)
     }
 
@@ -146,11 +162,45 @@ extension Record: Identifiable where Value: Codable & Identifiable, Value.ID: Co
         Binding(get: { wrappedValue[keyPath: keyPath] }, set: { (member: Member) -> Void in wrappedValue[keyPath: keyPath] = member })
     }
 
-    /// The record of what the `@Reference` property `keyPath` names refers to, to link another or none: `$note.author.wrappedValue = nil`. An
-    /// optional the value stores itself is a `Binding`, as any other property of it.
+    /// The record of what the `@Reference` property `keyPath` names refers to now, or nil when it refers to none:
+    ///
+    ///     if let $author = $note.author { TextField("Name", text: $author.name) }
+    ///     Button("Remove") { $note.author = nil }
+    ///
+    /// Set to nil, it refers to none from then on, as by `context.remove(_:from:)`, and set to a record, to the value of that. An optional the
+    /// value stores itself is a `Binding`, as any other property of it.
     @_disfavoredOverload
-    public subscript<Target: Codable & Identifiable>(dynamicMember keyPath: KeyPath<Value, Target?>) -> Record<Target?> where Target.ID: Codable {
+    public subscript<Target: Codable & Identifiable>(dynamicMember keyPath: KeyPath<Value, Target?>) -> Record<Target>? where Target.ID: Codable {
+        get { Record<Target>(reference(keyPath)) }
+        nonmutating set {
+            // Read here, as a record just made has no context, and one handed out may be of an older version.
+            reference(keyPath).wrappedValue = newValue.map { (record: Record<Target>) -> Target in context.fetch(Target.self, live: record.id) ?? record.given }
+        }
+    }
+
+    private func reference<Target: Codable & Identifiable>(_ keyPath: KeyPath<Value, Target?>) -> Record<Target?> where Target.ID: Codable {
         let value: Value = wrappedValue
         return Record<Target?>({ () -> Target? in value[keyPath: keyPath] }, in: context)
+    }
+}
+
+// MARK: - Optional
+
+extension Record {
+    /// Whether it refers to nothing: `$author == nil`. The record itself is always there, to link one.
+    public static func == <Target: Codable & Identifiable>(record: Record, none: _OptionalNilComparisonType) -> Bool where Value == Target?, Target.ID: Codable {
+        Record<Target>(record) == nil
+    }
+
+    /// Whether it refers to a value: `if $author != nil { TextField("Name", text: $author.name) }`.
+    public static func != <Target: Codable & Identifiable>(record: Record, none: _OptionalNilComparisonType) -> Bool where Value == Target?, Target.ID: Codable {
+        Record<Target>(record) != nil
+    }
+
+    /// A binding to the property that `keyPath` names of the value it refers to now, and to that value alone, whatever it refers to later.
+    /// Traps when it refers to none, so check that it is not nil first.
+    public subscript<Target: Codable & Identifiable, Member>(dynamicMember keyPath: WritableKeyPath<Target, Member>) -> Binding<Member> where Value == Target?, Target.ID: Codable {
+        guard let record: Record<Target> = Record<Target>(self) else { preconditionFailure("There is no \(Target.self). Check that it is not nil first.") }
+        return record[dynamicMember: keyPath]
     }
 }

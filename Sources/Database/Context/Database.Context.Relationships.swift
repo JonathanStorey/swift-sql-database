@@ -186,9 +186,10 @@ extension Database.Context {
         }
     }
 
-    /// The value the `@Reference` at `place` refers to now, live as ``fetch(_:live:)`` returns one.
-    package func fetch<Target: Codable & Identifiable>(at place: Database.Relationship.Place) -> Target? where Target.ID: Codable {
-        let values: [Target] = values(at: place)
+    /// The value the `@Reference` at `place` refers to now, live as ``fetch(_:live:)`` returns one. Whoever reads now is told of an edit of it
+    /// when it `isFollowed`, and otherwise only as there is another or none.
+    package func fetch<Target: Codable & Identifiable>(at place: Database.Relationship.Place, isFollowed: Bool = true) -> Target? where Target.ID: Codable {
+        let values: [Target] = values(at: place, isFollowed: isFollowed)
         return values.first
     }
 

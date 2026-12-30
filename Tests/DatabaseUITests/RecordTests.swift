@@ -397,6 +397,8 @@ import Testing
             var sections: Int = 0
             var name: Binding<String>?
             var link: (Author?) -> Void = { _ in }
+            /// Whether `$author == nil` says there is none, as the last run of the view had it.
+            var isNone: Bool?
         }
 
         @Record var author: Author?
@@ -406,8 +408,9 @@ import Testing
             let _: Void = {
                 log.sections += 1
                 log.link = { (new: Author?) -> Void in author = new }
+                log.isNone = $author == nil
             }()
-            if let $author = Record($author) {
+            if $author != nil {
                 let _: Void = { log.name = $author.name }()
                 TextField("Author", text: $author.name)
                 TextField("City", text: .constant(author?.city?.name ?? "None"))
@@ -448,8 +451,10 @@ import Testing
             #expect(fields(window.contentView).map(\.stringValue) == texts, sourceLocation: sourceLocation)
         }
         try await shows("One", "Nobody")
+        #expect(log.isNone == true)
         log.link(Author(id: 1, name: "Ann"))
         try await shows("One", "Ann", "None")
+        #expect(log.isNone == false)
 
         // Typed, which runs the author's view alone, edited elsewhere, and with a relationship of its own.
         log.pages = 0
@@ -488,9 +493,12 @@ import Testing
         var body: some View {
             let _: Void = {
                 log.sections += 1
-                log.link = { (new: Author?) -> Void in $note.author.wrappedValue = new }
+                log.link = { (new: Author?) -> Void in $note.author = new.map(Record.init(wrappedValue:)) }
             }()
-            if let $author = Record($note.author) { TextField("Author", text: $author.name) }
+            if let $author = $note.author {
+                let _: Void = { log.name = $author.name }()
+                TextField("Author", text: $author.name)
+            }
         }
     }
 
@@ -502,9 +510,29 @@ import Testing
         log.link(Author(id: 1, name: "Ann"))
         try await update(window) { fields(window.contentView).map(\.stringValue) == ["Ann"] }
         #expect(fields(window.contentView).map(\.stringValue) == ["Ann"])
+        // Edited elsewhere and typed, then another, which the old binding does not write to.
+        context.insert(Author(id: 1, name: "Edited"))
+        try await update(window) { fields(window.contentView).map(\.stringValue) == ["Edited"] }
+        #expect(fields(window.contentView).map(\.stringValue) == ["Edited"])
+        let first: Binding<String> = try #require(log.name)
+        first.wrappedValue = "Typed"
+        try await update(window) { fields(window.contentView).map(\.stringValue) == ["Typed"] }
+        #expect(fields(window.contentView).map(\.stringValue) == ["Typed"])
+        log.link(Author(id: 2, name: "Bob"))
+        try await update(window) { fields(window.contentView).map(\.stringValue) == ["Bob"] }
+        first.wrappedValue = "Late"
+        #expect(fields(window.contentView).map(\.stringValue) == ["Bob"] && context.fetch(Author.self, id: 2)?.name == "Bob")
+
+        // One it has already is linked as it is now, not as given.
+        log.link(Author(id: 1, name: "Old copy"))
+        try await update(window) { fields(window.contentView).map(\.stringValue) == ["Late"] }
+        #expect(fields(window.contentView).map(\.stringValue) == ["Late"])
         log.link(nil)
         try await update(window) { fields(window.contentView).isEmpty }
-        #expect(fields(window.contentView).isEmpty && context.fetchCount(Author.self) == 1)
+        #expect(fields(window.contentView).isEmpty && context.fetchCount(Author.self) == 2)
+        context.delete(Note.self, id: 1)
+        log.link(Author(id: 3))
+        #expect(context.fetch(Author.self, id: 3) == nil)
     }
 }
 #endif

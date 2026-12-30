@@ -145,6 +145,16 @@ import Testing
     @Test func namingAPlaceReadsNothing() throws {
         let live: Book = try live()
         let place: Database.Relationship.Place = try #require(Database.Relationship.place { () -> Author? in live.author })
+        // Nor is one that only asks whether there is one, until there is another or none.
+        func isAskerTold(by change: () -> Void) throws -> Bool {
+            let watch: Watch = try Watch { _ = context.fetch(at: place, isFollowed: false) as Author? }
+            change()
+            return watch.isTold
+        }
+        #expect(try !isAskerTold { context.insert(Author(id: 1, name: "Edited once")) })
+        #expect(try isAskerTold { context.insert(Author(id: 3), at: place) })
+        #expect(try isAskerTold { context.delete(Author.self, id: 3) })
+        #expect(try isAskerTold { context.insert(Author(id: 1, name: "Ann"), at: place) })
         func told(by change: () -> Void) throws -> [Bool] {
             let parent: Watch = try Watch { _ = Database.Relationship.place { () -> Author? in live.author } }
             let child: Watch = try Watch { _ = context.fetch(at: place) as Author? }
