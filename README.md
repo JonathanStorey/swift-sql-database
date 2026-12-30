@@ -145,6 +145,9 @@ context.removeAll(from: book.tags)                        // The tags stay in th
 try context.save()
 ```
 
+Each of these takes the property itself. Filter or sort what a fetch returns, as in `context.fetch(book.tags).filter { … }`, or fetch the type
+with a predicate, as below. Given `book.tags.filter { … }` they stop the app with the reason.
+
 A fetch can go through one `@Reference` to another property: `context.fetch(note.author?.city)` is nil, and
 `context.fetch(note.author?.books)` empty, when the note has no author.
 

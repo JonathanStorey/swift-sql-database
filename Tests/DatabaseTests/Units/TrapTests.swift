@@ -41,6 +41,15 @@ import Testing
         return (context, book)
     }
 
+    /// A context with a book that has `count` tags.
+    static func tagged(_ count: Int) throws -> (context: Database.Context, book: ReferencesTests.Book) {
+        let context: Database.Context = Database.Context(try Database())
+        let book: ReferencesTests.Book = ReferencesTests.Book(title: "Emma")
+        context.insert(book)
+        context.insert((0..<count).map { (id: Int) -> ReferencesTests.Tag in ReferencesTests.Tag(id: "\(id)") }, into: book.tags)
+        return (context, book)
+    }
+
     /// Checks that `result`'s process said why, in words an app's developer knows.
     static func check(_ result: ExitTest.Result?, says reason: String, _ location: SourceLocation = #_sourceLocation) {
         let output: String = String(decoding: result?.standardErrorContent ?? [], as: UTF8.self)
@@ -93,7 +102,61 @@ import Testing
             context.insert(person)
             _ = context.fetch(person.follows.first?.followers)
         }
-        Self.check(result, says: "goes through a @References property")
+        Self.check(result, says: "is not a relationship itself")
+    }
+
+    /// Whatever is made of a relationship, whether it has values or none.
+    @Test func givingWhatIsMadeOfARelationship() async throws {
+        typealias Book = ReferencesTests.Book
+        typealias Tag = ReferencesTests.Tag
+        let filtered: ExitTest.Result? = await #expect(processExitsWith: .failure, observing: [\.standardErrorContent]) {
+            let (context, book): (Database.Context, Book) = try TrapTests.tagged(0)
+            _ = context.fetch(book.tags.filter { (tag: Tag) -> Bool in tag.id == "0" })
+        }
+        Self.check(filtered, says: "is not a relationship itself")
+        let sorted: ExitTest.Result? = await #expect(processExitsWith: .failure, observing: [\.standardErrorContent]) {
+            let (context, book): (Database.Context, Book) = try TrapTests.tagged(3)
+            _ = context.fetch(book.tags.map { (tag: Tag) -> Tag in tag }.sorted { (left: Tag, right: Tag) -> Bool in left.id > right.id })
+        }
+        Self.check(sorted, says: "is not a relationship itself")
+        let few: ExitTest.Result? = await #expect(processExitsWith: .failure, observing: [\.standardErrorContent]) {
+            let (context, book): (Database.Context, Book) = try TrapTests.tagged(3)
+            _ = context.fetch(Array(book.tags.prefix(2)))
+        }
+        Self.check(few, says: "is not a relationship itself")
+        let first: ExitTest.Result? = await #expect(processExitsWith: .failure, observing: [\.standardErrorContent]) {
+            let (context, book): (Database.Context, Book) = try TrapTests.tagged(3)
+            _ = context.fetch(book.tags.first)
+        }
+        Self.check(first, says: "is not a relationship itself")
+        let counted: ExitTest.Result? = await #expect(processExitsWith: .failure, observing: [\.standardErrorContent]) {
+            let (context, book): (Database.Context, Book) = try TrapTests.tagged(3)
+            _ = context.fetchCount(book.tags.filter { (tag: Tag) -> Bool in tag.id == "0" })
+        }
+        Self.check(counted, says: "is not a relationship itself")
+        let inserted: ExitTest.Result? = await #expect(processExitsWith: .failure, observing: [\.standardErrorContent]) {
+            let (context, book): (Database.Context, Book) = try TrapTests.tagged(3)
+            context.insert(Tag(id: "new"), into: book.tags.map { (tag: Tag) -> Tag in tag })
+        }
+        Self.check(inserted, says: "is not a relationship itself")
+    }
+
+    /// They would remove all.
+    @Test func removingAllFromAFewOfThem() async throws {
+        typealias Book = ReferencesTests.Book
+        typealias Tag = ReferencesTests.Tag
+        let filtered: ExitTest.Result? = await #expect(processExitsWith: .failure, observing: [\.standardErrorContent]) {
+            let (context, book): (Database.Context, Book) = try TrapTests.tagged(3)
+            context.removeAll(from: book.tags.filter { (tag: Tag) -> Bool in tag.id == "0" })
+        }
+        Self.check(filtered, says: "is not a relationship itself")
+        #if DEBUG
+        let few: ExitTest.Result? = await #expect(processExitsWith: .failure, observing: [\.standardErrorContent]) {
+            let (context, book): (Database.Context, Book) = try TrapTests.tagged(3)
+            context.removeAll(from: Array(book.tags.prefix(2)))
+        }
+        Self.check(few, says: "is not a relationship itself")
+        #endif
     }
 
     @Test func fetchingWhatIsNoRelationshipThroughOneThatIs() async throws {
@@ -104,7 +167,7 @@ import Testing
             context.insert(Author(id: 1), into: book.author)
             _ = context.fetch(book.author.map { (author: Author) -> Tag in Tag(id: author.name) })
         }
-        Self.check(result, says: "property, though it goes through one")
+        Self.check(result, says: "is not a relationship itself")
     }
 
     @Test func includingAPropertyThatIsNoRelationship() async throws {
@@ -180,7 +243,7 @@ import Testing
             context.insert(book)
             _ = context.fetch(book.author ?? book.editor)
         }
-        Self.check(result, says: "reads 2 relationships. Name one")
+        Self.check(result, says: "relationships. Name one")
     }
 
     // MARK: A closed database
