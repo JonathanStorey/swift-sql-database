@@ -1,0 +1,129 @@
+@testable import Database
+import Foundation
+import Testing
+
+/// `fetch(_:live:)`, behind `@Record`: values whose relationships read what they refer to now. On the main thread, as views are.
+@MainActor @Suite struct LiveTests {
+    typealias Author = ReferencesTests.Author
+    typealias Book = ReferencesTests.Book
+    typealias Tag = ReferencesTests.Tag
+    typealias Person = ReferencesTests.Person
+    typealias Watch = MainContextTests.Watch
+
+    let database: Database
+    let context: Database.Context
+    let book: Book = Book(title: "Emma")
+
+    init() throws {
+        database = try Database()
+        context = database.mainContext
+        context.insert([book, Book(title: "Persuasion")])
+        context.insert(Author(id: 1, name: "Ann"), into: book.author)
+        context.insert([Tag(id: "fiction"), Tag(id: "classic")], into: book.tags)
+    }
+
+    private func live() throws -> Book { try #require(context.fetch(Book.self, live: book.id)) }
+
+    @Test(arguments: [false, true]) func readsWhatEachRefersTo(isSaved: Bool) throws {
+        if isSaved { try context.save() }
+        let live: Book = try live()
+        #expect(live.title == "Emma" && live.author?.name == "Ann" && live.tags.map(\.id) == ["fiction", "classic"])
+        // At any depth, from both sides, and where that comes back around.
+        #expect(live.author?.books.first?.tags.last?.books.first?.author?.name == "Ann")
+        // Others are as before, also those fetched through it.
+        #expect(context.fetch(Book.self, id: book.id)?.author == nil && context.fetch(Book.self).allSatisfy { $0.author == nil && $0.tags.isEmpty })
+        #expect(context.fetch(live.author)?.books.isEmpty == true && context.fetch(live.tags).allSatisfy(\.books.isEmpty))
+        #expect(context.fetch(Book.self, live: UUID()) == nil)
+    }
+
+    /// More than are read one by one.
+    @Test(arguments: [false, true]) func readsManyLive(isSaved: Bool) throws {
+        context.insert((0..<20).map { (id: Int) -> Tag in Tag(id: "\(id)") }, into: book.tags)
+        if isSaved { try context.save() }
+        let tags: [Tag] = try live().tags
+        #expect(tags.map(\.id) == ["fiction", "classic"] + (0..<20).map(String.init))
+        #expect(tags.allSatisfy { (tag: Tag) -> Bool in tag.books.map(\.title) == ["Emma"] })
+    }
+
+    /// The same copy, as a relationship changes. What it stores stays as fetched.
+    @Test func followsEachChange() throws {
+        let live: Book = try live()
+        context.insert(Author(id: 1, name: "Ann B"))
+        #expect(live.author?.name == "Ann B")
+        context.insert(Author(id: 2, name: "Bob"), into: live.author)
+        #expect(live.author?.name == "Bob" && context.fetch(book.author)?.name == "Bob")
+        context.remove(Author(id: 2), from: live.author)
+        context.delete(Tag.self, id: "fiction")
+        #expect(live.author == nil && live.tags.map(\.id) == ["classic"])
+        context.insert(Book(id: book.id, title: "Edited"))
+        #expect(live.title == "Emma")
+        context.rollback()
+        #expect(live.author == nil && live.tags.isEmpty)
+    }
+
+    @Test func tellsWhoReads() throws {
+        try context.save()
+        func isTold(of read: @escaping (Book) -> Void, by change: () throws -> Void) throws -> Bool {
+            let watch: Watch = try Watch { read(try live()) }
+            try change()
+            return watch.isTold
+        }
+        #expect(try isTold(of: { _ = $0.author?.name }) { context.insert(Author(id: 1, name: "Edited")) })
+        #expect(try isTold(of: { _ = $0.tags }) { context.insert(Tag(id: "new"), into: book.tags) })
+        #expect(try isTold(of: { _ = $0.author?.books.map(\.title) }) { context.insert(Book(id: book.id, title: "Edited")) })
+        // Not of what it does not read.
+        #expect(try !isTold(of: { _ = $0.title }) { context.insert(Author(id: 1, name: "Again")) })
+        #expect(try !isTold(of: { _ = $0.tags }) { context.insert(Author(id: 1, name: "Once more")) })
+        #expect(try !isTold(of: { _ = $0.author }) { context.insert(Tag(id: "other")) })
+        // Two deep, by the other side.
+        let author: Author = try #require(context.fetch(Author.self, id: 1))
+        #expect(try isTold(of: { _ = $0.author?.books }) { context.insert(Book(title: "Sanditon"), into: author.books) })
+    }
+
+    /// Named and not read, so counting decodes none.
+    @Test func isNamedAsAnyOther() throws {
+        let live: Book = try live()
+        #expect(context.fetchCount(live.tags) == 2 && context.fetch(live.tags).count == 2 && context.fetch(live.author)?.id == 1)
+        #expect(context.fetch(Book.self, id: book.id, including: \.author)?.author?.name == "Ann")
+        // An edited copy inserts as itself alone.
+        var edited: Book = live
+        edited.title = "Edited"
+        context.insert(edited)
+        #expect(try self.live().title == "Edited" && live.tags.count == 2 && live.author?.name == "Ann")
+    }
+
+    @Test func isUnlikeOneThatIsNot() throws {
+        let plain: Book = try #require(context.fetch(Book.self, id: book.id))
+        #expect(try live() == live() && live() != plain && plain == context.fetch(Book.self, id: book.id))
+        let other: Database.Context = Database.Context(database)
+        try context.save()
+        #expect(try live() != other.fetch(Book.self, live: book.id))
+    }
+
+    @Test func readsThroughItsOwnContext() throws {
+        try context.save()
+        let sheet: Database.Context = Database.Context(database)
+        let live: Book = try #require(sheet.fetch(Book.self, live: book.id))
+        sheet.insert(Author(id: 1, name: "In the sheet"))
+        #expect(try live.author?.name == "In the sheet" && self.live().author?.name == "Ann")
+    }
+
+    /// It never keeps its context.
+    @Test func readsNothingOnceItsContextIsGone() throws {
+        try context.save()
+        var other: Database.Context? = Database.Context(database)
+        weak let context: Database.Context? = other
+        let live: Book = try #require(other?.fetch(Book.self, live: book.id))
+        #expect(live.author != nil)
+        other = nil
+        #expect(context == nil && live.author == nil && live.tags.isEmpty)
+    }
+
+    @Test func refersToItsOwnType() {
+        context.insert(Person(id: 1))
+        let one: Person = context.fetch(Person.self, id: 1)!
+        context.insert([Person(id: 1), Person(id: 2)], into: one.follows)
+        let live: Person? = context.fetch(Person.self, live: 1)
+        #expect(live?.follows.map(\.id) == [1, 2] && live?.follows.first?.follows.last?.followers.map(\.id) == [1])
+    }
+}

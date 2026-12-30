@@ -420,6 +420,22 @@ struct NoteEditor: View {
 NoteEditor(note: note)
 ```
 
+Its relationships read what they refer to now, at any depth, without `including:`. Each is fetched when `body` reads it, so a view
+loads only what it shows:
+
+```swift
+@Record var note: Note
+
+var body: some View {
+    if let author: Author = note.author { AuthorEditor(author: author) }
+    Text(note.author?.city?.name ?? "None")
+    ForEach(note.tags) { (tag: Tag) in Text(tag.name) }
+}
+```
+
+Every reading fetches again, so keep `note.tags` in a constant to use it twice, and count with `context.fetchCount(note.tags)`. They are still
+changed by `context.insert(_:into:)` and `context.remove(_:from:)`. A note fetched any other way reads as before.
+
 Insert a value before a view edits it: a change to one the context does not have, or no longer has, is ignored.
 
 A list follows it too, and always shows what its query would find now. The context keeps what the list shows, and puts the edited

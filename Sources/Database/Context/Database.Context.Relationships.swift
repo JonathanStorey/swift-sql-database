@@ -121,6 +121,40 @@ extension Database.Context {
         }
     }
 
+    /// The value of `type` with `id`, as ``fetch(_:id:)`` finds it, but live: each property that names a relationship reads the values it
+    /// refers to now, through this context, each time it is read, and those values are live too.
+    ///
+    ///     let book: Book? = context.fetch(Book.self, live: id)
+    ///     let publisher: Publisher? = book?.author?.publisher
+    ///
+    /// Only its relationships are: `book.title` stays as fetched. It is for a view, whose `body` fetches it anew each time, and is told
+    /// of a change to each relationship it reads. A relationship reads nil or empty once the context is gone.
+    package func fetch<T: Codable & Identifiable>(_ type: T.Type, live id: T.ID) -> T? where T.ID: Encodable {
+        Database.Relationship.Scope.$current.withValue(Database.Relationship.Scope(live: self)) { () -> T? in fetch(type, id: id) }
+    }
+
+    /// The values `relationship`, of a live value, refers to now, live too.
+    func values<Relationship: Database.Relationship.Wrapper>(of relationship: Relationship) -> [Relationship.Target] {
+        // The wrappers do not require it of `Target`, as ``Reference`` tells.
+        guard let type: any Codable.Type = Relationship.Target.self as? any Codable.Type else {
+            preconditionFailure("\(Relationship.Target.self) is isolated to an actor this is not running on, so it cannot be read here.")
+        }
+        return read { () throws -> [Relationship.Target] in
+            guard let place: Database.Relationship.Place = relationship.owner.place(at: relationship.property, isToOne: Relationship.isToOne)?.place else { return [] }
+            register(Database.Relationship.End(type: place.side.type, id: place.id))
+            return try drafts.connection.withLock { (drafts: inout Database.Connection) throws -> [Relationship.Target] in
+                try drafts.snapshot { (drafts: inout Database.Connection) throws -> [Relationship.Target] in
+                    // Nothing else holds them, as in `value(of:key:drafts:)`.
+                    nonisolated(unsafe) var found: [Relationship.Target] = []
+                    try Database.Relationship.Scope.$current.withValue(Database.Relationship.Scope(live: self)) { () throws -> Void in
+                        found = try values(of: type, as: Relationship.Target.self, at: [place], isRegistered: true, drafts: &drafts)[0]
+                    }
+                    return found
+                }
+            }
+        }
+    }
+
     /// Reads the values each of `properties` of each of `holders` refers to, for the property to read from then on. Those of one property are
     /// read together, each once however many refer to it. With `isRegistered`, whoever reads now is told of an edit of any of them.
     func include<T>(_ properties: [PartialKeyPath<T>], in holders: [T], isRegistered: Bool = false, drafts: inout Database.Connection) throws {
@@ -131,8 +165,7 @@ extension Database.Context {
             Database.Relationship.Scope.$current.withValue(scope) { () -> Void in for holder: T in holders { _ = holder[keyPath: property] } }
             func include<Relationship: Database.Relationship.Wrapper>(_ relationship: Relationship) throws {
                 // One that goes on through the relationship, such as `\.author?.name`, reads it too.
-                let value: Any.Type = Relationship.isToOne ? Relationship.Target?.self : [Relationship.Target].self
-                precondition(scope.read.count == holders.count && Swift.type(of: property).valueType == value, "\(property) is not a @Reference or @References property. Name one, such as \\.author.")
+                precondition(scope.read.count == holders.count && Swift.type(of: property).valueType == Relationship.valueType, "\(property) is not a @Reference or @References property. Name one, such as \\.author.")
                 // The wrappers do not require it of `Target`, as ``Reference`` tells.
                 guard let type: any Codable.Type = Relationship.Target.self as? any Codable.Type else {
                     preconditionFailure("\(Relationship.Target.self) is isolated to an actor this is not running on, so it cannot be fetched here.")

@@ -88,9 +88,12 @@ public struct References<Target: Identifiable> where Target.ID: Codable {
     }
 
     /// The values this refers to, in the order they were added, when its value was fetched `including:` this property, and otherwise
-    /// empty: ``Database/Context/fetch(_:including:)`` reads them.
+    /// empty: ``Database/Context/fetch(_:including:)`` reads them. In a view's `@Record`, the values this refers to now, each fetched as
+    /// this is read.
     public var wrappedValue: [Target] {
-        Database.Relationship.Scope.current?.read.append(self)
+        guard let scope: Database.Relationship.Scope = Database.Relationship.Scope.current else { return included ?? live ?? [] }
+        // Only named, as by `context.fetchCount(book.tags)`, which decodes none.
+        scope.read.append(self)
         return included ?? []
     }
 }

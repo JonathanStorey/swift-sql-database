@@ -346,11 +346,12 @@ later or in reverse, relaunch, a newer app saving a field this one lacks), then 
 - `SaveObservationTests`: Who is told of a save, a sync and a rollback, in every context: what reads a value that changed, and no other. Random changes in three contexts and from a server check that no read of any kind misses one.
 - `EditObservationTests`: Who is told of what before any save, in that context: of an edit, only what read the value by its id or through a relationship, and of a value or relationship more or less, lists and counts too. Also `hasChanges`, a save that fails and a rollback.
 - `ViewTests`: On macOS, SwiftUI views and a property wrapper that read the main context from the environment.
-- `RecordTests`, in `DatabaseUITests`: On macOS, `@Record` in real views: what it shows, writes and ignores.
+- `RecordTests`, in `DatabaseUITests`: On macOS, `@Record` in real views: what it shows, also of its relationships, writes and ignores.
 - `DeleteRuleTests`: `deleteRule:`: each rule, what keeps a value, moves within a save, rings, values never saved, types a launch has not used, relationships older than `from:`, what `.cascade` needs, values deleted and inserted again before a save, and random changes against a model.
 - `ReferenceTests`: `@Reference`: which value a relationship belongs to, its id, relating, replacing, removing, deletions, ids of every kind, both sides of a pair with `from:`, misuse, and random changes against a model.
 - `ReferencesTests`: `@References`: order, removing, one to many and many to many from both sides, counting, reading many values' relationships together, competing relationships, those older than `from:`, a relaunch, a long list, many threads, and random changes against a model.
 - `IncludingTests`: `including:`, on a fetch by id, of a list and of a relationship: what each named property reads, drafts and saved values, both sides, what is left out, and equality.
+- `LiveTests`: The live values behind `@Record`: what their relationships read, at any depth, whom each reading is told of, and what they do not keep.
 - `RelatedPredicateTests`: predicates that read through `@Reference` and `@References`, each against the same test in Swift over the context's own fetches: ids of every kind, both sides, several relationships deep, drafts, waiting merges, pages read in either direction, the indexes they ask for, and what is refused.
 - `RefreshTests`: `Context.refresh()`, the merge behind it: each of its rules, held copies, and random refreshes.
 - `RowTests`: `Row` built from a value, its id, and its sync states.

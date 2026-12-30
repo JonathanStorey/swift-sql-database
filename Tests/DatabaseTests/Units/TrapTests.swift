@@ -64,6 +64,24 @@ import Testing
         Self.check(result, says: "which is not stored")
     }
 
+    /// Whatever the first refers to: this one is nil, and the other a value.
+    @Test func namingARelationshipThroughAnother() async throws {
+        let result: ExitTest.Result? = await #expect(processExitsWith: .failure, observing: [\.standardErrorContent]) {
+            let context: Database.Context = Database.Context(try Database())
+            context.insert(ReferencesTests.Book(title: "Emma"))
+            _ = context.fetch(context.fetch(ReferencesTests.Book.self)[0].author?.books ?? [])
+        }
+        Self.check(result, says: "goes through another relationship")
+        let live: ExitTest.Result? = await #expect(processExitsWith: .failure, observing: [\.standardErrorContent]) {
+            let context: Database.Context = Database.Context(try Database())
+            let book: ReferencesTests.Book = ReferencesTests.Book(title: "Emma")
+            context.insert(book)
+            context.insert(ReferencesTests.Author(id: 1), into: book.author)
+            _ = context.fetch(context.fetch(ReferencesTests.Book.self, live: book.id)!.author!.books)
+        }
+        Self.check(live, says: "reads 2 relationships")
+    }
+
     @Test func includingAPropertyThatIsNoRelationship() async throws {
         let result: ExitTest.Result? = await #expect(processExitsWith: .failure, observing: [\.standardErrorContent]) {
             let context: Database.Context = Database.Context(try Database())
