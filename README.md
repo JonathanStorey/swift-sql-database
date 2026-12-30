@@ -26,7 +26,7 @@ targets: [
 ]
 ```
 
-`DatabaseUI`, a second product for SwiftUI apps, has `@Record`: see [SwiftUI](#swiftui). It is not there on Linux.
+`DatabaseUI`, a second product for SwiftUI apps, has `@Record` and `@Records`: see [SwiftUI](#swiftui). It is not there on Linux.
 
 ## A tour
 
@@ -457,6 +457,35 @@ Each field writes to its tag by id, so what is typed never lands in another as t
 around it reads the tags too, as that filter does.
 
 Insert a value before a view edits it: a change to one the context does not have, or no longer has, is ignored.
+
+`@Records` does the same for a list. It takes what `context.fetch(_:where:sortedBy:limit:)` takes:
+
+```swift
+struct NoteList: View {
+    @Records(where: #Predicate { !$0.isDone }, sortedBy: [SortDescriptor(\.title)], limit: 50) private var notes: [Note]
+
+    var body: some View {
+        List {
+            ForEach($notes) { $note in TextField("Title", text: $note.title) }
+                .onDelete { $notes.delete(atOffsets: $0) }              // Deletes the notes from the database.
+        }
+        Button("New") { $notes.insert(Note(title: "New")) }
+        Button("More") { $notes.limit? += 50 }
+    }
+}
+```
+
+`notes` is a plain `[Note]`, whose relationships are live too. `$notes` is a collection of records, as `$note.tags` is, and typing in one
+runs its own row alone while the note keeps its place. `limit` is how many the list begins with, and `$notes.limit` how many it shows now, or nil for all. The view
+keeps it until it declares another query, as for a new search, which is set as the view is made:
+
+```swift
+@Records private var found: [Note]
+
+init(search: String) {
+    _found = Records(where: #Predicate { $0.title.contains(search) }, sortedBy: [SortDescriptor(\.title)], limit: 50)
+}
+```
 
 A list follows it too, and always shows what its query would find now. The context keeps what the list shows, and puts the edited
 value in its place there, so a keystroke rarely runs the query. It does run again when:

@@ -21,8 +21,20 @@ extension Database.Context {
         let properties: [AnyKeyPath]
         /// What follows it: a ``List``, a ``Count`` or ``Failures``.
         let kind: ObjectIdentifier
+        let use: Use
 
-        init(_ table: String, as kind: any Followed.Type, where predicate: PredicateSQL? = nil, sortedBy order: [String] = [], limit: Int? = nil, including properties: [AnyKeyPath] = []) {
+        /// What a list's values are for.
+        enum Use {
+            /// Plain values, as a fetch returns them.
+            case copies
+            /// Live ones, as ``Database/Context/fetch(_:live:)`` returns one.
+            case live
+            /// To know which values there are, and in what order, as each row fetches its own.
+            case rows
+        }
+
+        init(_ table: String, as kind: any Followed.Type, where predicate: PredicateSQL? = nil, sortedBy order: [String] = [], limit: Int? = nil, including properties: [AnyKeyPath] = [], for use: Use = .copies) {
+            self.use = use
             self.table = table
             condition = predicate.map { (predicate: PredicateSQL) -> [String] in [predicate.condition] + predicate.found } ?? []
             // `Data` describes itself by its size alone.
@@ -131,6 +143,7 @@ extension Database.Context {
         private let sort: [(T, T) -> ComparisonResult]
         private let limit: Int?
         private let properties: [PartialKeyPath<T>]
+        private let use: Query.Use
         /// Whether its values, or those they come with, hold objects: see ``Database/Schema/hasObjects``.
         private let hasObjects: Bool
         /// What it shows, nil when its query must run.
@@ -144,11 +157,12 @@ extension Database.Context {
         /// Whether it was fetched before. Only then are its values kept, so one fetched once, as most outside a view are, holds none.
         private var isFetched: Bool = false
 
-        init(matches: @escaping (T, inout Database.Connection) throws -> Bool, sortedBy sort: [SortDescriptor<T>], limit: Int?, including properties: [PartialKeyPath<T>], related: Set<String>, hasObjects: Bool) {
+        init(matches: @escaping (T, inout Database.Connection) throws -> Bool, sortedBy sort: [SortDescriptor<T>], limit: Int?, including properties: [PartialKeyPath<T>], for use: Query.Use, related: Set<String>, hasObjects: Bool) {
             self.matches = matches
             self.sort = sort.map { (descriptor: SortDescriptor<T>) -> (T, T) -> ComparisonResult in descriptor.composed ?? descriptor.compare }
             self.limit = limit
             self.properties = properties
+            self.use = use
             self.related = related
             self.hasObjects = hasObjects
         }
@@ -178,7 +192,9 @@ extension Database.Context {
             // One owner, so a change in place copies nothing that no view holds.
             self.values = nil
             // Read back, as the query would find it.
-            let read: T? = try context.value(of: T.self, key: id, drafts: &drafts)
+            let read: T? = try Database.Relationship.Scope.$current.withValue(use == .live ? Database.Relationship.Scope(live: context) : nil) { () throws -> T? in
+                try context.value(of: T.self, key: id, drafts: &drafts)
+            }
             let value: T? = read.flatMap { (value: T) -> T? in Database.Row.matches(value, id: id) ? value : nil }
             let index: Int?
             if let value {
@@ -205,7 +221,7 @@ extension Database.Context {
                 try context.include(properties, in: [value], drafts: &drafts)
                 values[index] = value
                 self.values = values
-                return true
+                return use != .rows
             }
             // Without a sort, only the query places it.
             if sort.isEmpty {
@@ -236,7 +252,7 @@ extension Database.Context {
             last = place
             if let limit, values.count > limit { values.removeLast() }
             self.values = values
-            return true
+            return use != .rows || place != index
         }
     }
 
