@@ -117,7 +117,7 @@ import Testing
         #expect(log.title == "One")
         let other: Database.Context = Database.Context(database)
         other.insert(Note(id: 1, title: "Saved elsewhere"))
-        try other.save()
+        try await other.save()
         try await update(window) { log.title == "Saved elsewhere" }
         #expect(log.title == "Saved elsewhere")
 
@@ -147,7 +147,7 @@ import Testing
 
         // Nothing is saved until the context saves.
         #expect(Database.Context(database).fetch(Note.self, id: 1)?.title == "One")
-        try context.save()
+        try await context.save()
         #expect(Database.Context(database).fetch(Note.self, id: 1)?.title == "Assigned")
     }
 
@@ -245,11 +245,11 @@ import Testing
         log.titleBinding?.wrappedValue = "Ann B"
         try await shows("Ann B", "Bath", "A", "B")
         #expect(context.fetch(Author.self, id: 1)?.name == "Ann B")
-        try context.save()
+        try await context.save()
         let other: Database.Context = Database.Context(database)
         other.insert(City(id: 1, name: "London"))
         other.insert(Tag(id: "a", name: "A2"))
-        try other.save()
+        try await other.save()
         try await shows("Ann B", "London", "A2", "B")
         context.remove(Tag(id: "a"), from: note.tags)
         context.remove(ann, from: note.author)

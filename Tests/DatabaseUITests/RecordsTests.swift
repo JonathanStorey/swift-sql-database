@@ -196,7 +196,7 @@ import Testing
         #expect(log.titles.first == "1 by Ann")
         let other: Database.Context = Database.Context(database)
         other.insert(Note(id: 2, title: "2 saved elsewhere"))
-        try other.save()
+        try await other.save()
         try await update(window) { log.titles[1] == "2 saved elsewhere" }
         #expect(log.titles[1] == "2 saved elsewhere")
     }

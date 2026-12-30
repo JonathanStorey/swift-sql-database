@@ -342,6 +342,7 @@ later or in reverse, relaunch, a newer app saving a field this one lacks), then 
 - `ListFetchTests`: List fetch against a second context and Swift's own `Predicate.evaluate` and `sorted(using:)`.
 - `MergePreservationTests`: Fields this app does not model survive edits, reorders, reopenings and server merges.
 - `MergingTests`: `Row.status` and `Row.merging(_:using:in:)` on hand-built rows.
+- `WaitingSaveTests`: a save while another connection or thread saves.
 - `MergingGuideTests`: every result [Merging changes](../Documentation/Merging.md) names, by two contexts that edit one note.
 - `RandomFetchTests`: Random conditions, sorts and limits between random edits, saves and rollbacks, as `Predicate.evaluate` and `sorted(using:)` give them, with a check that every way of reading the container was taken. Then a page that gives up its walk for the table: past values it cannot read, and when another context saves between its two reads.
 - `PredicateTests`, `PredicateParityTests`, `ValueTypePredicateTests`: Predicates and sorts run by SQLite, each checked against Swift.

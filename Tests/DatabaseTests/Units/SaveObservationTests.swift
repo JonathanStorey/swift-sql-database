@@ -21,7 +21,7 @@ import Testing
         sheet = Database.Context(database)
         context.insert([Note(id: "n1", title: "One"), Note(id: "n2", title: "Two")])
         context.insert(Tag(id: "x"))
-        try context.save()
+        try await context.save()
         await turn()
     }
 
@@ -44,7 +44,7 @@ import Testing
             await turn()
             let (first, others): ([Watch], [Watch]) = try watches(in: context)
             let hasChanges: Watch = try Watch { _ = context.hasChanges }
-            try context.save()
+            try await context.save()
             #expect(hasChanges.isTold && !context.hasChanges)
             await turn()
             #expect(!(first + others).contains { (watch: Watch) -> Bool in watch.isTold })
@@ -56,7 +56,7 @@ import Testing
         for (index, context): (Int, Database.Context) in [context, sheet].enumerated() {
             let (first, others): ([Watch], [Watch]) = try watches(in: context)
             other.insert(Note(id: "n1", title: "Elsewhere \(index)"))
-            try other.save()
+            try await other.save()
             await turn()
             #expect(first.allSatisfy { (watch: Watch) -> Bool in watch.isTold })
             #expect(!others.contains { (watch: Watch) -> Bool in watch.isTold })
@@ -68,12 +68,12 @@ import Testing
         context.insert(Note(id: "n1", title: "One", body: "Mine"))
         sheet.insert(Note(id: "n1", title: "Elsewhere"))
         let (first, others): ([Watch], [Watch]) = try watches(in: sheet)
-        try context.save()
+        try await context.save()
         // Its draft holds still, though it is told, until its save merges.
         await turn()
         #expect(sheet.fetch(Note.self, id: "n1") == Note(id: "n1", title: "Elsewhere"))
         let merging: Watch = try Watch { _ = sheet.fetch(Note.self, id: "n1") }
-        try sheet.save()
+        try await sheet.save()
         #expect(merging.isTold && first[0].isTold)
         #expect(sheet.fetch(Note.self, id: "n1") == Note(id: "n1", title: "Elsewhere", body: "Mine"))
         #expect(!others.contains { (watch: Watch) -> Bool in watch.isTold })
@@ -93,7 +93,7 @@ import Testing
     @Test func aRollbackTellsOfAValueDeletedMeanwhile() async throws {
         sheet.insert(Note(id: "n2", title: "Edited"))
         context.delete(Note.self, id: "n2")
-        try context.save()
+        try await context.save()
         await turn()
         let count: Watch = try Watch { #expect(sheet.fetchCount(Note.self) == 2) }
         sheet.rollback()
@@ -105,7 +105,7 @@ import Testing
         context.insert(Note(id: "n1", title: "Same"))
         let watches: [Watch] = [try Watch { _ = context.failure(of: Note.self, id: "n1") }, try Watch { _ = context.failures(of: Note.self) }]
         sheet.insert(Note(id: "n1", title: "Same"))
-        try sheet.save()
+        try await sheet.save()
         try refuse()
         await turn()
         #expect(!context.hasChanges && context.failure(of: Note.self, id: "n1") == .permissionDenied)
@@ -115,14 +115,14 @@ import Testing
     /// The same value again answers a refusal, and still waits to be saved after another context saves.
     @Test func anAnswerThatChangesNothingOutlastsAnothersSave() async throws {
         context.insert(Note(id: "n1", title: "Refused"))
-        try context.save()
+        try await context.save()
         try refuse()
         await turn()
         context.insert(Note(id: "n1", title: "Refused"))
         await turn()
         let watches: [Watch] = [try Watch { #expect(context.failure(of: Note.self, id: "n1") == nil) }, try Watch { _ = context.failures(of: Note.self) }]
         sheet.insert(Tag(id: "y"))
-        try sheet.save()
+        try await sheet.save()
         await turn()
         #expect(context.failure(of: Note.self, id: "n1") == nil && context.hasChanges)
         #expect(!watches.contains { (watch: Watch) -> Bool in watch.isTold })
@@ -157,7 +157,7 @@ import Testing
             inbox.insert(json: #"{"id":"\#(id)","title":"Theirs","body":"","likes":0}"#, id: "n1", tag: Data(id.utf8), type: "Note")
             try inbox.save()
         }
-        try context.save()
+        try await context.save()
         sheet.insert(Note(id: "n1", title: "Mine"))
         // One that names another record, and then the right one.
         try send("other")
@@ -165,7 +165,7 @@ import Testing
         try send("n1")
         await turn()
         let watches: [Watch] = [try Watch { #expect(sheet.failure(of: Note.self, id: "n1") == .schemaMismatch) }, try Watch { _ = sheet.failures(of: Note.self) }]
-        try sheet.save()
+        try await sheet.save()
         #expect(sheet.failure(of: Note.self, id: "n1") == nil && sheet.fetch(Note.self, id: "n1")?.title == "Mine")
         #expect(watches.allSatisfy { (watch: Watch) -> Bool in watch.isTold })
     }
@@ -203,7 +203,7 @@ import Testing
             let watch: Watch = try Watch { _ = context.failure(of: Note.self, id: "n1") }
             body()
             #expect(watch.isTold && context.hasChanges && context.failure(of: Note.self, id: "n1") == nil)
-            try context.save()
+            try await context.save()
             await turn()
             #expect(context.failure(of: Note.self, id: "n1") == nil && context.failures(of: Note.self).isEmpty)
             #expect(try database.fetchPending().contains { (pending: (type: String, row: Database.Row)) -> Bool in pending.row.id == "n1" })
@@ -214,7 +214,7 @@ import Testing
         for (type, row): (String, Database.Row) in try database.fetchPending() where row.id == "n1" { try inbox.insert(.saved(tag: Data([1])), for: row, type: type) }
         try inbox.save()
         context.delete(Note.self, id: "n1")
-        try context.save()
+        try await context.save()
         try await answer { () -> Void in context.delete(Note.self, id: "n1") }
         #expect(context.fetch(Note.self, id: "n1") == nil)
     }
@@ -271,7 +271,7 @@ import Testing
         func wait() { held.wait() }
         wait()
         context.insert(Note(id: "n1", title: "Edited"))
-        try context.save()
+        try await context.save()
         await turn()
         #expect(!watch.isTold)
         done.signal()
@@ -287,7 +287,7 @@ import Testing
         context.insert(Book(id: 1, title: "Book"))
         context.insert([1, 2].map { (id: Int) -> Person in Person(id: id) })
         context.insert(Passport(id: 1))
-        try context.save()
+        try await context.save()
         /// Has the server give the book to the author with `id`, and the passport to the person, or take them back.
         func send(_ id: Int, isEnded: Bool = false) async throws {
             var batch: Database.Batch = Database.Batch()
@@ -323,7 +323,7 @@ import Testing
         context.insert((0..<20).map(book))
         context.insert((0..<4).map(author))
         context.insert(["x", "y", "z"].map { (id: String) -> Tag in Tag(id: id) })
-        try context.save()
+        try await context.save()
         await turn()
         typealias Read = (name: String, context: Database.Context, fetch: () -> [String])
         let reads: [Read] = [context, sheet].flatMap { (context: Database.Context) -> [Read] in
@@ -365,7 +365,7 @@ import Testing
                 case (6...8, var held?): held.rank += Int.random(in: -1...1); context.insert(held)
                 case (9, var held?): held.isDone.toggle(); context.insert(held)
                 case (10, _): context.rollback()
-                case (11...16, _): _ = try? context.save()
+                case (11...16, _): _ = try? await context.save()
                 case (17...19, _):
                     // A server sends some, one of which the app may not read, deletes one, and answers some uploads.
                     let inbox: Inbox = Inbox(database)

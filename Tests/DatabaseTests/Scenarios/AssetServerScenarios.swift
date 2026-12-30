@@ -47,7 +47,7 @@ extension Scenarios {
         private func devices(_ server: TestServer, scan: Data? = nil, drawing: Drawing? = nil) async throws -> (phone: TestDevice, mac: TestDevice) {
             let (phone, mac): (TestDevice, TestDevice) = (try TestDevice(server), try TestDevice(server))
             phone.app.insert(Page(title: "A", scan: scan, drawing: drawing))
-            try phone.app.save()
+            try await phone.app.save()
             try await phone.sync()
             try mac.database.learn(Page.self)
             try await mac.sync()
@@ -303,13 +303,13 @@ extension Scenarios {
                     page.title = "B"
                     other.insert(page)
                     try await mac.pull()
-                    try other.save()
+                    try await other.save()
                 } else {
                     try await mac.pull()
                 }
                 // As the main context does after each save.
                 try mac.app.refresh()
-                try mac.app.save()
+                try await mac.app.save()
                 #expect(try failure(mac) == .missingFile)
                 #expect(try page(mac).drawing == Drawing(1, 3))
                 try await deliverFiles(to: mac)
@@ -335,9 +335,9 @@ extension Scenarios {
                 var page: Page = try #require(other.fetch(Page.self, id: "p1"))
                 page.title = "B"
                 other.insert(page)
-                try other.save()
+                try await other.save()
                 let uploads: [TestDevice.Upload] = try await mac.upload()
-                try mac.app.save()
+                try await mac.app.save()
                 try await mac.confirm(uploads)
                 #expect(try self.page(mac).drawing == Drawing(1, 3))
                 try await deliverFiles(to: mac)
@@ -460,8 +460,8 @@ extension Scenarios {
                         sketch.strokes = Sketch.Strokes(rawValue: (sketch.strokes?.rawValue ?? Data()) + [step])
                         drawn[id, default: []].insert(step)
                         device.app.insert(sketch)
-                        if Bool.random(using: &generator) { try device.app.save() }
-                    case 5: try device.app.save()
+                        if Bool.random(using: &generator) { try await device.app.save() }
+                    case 5: try await device.app.save()
                     case 6: try device.app.refresh()
                     // A draft may hold a file that no saved value names, which a day keeps. There is no day here.
                     case 7: if !device.app.hasChanges { clean(device) }
@@ -473,7 +473,7 @@ extension Scenarios {
                 }
                 server.with { $0.faults = nil; $0.files = .all }
                 for device: TestDevice in devices {
-                    try device.app.save()
+                    try await device.app.save()
                     try device.database.learn(Sketch.self)
                 }
                 for _ in 0..<3 {

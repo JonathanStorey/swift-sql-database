@@ -97,7 +97,7 @@ import Testing
         context.insert((0..<30).map(book))
         context.insert((0..<4).map(author))
         context.insert(tags)
-        try context.save()
+        try await context.save()
         await MainContextTests().turn()
         let reads: [(name: String, fetch: () -> [String])] = Self.reads(in: context)
         var isKept: Int = 0
@@ -128,7 +128,7 @@ import Testing
                 case (17, var held?): held.title = letter() + letter(); context.insert(held)
                 case (18, var held?): held.isDone.toggle(); context.insert(held)
                 case (19, _): if turn % 20 == 0 { context.rollback() }
-                case (20, _): if turn % 20 == 0 { try context.save() }
+                case (20, _): if turn % 20 == 0 { try await context.save() }
                 default: context.insert(book(id))
                 }
             }
@@ -435,7 +435,7 @@ import Testing
     /// A failed save deletes orphans and stamps failures, and one that succeeds clears the drafts.
     @Test func aListFollowsSavesAndRollbacks() async throws {
         context.insert(Book(id: 1, title: "One"))
-        try context.save()
+        try await context.save()
         func titles() -> [String] { context.fetch(Book.self).map(\.title) }
         _ = (titles(), titles())
         context.insert(Book(id: 1, title: "Edited"))
@@ -444,7 +444,7 @@ import Testing
         #expect(titles() == ["One"])
         // Nothing reads the list between the edit and the save, nor before the context is told of it more than once.
         context.insert(Book(id: 1, title: "Saved"))
-        try context.save()
+        try await context.save()
         context.update()
         context.update()
         #expect(titles() == ["Saved"])

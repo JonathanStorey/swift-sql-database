@@ -154,7 +154,7 @@ import Testing
         let database: Database = try Database()
         let context: Database.Context = database.mainContext
         context.insert([Label(id: one, name: "One"), Label(id: two, name: "Two")])
-        try context.save()
+        try await context.save()
         await MainContextTests().turn()
         func names() -> [String] { context.fetch(Label.self, sortedBy: [SortDescriptor(\.name, comparator: .lexical)]).map(\.name) }
         for id: String in [one, two] {
@@ -164,11 +164,11 @@ import Testing
         }
         #expect(names() == ["One!", "Two!"])
         // A save of both tells of both.
-        try context.save()
+        try await context.save()
         let watches: [MainContextTests.Watch] = try [one, two].map { (id: String) throws -> MainContextTests.Watch in try MainContextTests.Watch { _ = context.fetch(Label.self, id: id) } }
         let background: Database.Context = Database.Context(database)
         background.insert([Label(id: one, name: "One"), Label(id: two, name: "Two")])
-        try background.save()
+        try await background.save()
         await MainContextTests().turn()
         #expect(watches.allSatisfy { (watch: MainContextTests.Watch) -> Bool in watch.isTold })
         #expect(names() == ["One", "Two"])

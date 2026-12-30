@@ -198,14 +198,35 @@ extension Database.Context {
     /// waits, with its ``failure(of:id:)`` updated to say why, so the caller can retry or drop the context. An app's draft whose merge fails, such as one the
     /// app could not read back, is stamped with the ``Database/Failure``, for the app to resolve by inserting or
     /// deleting again.
-    public func save() throws {
+    ///
+    /// Another save under way, such as a long import, holds up this thread until it is done, or, in another process, for up to a second. Then
+    /// this throws. In an `async` function, `try await context.save()` waits without holding up the thread.
+    public func save() throws { try save(timeout: 1_000) }
+
+    /// Saves as ``save()`` does, and lets the thread go on while another save is under way, in this process or another.
+    ///
+    ///     try await context.save()
+    ///
+    /// Views stay alive meanwhile, and what the user types is a draft that is saved too. It waits for as long as the other save takes. The save itself
+    /// runs where it is called, so a large import belongs in a context of its own, off the main actor.
+    /// - Throws: As ``save()``, and `CancellationError` once its task is cancelled while it waits. Every draft then still waits.
+    public func save(isolation: isolated (any Actor)? = #isolation) async throws {
+        while true {
+            do { return try save(timeout: 0) } catch let error as DatabaseError where error.code & 0xFF == SQLITE_BUSY {
+                try await Task.sleep(for: .milliseconds(20))
+            }
+        }
+    }
+
+    /// Saves, waiting `timeout` milliseconds for another process's save. With none, one under way in this process throws too.
+    private func save(timeout: Int32) throws {
         try requireOpen()
         let isWaiting: Bool = hasChanges
         var changed: Database.Changes = Database.Changes()
         // Told at once, so a `withAnimation` around the save applies. When it throws, the draft that failed now tells why, and orphans may
         // be gone.
         defer { notify(changed, hadChanges: isWaiting) }
-        try container.save(self, changing: &changed)
+        try container.save(self, timeout: timeout, changing: &changed)
     }
 
     /// Drops every draft waiting in the context, as `ModelContext.rollback()` does, and what showed one updates.

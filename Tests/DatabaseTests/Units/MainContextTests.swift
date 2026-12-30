@@ -79,7 +79,7 @@ import Versioning
         await turn()
         let last: Note = Note(id: "n1", title: "Ski trip in May", body: "Pack boots, skis", likes: 2)
         #expect(context.fetch(Note.self, id: "n1") == last)
-        try context.save()
+        try await context.save()
         #expect(Database.Context(database).fetch(Note.self, id: "n1") == last)
     }
 
@@ -89,7 +89,7 @@ import Versioning
         let context: Database.Context = database.mainContext
         let other: Database.Context = Database.Context(database)
         context.insert(Note(id: "n1", title: "A", body: "Body"))
-        try context.save()
+        try await context.save()
         context.insert(Note(id: "n1", title: "A", body: "Mine"))
         other.insert(Note(id: "n1", title: "A", body: "Other"))
 
@@ -100,7 +100,7 @@ import Versioning
         await turn()
         #expect(context.fetch(Note.self, id: "n1") == Note(id: "n1", title: "B", body: "Mine, edited"))
         #expect(other.fetch(Note.self, id: "n1") == Note(id: "n1", title: "A", body: "Other"))
-        try other.save()
+        try await other.save()
         #expect(other.fetch(Note.self, id: "n1") == Note(id: "n1", title: "B", body: "Other"))
     }
 
@@ -123,7 +123,7 @@ import Versioning
         let database: Database = try Database()
         let context: Database.Context = database.mainContext
         context.insert(Note(id: "n1", title: "Title"))
-        try context.save()
+        try await context.save()
         context.insert(Note(id: "n1", title: "Edited"))
         let watch: Watch = try Watch { _ = context.failures(of: Note.self) }
         try Inbox.receive(#"{"id":"n1","title":"Title","body":"","likes":0}"#, #"{"id":"n1","title":"Title","body":5,"likes":0}"#, id: "n1", in: database)
@@ -140,7 +140,7 @@ import Versioning
             database.mainContext.insert(Note(id: "n1", title: "Draft"))
             let other: Database.Context = Database.Context(database)
             other.insert(Note(id: "n1", title: "Saved"))
-            try other.save()
+            try await other.save()
         }
         #expect(gone == nil)
         await turn()

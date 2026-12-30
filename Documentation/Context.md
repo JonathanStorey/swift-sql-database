@@ -16,7 +16,7 @@ struct Note: Codable, Identifiable {
 
 **In this guide:** [store a note](#store-a-note) · [edit it](#edit-a-note) · [delete it](#delete-a-note) · [undo](#undo-what-was-not-saved) ·
 [find notes](#find-notes) · [search](#search-as-the-user-types) · [count](#count-without-loading) ·
-[import in the background](#import-in-the-background) · [an editor that can be cancelled](#let-an-editor-be-cancelled) ·
+[import in the background](#import-in-the-background) · [a new note that waits for Save](#let-an-editor-be-cancelled) · [wait for another save](#save-while-another-save-is-under-way) ·
 [keep a photo](#keep-a-photo-with-a-note) · [a save that fails](#handle-a-save-that-fails) ·
 [follow a value without SwiftUI](#follow-a-value-without-swiftui) · [what can be stored](#what-can-be-stored)
 
@@ -126,7 +126,7 @@ A view should not wait while thousands of notes are decoded and inserted. Give t
 @concurrent func importNotes(from url: URL, into database: Database) async throws {
     let background: Database.Context = Database.Context(database)
     background.insert(try JSONDecoder().decode([Note].self, from: Data(contentsOf: url)))
-    try background.save()
+    try await background.save()
 }
 ```
 
@@ -145,31 +145,73 @@ marked `nonisolated` can be used in the background:
 nonisolated struct Note: Codable, Identifiable { … }
 ```
 
-If you have no such work, you need no other context. Saving a few notes from the main one takes well under a frame.
+Save a large import in batches of a few thousand, as only one save writes at a time.
+
+If you have no such work, the main context is enough. Saving a few notes from it takes well under a frame.
+
+## Save while another save is under way
+
+Only one save writes at a time. In an `async` function or a `Task`, a save waits its turn without holding up the thread:
+
+```swift
+Button("Save") {
+    Task {
+        isSaving = true
+        defer { isSaving = false }
+        try await context.save()
+    }
+}
+if isSaving { ProgressView() }
+```
+
+It waits for as long as the other takes, and views stay alive meanwhile. What the user types while it waits is saved too. Cancelling the task ends
+the wait, and every draft is still there.
+
+Outside of `async` code, `try context.save()` holds up its thread until an import in the same app is done. When another process saves, such as an app
+extension, it waits for up to a second, then throws a `DatabaseError`, and every draft still waits.
+
+Reading never waits, for either.
 
 ## Let an editor be cancelled
 
-A context of its own also makes an editor whose changes can be thrown away, while the views behind it show the note as it was:
+A draft in the main context shows everywhere at once. When a new note should join the list only as the user taps Save, or an edit should show only
+then, give the sheet a context of its own. It is on the main thread too, and nothing else reads its drafts:
 
 ```swift
 struct NoteSheet: View {
     @Environment(\.dismiss) private var dismiss
     @State private var context: Database.Context
-    private let note: Note
+    @State private var note: Note
 
-    init(note: Note, database: Database) {
-        self.note = note
-        _context = State(initialValue: Database.Context(database))
+    /// Edits `note`, or a new one.
+    init(note: Note? = nil, database: Database) {
+        let context: Database.Context = Database.Context(database)
+        let edited: Note = note ?? Note(title: "")
+        if note == nil { context.insert(edited) }
+        _context = State(initialValue: context)
+        _note = State(initialValue: edited)
     }
 
     var body: some View {
         NoteEditor(note: note)                                      // Has a `@Record var note: Note`.
             .environment(context)
         Button("Cancel") { dismiss() }                              // Its drafts go with it.
-        Button("Done") { try? context.save(); dismiss() }           // Handle the error in your app.
+        Button("Save") {
+            Task {
+                try await context.save()                            // Handle the error in your app.
+                dismiss()
+            }
+        }
     }
 }
 ```
+
+- **The save shows the note** in every list it belongs to, with its author and tags.
+- **It saves the sheet's drafts alone.** What waits in the main context goes on waiting.
+- **It starts from what is saved.** An author that the main context has not saved yet is not in the sheet, so save the main context before opening it.
+- **Nothing is lost.** If the note changes elsewhere while the sheet is open, saving [merges](Merging.md) the two.
+
+For an editor that shows each keystroke in the list behind it, use the main context, and [`rollback()`](#undo-what-was-not-saved) for everything at once.
 
 ## Keep a photo with a note
 
@@ -190,6 +232,12 @@ try context.save()
 let data: Data? = page.photo                                        // Read from the file when it is used.
 let url: URL? = page.$photo                                         // The file, as AsyncImage and AVPlayer take it.
 let empty: [Page] = context.fetch(Page.self, where: #Predicate { $0.$photo == nil })
+```
+
+In a view, show the file rather than the bytes. `page.photo` in a `body` reads the whole file each time it runs, on the main thread:
+
+```swift
+AsyncImage(url: page.$photo) { image in image.resizable().scaledToFit() } placeholder: { ProgressView() }
 ```
 
 Saving copies the file into `Notes.db.assets`, a folder beside `Notes.db`, and names it for the checksum of its bytes. Your own file is left
