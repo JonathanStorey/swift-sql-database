@@ -11,10 +11,14 @@ extension Database.Context {
     ///     let author: Author? = context.fetch(book.author)
     ///     let writer: Author? = context.fetch(book.author, including: \.books)
     ///
-    /// The property is named, not read: it runs once, to learn which property of which value it is. A value not yet inserted or
+    /// The property is named, not read, to learn which property of which value it is. A value not yet inserted or
     /// fetched refers to none. What `properties` include reads as ``fetch(_:id:including:)`` tells.
     ///
-    /// It traps as that does. It also traps when `reference` is not one `@Reference` property, or when a copy of its
+    /// It can go through others, each a `@Reference`, and none needs to be fetched first. It is nil when one of them refers to none:
+    ///
+    ///     let city: City? = context.fetch(note.author?.city)
+    ///
+    /// It traps as that does. It also traps when `reference` is not a `@Reference` property, or when a copy of its
     /// value was inserted under another id: until each is fetched again, nothing tells the two apart.
     public func fetch<Target: Codable & Identifiable>(_ reference: @autoclosure () -> Target?, including properties: PartialKeyPath<Target>...) -> Target? where Target.ID: Codable {
         fetch(reference(), including: properties)
@@ -22,8 +26,29 @@ extension Database.Context {
 
     /// As ``fetch(_:including:)`` with the properties one by one, for a list of them kept elsewhere.
     public func fetch<Target: Codable & Identifiable>(_ reference: @autoclosure () -> Target?, including properties: [PartialKeyPath<Target>]) -> Target? where Target.ID: Codable {
+        // Each `@Reference` it goes through, such as that of `note.author?.city`, is fetched for it to read, until it reads no other.
+        let scope: Database.Relationship.Scope = Database.Relationship.Scope()
+        var found: Target?
+        while let relationship: any Database.Relationship.Wrapper = scope.next(readBy: reference) {
+            precondition(Swift.type(of: relationship).isToOne, "The \(Target?.self) given goes through a @References property. Fetch its values first, then name a property of one.")
+            if Swift.type(of: relationship).valueType == Target?.self {
+                found = value(of: relationship, including: properties)
+                guard let found else { return nil }
+                scope.known.append(found)
+            } else {
+                found = nil
+                guard let value: Any = value(of: relationship) else { return nil }
+                scope.known.append(value)
+            }
+        }
+        precondition(found != nil, "The \(Target?.self) given is not a @Reference property, though it goes through one.")
+        return found
+    }
+
+    /// The value `relationship`, a `@Reference`, refers to now, and with it the values each of `properties` of that value refers to.
+    private func value<Target: Codable & Identifiable>(of relationship: any Database.Relationship.Wrapper, including properties: [PartialKeyPath<Target>]) -> Target? where Target.ID: Codable {
         read { () throws -> Target? in
-            guard let place: Database.Relationship.Place = Database.Relationship.Scope.place(of: reference)?.place else {
+            guard let place: Database.Relationship.Place = relationship.owner.place(at: relationship.property, isToOne: true)?.place else {
                 // The value holding it may be inserted yet.
                 count
                 return nil
@@ -49,21 +74,50 @@ extension Database.Context {
         }
     }
 
+    /// As ``value(of:including:)`` when only the relationship knows the type.
+    private func value<Relationship: Database.Relationship.Wrapper>(of relationship: Relationship) -> Any? {
+        values(of: relationship, areLive: relationship.owner.context != nil).first
+    }
+
     /// The values `references` refers to, as the app sees them through this context, in the order they were added, and with each the
     /// values each of `properties` of it refers to.
     ///
     ///     let tags: [Tag] = context.fetch(book.tags)
     ///     let shared: [Tag] = context.fetch(book.tags, including: \.books)
     ///
+    /// It can go through a `@Reference`, or several, as that of one value can, and is empty when one of them refers to none:
+    ///
+    ///     let books: [Book] = context.fetch(note.author?.books)
+    ///
     /// Sort them in Swift for any other order. It traps as ``fetch(_:including:)`` of one value does.
-    public func fetch<Target: Codable & Identifiable>(_ references: @autoclosure () -> [Target], including properties: PartialKeyPath<Target>...) -> [Target] where Target.ID: Codable {
+    public func fetch<Target: Codable & Identifiable>(_ references: @autoclosure () -> [Target]?, including properties: PartialKeyPath<Target>...) -> [Target] where Target.ID: Codable {
         fetch(references(), including: properties)
     }
 
     /// As ``fetch(_:including:)`` with the properties one by one, for a list of them kept elsewhere.
-    public func fetch<Target: Codable & Identifiable>(_ references: @autoclosure () -> [Target], including properties: [PartialKeyPath<Target>]) -> [Target] where Target.ID: Codable {
-        read { () throws -> [Target] in
-            guard let place: Database.Relationship.Place = Database.Relationship.Scope.place(of: references)?.place else {
+    public func fetch<Target: Codable & Identifiable>(_ references: @autoclosure () -> [Target]?, including properties: [PartialKeyPath<Target>]) -> [Target] where Target.ID: Codable {
+        // As in `fetch(_:including:)` of one value, up to the one it ends with, which is only named.
+        let scope: Database.Relationship.Scope = Database.Relationship.Scope()
+        var isNil: Bool = false
+        func next() -> (any Database.Relationship.Wrapper)? {
+            scope.next { () -> [Target]? in
+                let values: [Target]? = references()
+                isNil = values == nil
+                return values
+            }
+        }
+        var last: (any Database.Relationship.Wrapper)? = next()
+        while let relationship: any Database.Relationship.Wrapper = last, Swift.type(of: relationship).isToOne {
+            guard let value: Any = value(of: relationship) else { return [] }
+            scope.known.append(value)
+            last = next()
+        }
+        guard let relationship: any Database.Relationship.Wrapper = last, Swift.type(of: relationship).valueType == [Target].self else {
+            preconditionFailure("The \([Target].self) given is not a @References property, though it goes through one of another type.")
+        }
+        precondition(!isNil, "The \([Target].self) given goes through a @References property. Fetch its values first, then name a property of one.")
+        return read { () throws -> [Target] in
+            guard let place: Database.Relationship.Place = relationship.owner.place(at: relationship.property, isToOne: false)?.place else {
                 // As in `fetch(_:including:)` of one value.
                 count
                 return []
@@ -125,7 +179,7 @@ extension Database.Context {
     /// refers to now, through this context, each time it is read, and those values are live too.
     ///
     ///     let book: Book? = context.fetch(Book.self, live: id)
-    ///     let publisher: Publisher? = book?.author?.publisher
+    ///     let books: [Book]? = book?.author?.books
     ///
     /// Only its relationships are: `book.title` stays as fetched. It is for a view, whose `body` fetches it anew each time, and is told
     /// of a change to each relationship it reads. A relationship reads nil or empty once the context is gone.
@@ -133,20 +187,24 @@ extension Database.Context {
         Database.Relationship.Scope.$current.withValue(Database.Relationship.Scope(live: self)) { () -> T? in fetch(type, id: id) }
     }
 
-    /// The values `relationship`, of a live value, refers to now, live too.
-    func values<Relationship: Database.Relationship.Wrapper>(of relationship: Relationship) -> [Relationship.Target] {
+    /// The values `relationship` refers to now, live too when they `areLive`.
+    func values<Relationship: Database.Relationship.Wrapper>(of relationship: Relationship, areLive: Bool = true) -> [Relationship.Target] {
         // The wrappers do not require it of `Target`, as ``Reference`` tells.
         guard let type: any Codable.Type = Relationship.Target.self as? any Codable.Type else {
             preconditionFailure("\(Relationship.Target.self) is isolated to an actor this is not running on, so it cannot be read here.")
         }
         return read { () throws -> [Relationship.Target] in
-            guard let place: Database.Relationship.Place = relationship.owner.place(at: relationship.property, isToOne: Relationship.isToOne)?.place else { return [] }
+            guard let place: Database.Relationship.Place = relationship.owner.place(at: relationship.property, isToOne: Relationship.isToOne)?.place else {
+                // As in `fetch(_:including:)` of one value.
+                count
+                return []
+            }
             register(Database.Relationship.End(type: place.side.type, id: place.id))
             return try drafts.connection.withLock { (drafts: inout Database.Connection) throws -> [Relationship.Target] in
                 try drafts.snapshot { (drafts: inout Database.Connection) throws -> [Relationship.Target] in
                     // Nothing else holds them, as in `value(of:key:drafts:)`.
                     nonisolated(unsafe) var found: [Relationship.Target] = []
-                    try Database.Relationship.Scope.$current.withValue(Database.Relationship.Scope(live: self)) { () throws -> Void in
+                    try Database.Relationship.Scope.$current.withValue(areLive ? Database.Relationship.Scope(live: self) : nil) { () throws -> Void in
                         found = try values(of: type, as: Relationship.Target.self, at: [place], isRegistered: true, drafts: &drafts)[0]
                     }
                     return found

@@ -92,6 +92,28 @@ import Testing
         #expect(try self.live().title == "Edited" && live.tags.count == 2 && live.author?.name == "Ann")
     }
 
+    /// `context.fetch(book.author?.books)`, from a book that has its author, one that does not, and a live one.
+    @Test func fetchesThroughOthers() throws {
+        let another: Book = Book(title: "Sanditon")
+        context.insert(another)
+        let none: [Book] = context.fetch(another.author?.books)
+        #expect(none.isEmpty)
+        context.insert(Author(id: 1, name: "Ann"), into: another.author)
+        let included: Book = try #require(context.fetch(Book.self, id: book.id, including: \.author))
+        let live: Book = try live()
+        for book: Book in [book, included, live] {
+            let books: [Book] = context.fetch(book.author?.books, including: \.tags)
+            #expect(books.map(\.title) == ["Emma", "Sanditon"] && books[0].tags.count == 2 && books[0].author == nil)
+        }
+        let forced: [Book] = context.fetch(live.author!.books)
+        #expect(forced.count == 2)
+        // Whoever reads is told of a change at each step.
+        let watch: Watch = try Watch { _ = context.fetch(book.author?.books) }
+        context.insert(Author(id: 2), into: book.author)
+        let after: [Book] = context.fetch(book.author?.books)
+        #expect(watch.isTold && after.map(\.title) == ["Emma"])
+    }
+
     @Test func isUnlikeOneThatIsNot() throws {
         let plain: Book = try #require(context.fetch(Book.self, id: book.id))
         #expect(try live() == live() && live() != plain && plain == context.fetch(Book.self, id: book.id))

@@ -89,8 +89,11 @@ public struct Reference<Target: Identifiable> where Target.ID: Codable {
     /// The value this refers to, when its value was fetched `including:` this property, and otherwise nil:
     /// ``Database/Context/fetch(_:including:)`` reads it. In a view's `@Record`, the value this refers to now.
     public var wrappedValue: Target? {
-        Database.Relationship.Scope.current?.read.append(self)
-        return (included ?? live)?.first
+        guard let scope: Database.Relationship.Scope = Database.Relationship.Scope.current else { return (included ?? live)?.first }
+        scope.read.append(self)
+        if scope.read.count <= scope.known.count { return scope.known[scope.read.count - 1] as? Target }
+        // Decoding has the context locked.
+        return (included ?? (scope.isDecoding ? nil : live))?.first
     }
 }
 

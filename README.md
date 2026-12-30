@@ -145,6 +145,9 @@ context.removeAll(from: book.tags)                        // The tags stay in th
 try context.save()
 ```
 
+A fetch can go through one `@Reference` to another property: `context.fetch(note.author?.city)` is nil, and
+`context.fetch(note.author?.books)` empty, when the note has no author.
+
 The property itself is read-only: `book.author` names the relationship, and `fetch` reads it. Unless the book was fetched
 `including:` it, as below, it reads nil, or an empty array.
 It takes no default, and a value cannot be made with others, so inserting into the property is the one way to relate them. A
