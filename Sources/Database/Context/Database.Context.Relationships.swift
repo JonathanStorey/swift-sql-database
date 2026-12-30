@@ -154,29 +154,42 @@ extension Database.Context {
     /// The values `relationship` refers to now, live too when they `areLive`. Whoever reads now is told of an edit of any of them when it
     /// `isFollowed`, and otherwise only as there are more or fewer.
     func values<Relationship: Database.Relationship.Wrapper>(of relationship: Relationship, areLive: Bool = true, isFollowed: Bool = true) -> [Relationship.Target] {
-        // The wrappers do not require it of `Target`, as ``Reference`` tells.
-        guard let type: any Codable.Type = Relationship.Target.self as? any Codable.Type else {
-            preconditionFailure("\(Relationship.Target.self) is isolated to an actor this is not running on, so it cannot be read here.")
-        }
-        return read { () throws -> [Relationship.Target] in
-            guard let place: Database.Relationship.Place = relationship.owner.place(at: relationship.property, isToOne: Relationship.isToOne)?.place else {
+        guard let place: Database.Relationship.Place = relationship.owner.place(at: relationship.property, isToOne: Relationship.isToOne)?.place else {
+            return read { () throws -> [Relationship.Target] in
                 // As in `fetch(_:including:)` of one value.
                 count
                 return []
             }
+        }
+        return values(at: place, areLive: areLive, isFollowed: isFollowed)
+    }
+
+    /// The values the property at `place` refers to now, as ``values(of:areLive:isFollowed:)`` reads them.
+    private func values<Target: Identifiable>(at place: Database.Relationship.Place, areLive: Bool = true, isFollowed: Bool = true) -> [Target] where Target.ID: Codable {
+        // The wrappers do not require it of `Target`, as ``Reference`` tells.
+        guard let type: any Codable.Type = Target.self as? any Codable.Type else {
+            preconditionFailure("\(Target.self) is isolated to an actor this is not running on, so it cannot be read here.")
+        }
+        return read { () throws -> [Target] in
             register(Database.Relationship.End(type: place.side.type, id: place.id))
             if !isFollowed { count }
-            return try drafts.connection.withLock { (drafts: inout Database.Connection) throws -> [Relationship.Target] in
-                try drafts.snapshot { (drafts: inout Database.Connection) throws -> [Relationship.Target] in
+            return try drafts.connection.withLock { (drafts: inout Database.Connection) throws -> [Target] in
+                try drafts.snapshot { (drafts: inout Database.Connection) throws -> [Target] in
                     // Nothing else holds them, as in `value(of:key:drafts:)`.
-                    nonisolated(unsafe) var found: [Relationship.Target] = []
+                    nonisolated(unsafe) var found: [Target] = []
                     try Database.Relationship.Scope.$current.withValue(areLive ? Database.Relationship.Scope(live: self) : nil) { () throws -> Void in
-                        found = try values(of: type, as: Relationship.Target.self, at: [place], isRegistered: isFollowed, drafts: &drafts)[0]
+                        found = try values(of: type, as: Target.self, at: [place], isRegistered: isFollowed, drafts: &drafts)[0]
                     }
                     return found
                 }
             }
         }
+    }
+
+    /// The value the `@Reference` at `place` refers to now, live as ``fetch(_:live:)`` returns one.
+    package func fetch<Target: Codable & Identifiable>(at place: Database.Relationship.Place) -> Target? where Target.ID: Codable {
+        let values: [Target] = values(at: place)
+        return values.first
     }
 
     /// Reads the values each of `properties` of each of `holders` refers to, for the property to read from then on. Those of one property are
@@ -307,6 +320,19 @@ extension Database.Context {
         // Only named, `Array(book.tags.prefix(1))` is the same as all of them, and would remove them all.
         let sample: Target? = values(of: references).first
         unrelate(nil as [Target]?, at: Database.Relationship.Scope.place(of: references, sample: sample))
+    }
+
+    /// Makes the `@Reference` at `place` refer to `target`, inserted as given, or to nothing when it is nil. It does nothing for a value the
+    /// context does not have, never inserted or deleted since.
+    package func insert<Target: Codable & Identifiable>(_ target: Target?, at place: Database.Relationship.Place) where Target.ID: Codable {
+        let holder: (isHere: Bool, relationships: Database.Relationship.Properties) = read { () throws -> (isHere: Bool, relationships: Database.Relationship.Properties) in
+            try drafts.connection.withLock { (drafts: inout Database.Connection) throws -> (isHere: Bool, relationships: Database.Relationship.Properties) in
+                (isHere: try drafts.hasValue(id: place.id, in: place.side.type) ?? drafts.hasValue(id: place.id, in: place.side.type, of: "container") ?? false,
+                 relationships: drafts.types[place.side.type]?.relationships ?? [:])
+            }
+        }
+        guard holder.isHere else { return }
+        if let target { relate([target], at: (place: place, relationships: holder.relationships)) } else { unrelate(nil as [Target]?, at: (place: place, relationships: holder.relationships)) }
     }
 
     /// Inserts each of `targets`, and relates the value and property at `source` to it, as

@@ -456,6 +456,28 @@ Each field writes to its tag by id, so what is typed never lands in another as t
 `$note.tags.filter { $0.wrappedValue.isPinned }`. A keystroke runs the row it is typed in alone, unless the `body`
 around it reads the tags too, as that filter does.
 
+An optional `@Record` is given a `@Reference`, and is what that refers to now, so the view can link and unlink it too:
+
+```swift
+struct AuthorSection: View {
+    @Record var author: Author?
+
+    var body: some View {
+        if let $author = Record($author) {
+            TextField("Name", text: $author.name)
+            Button("Remove") { author = nil }                               // Deletes no author, unless by `.deleteOrphans`.
+        } else {
+            Button("Add") { author = Author() }                             // Inserted, and linked to the note.
+        }
+    }
+}
+
+AuthorSection(author: note.author)
+```
+
+Give it the property itself: nothing says whose author `nil` is, or one fetched before, so both stop the app as the view is made, as does
+`note.author?.city`. `$note.author` is the same record without a view of its own, as in `if let $author = Record($note.author)`.
+
 Insert a value before a view edits it: a change to one the context does not have, or no longer has, is ignored.
 
 `@Records` does the same for a list. It takes what `context.fetch(_:where:sortedBy:limit:)` takes:

@@ -27,44 +27,130 @@ public import SwiftUI
 /// `context.fetchCount(note.tags)`, which decodes none. They stay read-only. `$note.tags` is a ``Collection`` of
 /// records, to edit each tag, or to add and remove some.
 ///
+/// An optional one is given a `@Reference`, and is what that refers to now. The view updates as the note gets another author or none, and
+/// it can link and unlink one:
+///
+///     struct AuthorSection: View {
+///         @Record var author: Author?
+///
+///         var body: some View {
+///             if let $author = Record($author) {
+///                 TextField("Name", text: $author.name)
+///                 Button("Remove") { author = nil }
+///             } else {
+///                 Button("Add") { author = Author() }
+///             }
+///         }
+///     }
+///
+///     AuthorSection(author: note.author)
+///
+/// Give it the property itself, as `context.fetch(_:)` takes one. With anything else, such as nil, an author fetched before or
+/// `note.author?.city`, it traps, as nothing says whose author it is.
+///
 /// Insert a value before a view edits it. A change to one the context does not have, never inserted or deleted since, is ignored, so a
 /// last keystroke cannot bring a deleted value back. The view then shows the copy it was given.
 @propertyWrapper @dynamicMemberLookup
-public struct Record<Value: Codable & Identifiable>: DynamicProperty, Identifiable where Value.ID: Codable {
+public struct Record<Value>: DynamicProperty {
     @Environment(Database.Context.self) private var environment
     /// The context of one that no view holds, as those of a ``Collection``, for which SwiftUI sets no environment.
     private let own: Database.Context?
     var context: Database.Context { own ?? environment }
-    /// The copy the view was given: it says which value this is.
-    private let given: Value
+    /// The copy the view was given: it says which value this is. It is nil for a relationship.
+    fileprivate let given: Value
+    /// Where the relationship is that the view was given, such as `note.author`, or nil for a value. The closure that names it is not kept,
+    /// as SwiftUI takes a view that holds one for changed each time its parent runs.
+    fileprivate let place: Database.Relationship.Place?
+    /// How it is read and written: a type, and no closure, for the same reason.
+    private let source: any Source<Value>.Type
 
     /// The value with the id of `wrappedValue`. Swift's own initializer of a view calls it: `NoteEditor(note: note)`.
-    public init(wrappedValue: Value) {
-        given = wrappedValue
-        own = nil
+    public init(wrappedValue: Value) where Value: Codable & Identifiable, Value.ID: Codable { self.init(wrappedValue, in: nil) }
+
+    /// What `reference` refers to, a `@Reference` such as `note.author`. Swift's own initializer of a view calls it:
+    /// `AuthorSection(author: note.author)`. It traps when given anything else.
+    ///
+    /// Nothing keeps `reference`. It is `@escaping` only because Swift 6.2 crashes as it compiles a view with one that is not.
+    public init<Target: Codable & Identifiable>(wrappedValue reference: @autoclosure @escaping () -> Target?) where Value == Target?, Target.ID: Codable {
+        self.init(reference, in: nil)
     }
 
     /// `record` itself. Swift calls it for a closure's `$tag`, as in `ForEach($note.tags) { $tag in … }`.
     public init(projectedValue record: Record<Value>) { self = record }
 
-    init(_ value: Value, in context: Database.Context) {
-        given = value
+    init(_ value: Value, in context: Database.Context?) where Value: Codable & Identifiable, Value.ID: Codable {
         own = context
+        given = value
+        place = nil
+        source = Given<Value>.self
     }
 
-    public var id: Value.ID { given.id }
+    init<Target: Codable & Identifiable>(_ reference: () -> Target?, in context: Database.Context?) where Value == Target?, Target.ID: Codable {
+        own = context
+        given = nil
+        place = Database.Relationship.place(of: reference)
+        source = Referred<Target>.self
+    }
 
     /// The value as the context has it now.
     public var wrappedValue: Value {
-        get { context.fetch(Value.self, live: id) ?? given }
-        nonmutating set { if context.fetch(Value.self, id: id) != nil { context.insert(newValue) } }
+        get { source.value(of: self) }
+        nonmutating set { source.set(newValue, of: self) }
     }
 
     /// This, whose members are bindings: `$note.title` is a `Binding<String>`, as it is of a `Bindable`.
     public var projectedValue: Record<Value> { self }
+}
+
+/// How a ``Record`` reads and writes a value of its kind, as its `Value` alone does not say that it is `Codable`.
+private protocol Source<Value> {
+    associatedtype Value
+    static func value(of record: Record<Value>) -> Value
+    static func set(_ value: Value, of record: Record<Value>)
+}
+
+/// Of a value, by its id.
+private enum Given<Value: Codable & Identifiable>: Source where Value.ID: Codable {
+    static func value(of record: Record<Value>) -> Value { record.context.fetch(Value.self, live: record.given.id) ?? record.given }
+
+    static func set(_ value: Value, of record: Record<Value>) {
+        if record.context.fetch(Value.self, id: record.given.id) != nil { record.context.insert(value) }
+    }
+}
+
+/// Of what a `@Reference` refers to. One of a note never inserted has no place, and refers to nothing.
+private enum Referred<Target: Codable & Identifiable>: Source where Target.ID: Codable {
+    static func value(of record: Record<Target?>) -> Target? {
+        guard let place: Database.Relationship.Place = record.place else { return nil }
+        return record.context.fetch(at: place)
+    }
+
+    static func set(_ value: Target?, of record: Record<Target?>) {
+        if let place: Database.Relationship.Place = record.place { record.context.insert(value, at: place) }
+    }
+}
+
+extension Record: Identifiable where Value: Codable & Identifiable, Value.ID: Codable {
+    /// The record of the value `record` refers to now, or nil when it refers to none, as `Binding` has one of an optional:
+    ///
+    ///     if let $author = Record($note.author) { TextField("Author", text: $author.name) }
+    public init?(_ record: Record<Value?>) {
+        guard let value: Value = record.wrappedValue else { return nil }
+        self.init(value, in: record.context)
+    }
+
+    public var id: Value.ID { given.id }
 
     /// A binding to the property of the value that `keyPath` names.
     public subscript<Member>(dynamicMember keyPath: WritableKeyPath<Value, Member>) -> Binding<Member> {
         Binding(get: { wrappedValue[keyPath: keyPath] }, set: { (member: Member) -> Void in wrappedValue[keyPath: keyPath] = member })
+    }
+
+    /// The record of what the `@Reference` property `keyPath` names refers to, to link another or none: `$note.author.wrappedValue = nil`. An
+    /// optional the value stores itself is a `Binding`, as any other property of it.
+    @_disfavoredOverload
+    public subscript<Target: Codable & Identifiable>(dynamicMember keyPath: KeyPath<Value, Target?>) -> Record<Target?> where Target.ID: Codable {
+        let value: Value = wrappedValue
+        return Record<Target?>({ () -> Target? in value[keyPath: keyPath] }, in: context)
     }
 }

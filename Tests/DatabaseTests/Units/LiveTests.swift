@@ -114,6 +114,49 @@ import Testing
         #expect(watch.isTold && after.map(\.title) == ["Emma"])
     }
 
+    /// As an optional `@Record` does, which keeps only where its author is.
+    @Test(arguments: [false, true]) func readsAndRelatesAtAPlace(isSaved: Bool) throws {
+        if isSaved { try context.save() }
+        let live: Book = try live()
+        let place: Database.Relationship.Place = try #require(Database.Relationship.place { () -> Author? in live.author })
+        // The same one from any copy of the book, whatever it refers to now.
+        let named: Database.Relationship.Place = try #require(Database.Relationship.place { () -> Author? in book.author })
+        #expect(place.id == named.id && place.side == named.side)
+        func author() -> Author? { context.fetch(at: place) }
+        #expect(author()?.name == "Ann" && author()?.books.first?.tags.count == 2)
+
+        context.insert(Author(id: 2, name: "Bob"), at: place)
+        #expect(author()?.name == "Bob" && live.author?.id == 2)
+        context.insert(nil as Author?, at: place)
+        context.insert(nil as Author?, at: place)
+        #expect(author() == nil && live.author == nil && context.fetchCount(Author.self) == 2)
+        context.insert(Author(id: 1, name: "Ann B"), at: place)
+        #expect(author()?.name == "Ann B" && live.tags.count == 2)
+
+        // Nothing comes to a book that is gone, nor to one never inserted.
+        context.delete(Book.self, id: book.id)
+        context.insert(Author(id: 3), at: place)
+        #expect(author() == nil && context.fetch(Author.self, id: 3) == nil && context.fetch(Book.self, id: book.id) == nil)
+        let unknown: Database.Relationship.Place? = Database.Relationship.place { () -> Author? in Book(title: "New").author }
+        #expect(unknown == nil)
+    }
+
+    /// A parent that only names the author for its child is not told of it, and the child is.
+    @Test func namingAPlaceReadsNothing() throws {
+        let live: Book = try live()
+        let place: Database.Relationship.Place = try #require(Database.Relationship.place { () -> Author? in live.author })
+        func told(by change: () -> Void) throws -> [Bool] {
+            let parent: Watch = try Watch { _ = Database.Relationship.place { () -> Author? in live.author } }
+            let child: Watch = try Watch { _ = context.fetch(at: place) as Author? }
+            change()
+            return [parent.isTold, child.isTold]
+        }
+        #expect(try told { context.insert(Author(id: 1, name: "Edited")) } == [false, true])
+        #expect(try told { context.insert(Author(id: 2), at: place) } == [false, true])
+        #expect(try told { context.insert(nil as Author?, at: place) } == [false, true])
+        #expect(try told { context.insert(Tag(id: "other")) } == [false, false])
+    }
+
     /// As `$note.tags` lists them, for rows that each read their own.
     @Test(arguments: [false, true]) func listsWithoutFollowingEach(isSaved: Bool) throws {
         if isSaved { try context.save() }
