@@ -222,8 +222,16 @@ extension Database.Relationship {
         var isDecoding: Bool { unused != nil }
         /// The relationships an autoclosure read.
         var read: [any Wrapper] = []
-        /// What the first of them read instead, each a `Target` fetched since, so that an autoclosure goes on to the next.
-        var known: [Any] = []
+        /// The context each of them reads what it refers to now through, or nil when they are only named.
+        private(set) var reader: Database.Context?
+        /// What each that refers to many reads instead, an array of its `Target`.
+        private var samples: Any?
+        /// What the last of them read: through ``reader`` a `Target` or nil, or an array of them, kept so that no other takes its ``storage``.
+        private(set) var last: Any?
+        /// Whether the last of them refers to no value, so that nothing goes on through it.
+        private(set) var isStopped: Bool = false
+        /// Where the values of the last of them are, when it refers to many. No other array is there, not even another empty one.
+        private var storage: UnsafeRawPointer?
         /// The context whose live values are being read, if they are.
         private let context: Database.Context?
 
@@ -241,31 +249,93 @@ extension Database.Relationship {
             self.context = context
         }
 
-        /// The relationship `property` reads, such as `book.author`, and what its value's type declares, or nil
-        /// when no context has inserted or fetched that value. Traps when it does not read exactly one relationship.
-        static func place<Value>(of property: () -> Value) -> (place: Database.Relationship.Place, relationships: Database.Relationship.Properties)? {
+        /// For reading what each relationship an autoclosure names refers to now.
+        convenience init(reader: Database.Context) {
+            self.init()
+            self.reader = reader
+        }
+
+        /// The relationship `reference` names, such as `book.author`, and what its value's type declares, or nil
+        /// when no context has inserted or fetched that value. Traps when it is not exactly one relationship.
+        static func place<Target>(of reference: () -> Target?) -> (place: Database.Relationship.Place, relationships: Database.Relationship.Properties)? {
             let scope: Scope = Scope()
-            scope.name(property)
-            precondition(scope.read.count == 1, "The \(Value.self) given reads \(scope.read.count) relationships. Name one, such as book.author.")
-            let wrapper: any Wrapper = scope.read[0]
+            _ = scope.name(reference)
+            return scope.place(as: Target?.self)
+        }
+
+        /// As ``place(of:)`` of one value, for one that refers to many, such as `book.tags`. In debug builds, a `sample` of what it can refer
+        /// to tells `Array(book.tags.prefix(3))` from it too, which of no values is the same array.
+        static func place<Target>(of references: () -> [Target], sample: Target?) -> (place: Database.Relationship.Place, relationships: Database.Relationship.Properties)? {
+            let scope: Scope = Scope()
+            let values: [Target] = scope.name(references)
+            let place: (place: Database.Relationship.Place, relationships: Database.Relationship.Properties)? = scope.place(as: [Target].self)
+            precondition(scope.isLast(values), misuse(of: [Target].self))
+            assert(sample.map { (sample: Target) -> Bool in isItself(references, of: sample) } ?? true, misuse(of: [Target].self))
+            return place
+        }
+
+        /// Whether `references` returns all it reads, when that is many copies of `sample`.
+        static func isItself<Target>(_ references: () -> [Target], of sample: Target) -> Bool {
+            let scope: Scope = Scope()
+            scope.samples = Array(repeating: sample, count: 1_000)
+            return scope.isLast(scope.name(references))
+        }
+
+        /// The one relationship read, of a property of `type`.
+        private func place(as type: Any.Type) -> (place: Database.Relationship.Place, relationships: Database.Relationship.Properties)? {
+            precondition(read.count == 1, "The \(type) given reads \(read.count) relationships. Name one, such as book.author.")
+            let wrapper: any Wrapper = read[0]
             // One that stopped at a nil on its way, such as `note.author?.city`, read only the first.
-            precondition(type(of: wrapper).valueType == Value.self, "The \(Value.self) given goes through another relationship. Read that one first, then name one of its value.")
-            return wrapper.owner.place(at: wrapper.property, isToOne: type(of: wrapper).isToOne)
+            precondition(Swift.type(of: wrapper).valueType == type, "The \(type) given goes through another relationship. Read that one first, then name one of its value.")
+            return wrapper.owner.place(at: wrapper.property, isToOne: Swift.type(of: wrapper).isToOne)
         }
 
-        /// Learns which relationships `property` reads, in order, such as that of `book.author`. Traps when it reads none.
-        func name<Value>(_ property: () -> Value) {
-            read.removeAll(keepingCapacity: true)
-            _ = Self.$current.withValue(self) { () -> Value in property() }
+        /// Runs `property`, and learns which relationships it reads, in order, such as that of `book.author`. Traps when it reads none.
+        func name<Value>(_ property: () -> Value) -> Value {
+            let value: Value = Self.$current.withValue(self) { () -> Value in property() }
             precondition(!read.isEmpty, "The \(Value.self) given is not a @Reference or @References property of a value, such as book.author.")
+            return value
         }
 
-        /// The relationship `property` reads after those already ``known``, or nil when it reads no other.
-        func next<Value>(readBy property: () -> Value) -> (any Wrapper)? {
-            name(property)
-            // Nothing goes on through a nil, so this names two, such as `book.author ?? book.editor`.
-            precondition(!known.isEmpty || read.count == 1 || read[0].isRead, "The \(Value.self) given reads \(read.count) relationships. Name one, such as book.author.")
-            return read.count > known.count ? read[known.count] : nil
+        /// What `reference` reads while it is named.
+        func read<Target>(_ reference: Reference<Target>) -> Target? {
+            goOn(to: reference)
+            // Decoding has the context locked.
+            guard let reader else { return (reference.included ?? (isDecoding ? nil : reference.live))?.first }
+            let value: Target? = reader.values(of: reference, areLive: false).first
+            last = value
+            isStopped = value == nil
+            return value
+        }
+
+        /// What `references` reads while it is named: only what its value was fetched with, unless there is a ``reader``.
+        func read<Target>(_ references: References<Target>) -> [Target] {
+            goOn(to: references)
+            var values: [Target] = reader?.values(of: references, areLive: false) ?? samples as? [Target] ?? references.included ?? []
+            if values.isEmpty { values.reserveCapacity(1) }
+            last = values
+            storage = values.withUnsafeBufferPointer { (values: UnsafeBufferPointer<Target>) -> UnsafeRawPointer? in UnsafeRawPointer(values.baseAddress) }
+            return values
+        }
+
+        /// Adds `wrapper` to those read. With a ``reader``, only one that refers to a value leads to another.
+        private func goOn<Relationship: Wrapper>(to wrapper: Relationship) {
+            if reader != nil, let previous: any Wrapper = read.last {
+                precondition(!isStopped, "The \(Relationship.valueType) given reads \(read.count + 1) relationships. Name one, such as book.author.")
+                precondition(type(of: previous).isToOne, Self.misuse(of: Relationship.valueType))
+            }
+            read.append(wrapper)
+        }
+
+        /// Whether `values` is what the last relationship read, itself, and not a filtered or sorted copy.
+        func isLast<Target>(_ values: [Target]) -> Bool {
+            type(of: read[read.count - 1]).valueType == [Target].self
+                && values.withUnsafeBufferPointer { (values: UnsafeBufferPointer<Target>) -> Bool in UnsafeRawPointer(values.baseAddress) == storage }
+        }
+
+        /// Why an app cannot give anything else.
+        static func misuse(of type: Any.Type) -> String {
+            "The \(type) given is not a relationship itself, such as note.tags. Fetch that, then filter, sort or count what it returns."
         }
     }
 }

@@ -18,7 +18,7 @@ extension Database.Context {
     ///
     ///     let city: City? = context.fetch(note.author?.city)
     ///
-    /// It traps as that does. It also traps when `reference` is not a `@Reference` property, or when a copy of its
+    /// It takes the property itself, and traps when given anything made of it, or no `@Reference`. It also traps as that does, or when a copy of its
     /// value was inserted under another id: until each is fetched again, nothing tells the two apart.
     public func fetch<Target: Codable & Identifiable>(_ reference: @autoclosure () -> Target?, including properties: PartialKeyPath<Target>...) -> Target? where Target.ID: Codable {
         fetch(reference(), including: properties)
@@ -26,57 +26,30 @@ extension Database.Context {
 
     /// As ``fetch(_:including:)`` with the properties one by one, for a list of them kept elsewhere.
     public func fetch<Target: Codable & Identifiable>(_ reference: @autoclosure () -> Target?, including properties: [PartialKeyPath<Target>]) -> Target? where Target.ID: Codable {
-        // Each `@Reference` it goes through, such as that of `note.author?.city`, is fetched for it to read, until it reads no other.
-        let scope: Database.Relationship.Scope = Database.Relationship.Scope()
-        var found: Target?
-        while let relationship: any Database.Relationship.Wrapper = scope.next(readBy: reference) {
-            precondition(Swift.type(of: relationship).isToOne, "The \(Target?.self) given goes through a @References property. Fetch its values first, then name a property of one.")
-            if Swift.type(of: relationship).valueType == Target?.self {
-                found = value(of: relationship, including: properties)
-                guard let found else { return nil }
-                scope.known.append(found)
-            } else {
-                found = nil
-                guard let value: Any = value(of: relationship) else { return nil }
-                scope.known.append(value)
-            }
+        // Two at once, such as `book.author ?? book.editor`, are both read when only named, whatever the first refers to.
+        assert({ () -> Bool in
+            let scope: Database.Relationship.Scope = Database.Relationship.Scope()
+            _ = scope.name(reference)
+            return scope.read.count == 1 || scope.read[0].isRead
+        }(), "The \(Target?.self) given reads several relationships. Name one, such as book.author.")
+        let scope: Database.Relationship.Scope = Database.Relationship.Scope(reader: self)
+        let value: Target? = scope.name(reference)
+        if scope.isStopped, value == nil { return nil }
+        guard let value, Swift.type(of: scope.read[scope.read.count - 1]).valueType == Target?.self, let last: Target = scope.last as? Target, last.id == value.id else {
+            preconditionFailure(Database.Relationship.Scope.misuse(of: Target?.self))
         }
-        precondition(found != nil, "The \(Target?.self) given is not a @Reference property, though it goes through one.")
-        return found
+        include(properties, in: [value])
+        return value
     }
 
-    /// The value `relationship`, a `@Reference`, refers to now, and with it the values each of `properties` of that value refers to.
-    private func value<Target: Codable & Identifiable>(of relationship: any Database.Relationship.Wrapper, including properties: [PartialKeyPath<Target>]) -> Target? where Target.ID: Codable {
-        read { () throws -> Target? in
-            guard let place: Database.Relationship.Place = relationship.owner.place(at: relationship.property, isToOne: true)?.place else {
-                // The value holding it may be inserted yet.
-                count
-                return nil
-            }
-            register(Database.Relationship.End(type: place.side.type, id: place.id))
-            return try drafts.connection.withLock { (drafts: inout Database.Connection) throws -> sending Target? in
-                func fetch(_ drafts: inout Database.Connection) throws -> sending Target? {
-                    // It brings the type of the value holding it, when that refers back.
-                    let schema: Database.Schema = drafts.types[Target.self]
-                    let inverse: Database.Relationship.Side? = drafts.types.inverse(of: place.side)
-                    let register: (String) -> Void = { (id: String) -> Void in self.register(Database.Relationship.End(type: schema.table, id: id)) }
-                    guard let id: String = try drafts.targets(of: place, inverse: inverse, forEachLost: register).first else { return nil }
-                    register(id)
-                    // Nothing else holds it, as in `value(of:key:drafts:)`.
-                    nonisolated(unsafe) let value: Target? = try value(of: Target.self, key: id, drafts: &drafts)
-                    guard let target: Target = value, Database.Row.matches(target, id: id) else { return nil }
-                    try include(properties, in: [target], isRegistered: true, drafts: &drafts)
-                    return value
-                }
-                // Alone, it needs no snapshot to begin and end.
-                return try properties.isEmpty ? fetch(&drafts) : drafts.snapshot(fetch)
+    /// As ``include(_:in:isRegistered:drafts:)``, for values just fetched.
+    private func include<T>(_ properties: [PartialKeyPath<T>], in holders: [T]) {
+        guard !properties.isEmpty else { return }
+        read { () throws -> Void in
+            try drafts.connection.withLock { (drafts: inout Database.Connection) throws -> Void in
+                try drafts.snapshot { (drafts: inout Database.Connection) throws -> Void in try include(properties, in: holders, isRegistered: true, drafts: &drafts) }
             }
         }
-    }
-
-    /// As ``value(of:including:)`` when only the relationship knows the type.
-    private func value<Relationship: Database.Relationship.Wrapper>(of relationship: Relationship) -> Any? {
-        values(of: relationship, areLive: relationship.owner.context != nil).first
     }
 
     /// The values `references` refers to, as the app sees them through this context, in the order they were added, and with each the
@@ -89,49 +62,29 @@ extension Database.Context {
     ///
     ///     let books: [Book] = context.fetch(note.author?.books)
     ///
-    /// Sort them in Swift for any other order. It traps as ``fetch(_:including:)`` of one value does.
+    /// It takes the property itself, so filter or sort what it returns, or fetch the type with a predicate:
+    ///
+    ///     let short: [Tag] = context.fetch(book.tags).filter { $0.name.count < 5 }
+    ///
+    /// Given `book.tags.filter { … }` it traps, as do all that take a relationship. It also traps as ``fetch(_:including:)`` of one value does.
     public func fetch<Target: Codable & Identifiable>(_ references: @autoclosure () -> [Target]?, including properties: PartialKeyPath<Target>...) -> [Target] where Target.ID: Codable {
         fetch(references(), including: properties)
     }
 
     /// As ``fetch(_:including:)`` with the properties one by one, for a list of them kept elsewhere.
     public func fetch<Target: Codable & Identifiable>(_ references: @autoclosure () -> [Target]?, including properties: [PartialKeyPath<Target>]) -> [Target] where Target.ID: Codable {
-        // As in `fetch(_:including:)` of one value, up to the one it ends with, which is only named.
-        let scope: Database.Relationship.Scope = Database.Relationship.Scope()
-        var isNil: Bool = false
-        func next() -> (any Database.Relationship.Wrapper)? {
-            scope.next { () -> [Target]? in
-                let values: [Target]? = references()
-                isNil = values == nil
-                return values
-            }
-        }
-        var last: (any Database.Relationship.Wrapper)? = next()
-        while let relationship: any Database.Relationship.Wrapper = last, Swift.type(of: relationship).isToOne {
-            guard let value: Any = value(of: relationship) else { return [] }
-            scope.known.append(value)
-            last = next()
-        }
-        guard let relationship: any Database.Relationship.Wrapper = last, Swift.type(of: relationship).valueType == [Target].self else {
-            preconditionFailure("The \([Target].self) given is not a @References property, though it goes through one of another type.")
-        }
-        precondition(!isNil, "The \([Target].self) given goes through a @References property. Fetch its values first, then name a property of one.")
-        return read { () throws -> [Target] in
-            guard let place: Database.Relationship.Place = relationship.owner.place(at: relationship.property, isToOne: false)?.place else {
-                // As in `fetch(_:including:)` of one value.
-                count
-                return []
-            }
-            register(Database.Relationship.End(type: place.side.type, id: place.id))
-            return try drafts.connection.withLock { (drafts: inout Database.Connection) throws -> [Target] in
-                try drafts.snapshot { (drafts: inout Database.Connection) throws -> [Target] in
-                    // Nothing else holds them, as in `value(of:key:drafts:)`.
-                    nonisolated(unsafe) let values: [Target] = try values(of: Target.self, as: Target.self, at: [place], isRegistered: true, drafts: &drafts)[0]
-                    try include(properties, in: values, isRegistered: true, drafts: &drafts)
-                    return values
-                }
-            }
-        }
+        let values: [Target] = self.values(of: references)
+        include(properties, in: values)
+        return values
+    }
+
+    /// The values `references` refers to, read as `references` runs, which returns them as they are.
+    private func values<Target>(of references: () -> [Target]?) -> [Target] {
+        let scope: Database.Relationship.Scope = Database.Relationship.Scope(reader: self)
+        let values: [Target]? = scope.name(references)
+        if scope.isStopped, values?.isEmpty != false { return [] }
+        guard let values, scope.isLast(values) else { preconditionFailure(Database.Relationship.Scope.misuse(of: [Target].self)) }
+        return values
     }
 
     /// The value of `type` with `id`, as ``fetch(_:id:)`` finds it, and with it the values each of `properties` refers to.
@@ -248,13 +201,27 @@ extension Database.Context {
     public func fetchCount<Target: Codable & Identifiable>(_ references: @autoclosure () -> [Target]) -> Int where Target.ID: Codable {
         read { () throws -> Int in
             count
-            guard let place: Database.Relationship.Place = Database.Relationship.Scope.place(of: references)?.place else { return 0 }
+            guard let place: Database.Relationship.Place = Database.Relationship.Scope.place(of: references, sample: nil)?.place else { return 0 }
+            assert(first(at: place).map { (sample: Target) -> Bool in Database.Relationship.Scope.isItself(references, of: sample) } ?? true, Database.Relationship.Scope.misuse(of: [Target].self))
             return try drafts.connection.withLock { (drafts: inout Database.Connection) throws -> Int in
                 try drafts.snapshot { (drafts: inout Database.Connection) throws -> Int in
                     let schema: Database.Schema = try update(Target.self, hidesUnreadable: true, drafts: &drafts)
                     let inverse: Database.Relationship.Side? = drafts.types.inverse(of: place.side)
                     return try Self.count(of: place, inverse: inverse, in: schema.table, drafts: &drafts)
                 }
+            }
+        }
+    }
+
+    /// The first value a property that refers to many refers to, without telling whoever reads now of its edits.
+    private func first<Target: Codable & Identifiable>(at place: Database.Relationship.Place) -> Target? {
+        read { () throws -> Target? in
+            try drafts.connection.withLock { (drafts: inout Database.Connection) throws -> sending Target? in
+                _ = drafts.types[Target.self]
+                guard let id: String = try drafts.targets(of: place, inverse: drafts.types.inverse(of: place.side)).first else { return nil }
+                // Nothing else holds it, as in `value(of:key:drafts:)`.
+                nonisolated(unsafe) let value: Target? = try value(of: Target.self, key: id, drafts: &drafts)
+                return value
             }
         }
     }
@@ -281,7 +248,7 @@ extension Database.Context {
     ///
     /// Otherwise as ``insert(_:into:)`` into a `@Reference`: `target` refers back, and is inserted as given.
     public func insert<Target: Codable & Identifiable>(_ target: Target, into references: @autoclosure () -> [Target]) where Target.ID: Codable {
-        relate([target], at: Database.Relationship.Scope.place(of: references))
+        relate([target], at: Database.Relationship.Scope.place(of: references, sample: target))
     }
 
     /// Adds each of `targets` to the values `references` refers to, in order and after the others, as a draft until ``save()``.
@@ -291,7 +258,7 @@ extension Database.Context {
     /// Otherwise as ``insert(_:into:)`` of each, but all are written together. Of several with one id, the first
     /// gives the place and the last the value.
     public func insert<Target: Codable & Identifiable>(_ targets: [Target], into references: @autoclosure () -> [Target]) where Target.ID: Codable {
-        relate(targets, at: Database.Relationship.Scope.place(of: references))
+        relate(targets, at: Database.Relationship.Scope.place(of: references, sample: targets.first))
     }
 
     /// Makes `reference` refer to nothing, as a draft until ``save()``, if it refers to `target` now. Neither value is
@@ -307,7 +274,7 @@ extension Database.Context {
     ///
     ///     context.remove(fiction, from: book.tags)
     public func remove<Target: Codable & Identifiable>(_ target: Target, from references: @autoclosure () -> [Target]) where Target.ID: Codable {
-        unrelate([target], at: Database.Relationship.Scope.place(of: references))
+        unrelate([target], at: Database.Relationship.Scope.place(of: references, sample: target))
     }
 
     /// Takes each of `targets` out of the values `references` refers to, as a draft until ``save()``, if it is one now.
@@ -316,15 +283,17 @@ extension Database.Context {
     ///
     /// Otherwise as ``remove(_:from:)`` of each, but all are written together.
     public func remove<Target: Codable & Identifiable>(_ targets: [Target], from references: @autoclosure () -> [Target]) where Target.ID: Codable {
-        unrelate(targets, at: Database.Relationship.Scope.place(of: references))
+        unrelate(targets, at: Database.Relationship.Scope.place(of: references, sample: targets.first))
     }
 
-    /// Makes `references` refer to no values, as a draft until ``save()``, without fetching them. None of them is deleted, unless
+    /// Makes `references` refer to no values, as a draft until ``save()``. None of them is deleted, unless
     /// a ``DeleteRule/deleteOrphans`` finds one that nothing refers to any more.
     ///
     ///     context.removeAll(from: book.tags)
     public func removeAll<Target: Codable & Identifiable>(from references: @autoclosure () -> [Target]) where Target.ID: Codable {
-        unrelate(nil as [Target]?, at: Database.Relationship.Scope.place(of: references))
+        // Only named, `Array(book.tags.prefix(1))` is the same as all of them, and would remove them all.
+        let sample: Target? = values(of: references).first
+        unrelate(nil as [Target]?, at: Database.Relationship.Scope.place(of: references, sample: sample))
     }
 
     /// Inserts each of `targets`, and relates the value and property at `source` to it, as
