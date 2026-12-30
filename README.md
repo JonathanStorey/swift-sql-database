@@ -446,16 +446,15 @@ Every reading fetches again, so keep `note.tags` in a constant to use it twice, 
 ```swift
 List {
     ForEach($note.tags) { $tag in TextField("Name", text: $tag.name) }
-        .onDelete { $note.tags.remove(atOffsets: $0) }                  // The tag stays in the database.
+        .onDelete { $note.tags.remove(atOffsets: $0) }                  // Deletes no tag, unless by `.deleteOrphans`.
     Button("Add") { $note.tags.insert(Tag(name: "New")) }
 }
 ```
 
 Each field writes to its tag by id, so what is typed never lands in another as the list changes. Beside `insert(_:)` there are `remove(_:)`,
 `remove(atOffsets:)` and `removeAll()`. The rest is Swift's: a record is not the tag itself, so a filter reads
-`$note.tags.filter { $0.wrappedValue.isPinned }`. A keystroke runs every row written this way, as with an array in a
-`@State`. For hundreds of them, give each row a view with its own `@Record var tag: Tag`, as in `ForEach(note.tags) { TagRow(tag: $0) }`, and only
-that row runs.
+`$note.tags.filter { $0.wrappedValue.isPinned }`. A keystroke runs the row it is typed in alone, unless the `body`
+around it reads the tags too, as that filter does.
 
 Insert a value before a view edits it: a change to one the context does not have, or no longer has, is ignored.
 
