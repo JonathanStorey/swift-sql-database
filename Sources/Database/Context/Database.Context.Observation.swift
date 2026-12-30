@@ -34,7 +34,7 @@ extension Database.Context {
     /// What the observers of one value, or of one list or count, track, for its key path alone. It takes one argument, because a key path
     /// with two gets slower to track with every value tracked.
     ///
-    /// It must stay the only such subscript. An optimized build for Apple's platforms merges two with the same body into one function, and
+    /// It must stay the only such subscript. In an app built for release, Apple's linker merges two with the same body into one function, and
     /// Swift tells their key paths apart by its address alone. It then reads the argument of one as that of the other, which crashes.
     private subscript(observed: Observed) -> Void { () }
 

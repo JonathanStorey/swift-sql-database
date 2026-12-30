@@ -69,7 +69,7 @@ import Testing
         #expect(reads[0].isTold && !here.isTold)
     }
 
-    /// As a page of many does, which once crashed in optimized builds alone, for Apple's platforms. Run it with `-c release` there.
+    /// As a page of many does, which once crashed in an app built for release alone. `Tests/README.md` says how to run it as one.
     @Test func aViewReadsManyValuesAndLists() throws {
         let page: Watch = try Watch {
             for index: Int in 0..<100 {

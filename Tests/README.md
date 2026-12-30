@@ -19,11 +19,11 @@ BENCHMARK_MEMORY=1 swift test -c release -Xswiftc -enable-testing --filter strea
 
 CI runs all four on Linux, the last three on one release build.
 
-An optimized build for Apple's platforms can crash where no other does, so run what observes there before a release. It is no test of
-the messages of traps, which an optimized build leaves out:
+An app that Xcode builds for release can crash where no other build does, as its linker merges functions that are the same. Run the tests
+so on a Mac before a release. The two skipped read the messages of traps, which an optimized build leaves out:
 
 ```sh
-swift test -c release -Xswiftc -enable-testing --skip TrapTests
+swift test -c release -Xswiftc -enable-testing -Xlinker -deduplicate --skip TrapTests --skip twoTypesOfOneNameCannotBeStored
 ```
 
 ## Environment
