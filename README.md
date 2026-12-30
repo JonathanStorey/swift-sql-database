@@ -145,6 +145,9 @@ context.removeAll(from: book.tags)                        // The tags stay in th
 try context.save()
 ```
 
+A fetch can go through one `@Reference` to another property: `context.fetch(note.author?.city)` is nil, and
+`context.fetch(note.author?.books)` empty, when the note has no author.
+
 The property itself is read-only: `book.author` names the relationship, and `fetch` reads it. Unless the book was fetched
 `including:` it, as below, it reads nil, or an empty array.
 It takes no default, and a value cannot be made with others, so inserting into the property is the one way to relate them. A
@@ -419,6 +422,22 @@ struct NoteEditor: View {
 
 NoteEditor(note: note)
 ```
+
+Its relationships read what they refer to now, at any depth, without `including:`. Each is fetched when `body` reads it, so a view
+loads only what it shows:
+
+```swift
+@Record var note: Note
+
+var body: some View {
+    if let author: Author = note.author { AuthorEditor(author: author) }
+    Text(note.author?.city?.name ?? "None")
+    ForEach(note.tags) { (tag: Tag) in Text(tag.name) }
+}
+```
+
+Every reading fetches again, so keep `note.tags` in a constant to use it twice, and count with `context.fetchCount(note.tags)`. They are still
+changed by `context.insert(_:into:)` and `context.remove(_:from:)`. A note fetched any other way reads as before.
 
 Insert a value before a view edits it: a change to one the context does not have, or no longer has, is ignored.
 

@@ -13,6 +13,24 @@ import Testing
         var cover: Cover = Cover()
         /// Named as what `Record` has inside, which must not hide it.
         var context: String = ""
+        @Reference var author: Author?
+        @References var tags: [Tag]
+    }
+
+    struct Author: Codable, Identifiable {
+        var id: Int
+        var name: String = ""
+        @Reference var city: City?
+    }
+
+    struct City: Codable, Identifiable {
+        var id: Int
+        var name: String = ""
+    }
+
+    struct Tag: Codable, Identifiable {
+        var id: String
+        var name: String = ""
     }
 
     struct Cover: Codable { var color: String = "white" }
@@ -166,6 +184,69 @@ import Testing
         try await update(window) { log.title == "Two" }
         log.titleBinding?.wrappedValue = "Second"
         #expect(note(2)?.title == "Second" && note(1)?.title == "One")
+    }
+
+    /// A note with what it refers to, each author and tag in a view with a `@Record` of its own.
+    struct Page: View {
+        struct AuthorEditor: View {
+            @Record var author: Author
+            let log: Log
+            var body: some View {
+                let _: Void = { log.titleBinding = $author.name }()
+                TextField("Author", text: $author.name)
+            }
+        }
+
+        struct TagEditor: View {
+            @Record var tag: Tag
+            var body: some View { TextField("Tag", text: $tag.name) }
+        }
+
+        @Record var note: Note
+        let log: Log
+
+        var body: some View {
+            let _: Void = { log.bodies += 1 }()
+            VStack {
+                if let author: Author = note.author { AuthorEditor(author: author, log: log) }
+                TextField("City", text: .constant(note.author?.city?.name ?? "None"))
+                ForEach(note.tags) { (tag: Tag) in TagEditor(tag: tag) }
+            }
+        }
+    }
+
+    @Test func aViewShowsWhatItsValueRefersTo() async throws {
+        let note: Note = try #require(note(1))
+        let log: Log = Log()
+        // A plain copy, which says nothing of its author.
+        let window: NSWindow = window(Page(note: note, log: log))
+        defer { window.close() }
+        func shows(_ texts: String..., sourceLocation: SourceLocation = #_sourceLocation) async throws {
+            try await update(window) { fields(window.contentView).map(\.stringValue) == texts }
+            #expect(fields(window.contentView).map(\.stringValue) == texts, sourceLocation: sourceLocation)
+        }
+        try await shows("None")
+
+        let ann: Author = Author(id: 1, name: "Ann")
+        context.insert(ann, into: note.author)
+        try await shows("Ann", "None")
+        context.insert(City(id: 1, name: "Bath"), into: ann.city)
+        context.insert([Tag(id: "a", name: "A"), Tag(id: "b", name: "B")], into: note.tags)
+        try await shows("Ann", "Bath", "A", "B")
+
+        // Typed in the author's own view, saved elsewhere, renamed, and taken away.
+        log.titleBinding?.wrappedValue = "Ann B"
+        try await shows("Ann B", "Bath", "A", "B")
+        #expect(context.fetch(Author.self, id: 1)?.name == "Ann B")
+        try context.save()
+        let other: Database.Context = Database.Context(database)
+        other.insert(City(id: 1, name: "London"))
+        other.insert(Tag(id: "a", name: "A2"))
+        try other.save()
+        try await shows("Ann B", "London", "A2", "B")
+        context.remove(Tag(id: "a"), from: note.tags)
+        context.remove(ann, from: note.author)
+        try await shows("None", "B")
     }
 }
 #endif

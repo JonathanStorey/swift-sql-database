@@ -201,6 +201,45 @@ import Versioning
         #expect(context.fetch(book.author) == Self.ann)
     }
 
+    // MARK: Through others
+
+    /// `context.fetch(note.author?.city)`: each step is a `@Reference`, of the same type as the last here, so nothing but the values tells
+    /// where it ends.
+    @Test(arguments: [false, true]) func fetchingThroughOthers(isSaved: Bool) throws {
+        let context: Database.Context = Database.Context(try Database())
+        let folders: [Folder] = ["a", "b", "c"].map { (id: String) -> Folder in Folder(id: id) }
+        context.insert(folders)
+        context.insert(folders[1], into: folders[0].parent)
+        context.insert(folders[2], into: folders[1].parent)
+        if isSaved { try context.save() }
+        let folder: Folder = try #require(context.fetch(Folder.self, id: "a"))
+        #expect(context.fetch(folder.parent)?.id == "b" && context.fetch(folder.parent?.parent)?.id == "c")
+        #expect(context.fetch(folder.parent?.parent?.parent) == nil && context.fetch(folder.parent?.parent?.parent?.parent) == nil)
+        // What it returns reads as any other fetched value does.
+        #expect(context.fetch(Folder(id: "new").parent?.parent) == nil && context.fetch(folder.parent?.parent)?.parent == nil)
+        // The same from one that has its parent, also once that is another.
+        let included: Folder = try #require(context.fetch(Folder.self, id: "a", including: \.parent))
+        #expect(context.fetch(included.parent?.parent)?.id == "c" && context.fetch(included.parent!.parent)?.id == "c")
+        context.insert(folders[2], into: folders[0].parent)
+        #expect(context.fetch(included.parent?.parent) == nil && context.fetch(included.parent)?.id == "c")
+        // And from a live one, as a view has.
+        context.insert(folders[1], into: folders[2].parent)
+        let live: Folder = try #require(context.fetch(Folder.self, live: "a"))
+        #expect(context.fetch(live.parent?.parent)?.id == "b" && context.fetch(live.parent!.parent)?.id == "b")
+    }
+
+    @Test func fetchingThroughAnotherType() {
+        let context: Database.Context = Database.Context(try! Database())
+        let france: Country = Country(id: "France")
+        context.insert(france)
+        #expect(context.fetch(france.capital?.country) == nil)
+        context.insert(City(id: "Paris"), into: france.capital)
+        #expect(context.fetch(france.capital?.country) == nil)
+        context.insert(france, into: context.fetch(france.capital)!.country)
+        #expect(context.fetch(france.capital?.country)?.id == "France" && context.fetch(france.capital?.country?.capital)?.id == "Paris")
+        #expect(context.fetch(france.capital?.country, including: \.capital)?.capital?.id == "Paris")
+    }
+
     // MARK: Removing
 
     @Test func removesTheTargetItRefersTo() throws {

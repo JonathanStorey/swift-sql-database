@@ -15,6 +15,11 @@ extension Database.Relationship {
     }
 }
 
+extension Database.Relationship.Wrapper {
+    /// The type of the property: `Target?`, or `[Target]`.
+    static var valueType: Any.Type { isToOne ? Target?.self : [Target].self }
+}
+
 extension Reference: Database.Relationship.Wrapper {
     static var isToOne: Bool { true }
 
@@ -41,9 +46,16 @@ extension Database.Relationship.Wrapper {
     /// Whether its own value was fetched with the values it refers to, even when there are none.
     var isIncluded: Bool { included != nil }
 
+    /// The values it refers to now, when its own value is a live one, as ``Database/Context/fetch(_:live:)`` returns, or nil when it is not.
+    var live: [Target]? { owner.context?.values(of: self) }
+
+    /// Whether its property reads a value, and not nil or empty.
+    var isRead: Bool { (included ?? live)?.isEmpty == false }
+
     /// Whether both were fetched with the same values in the same order, or neither with any. One fetched with none is not the same as
-    /// one fetched without them. Those that are not `Equatable` are compared by their ids alone.
+    /// one fetched without them, nor is a live one, whatever it reads now. Those that are not `Equatable` are compared by their ids alone.
     func reads(sameAs other: Self) -> Bool {
+        guard owner.context === other.owner.context else { return false }
         // Nearly every value: fetched without them.
         if owner.included.isEmpty, other.owner.included.isEmpty { return true }
         guard let values: [Target] = included, let others: [Target] = other.included else { return isIncluded == other.isIncluded }
@@ -142,14 +154,18 @@ extension Database.Relationship {
         /// By property, the values a fetch included, each an array of the property's `Target`. Written only before the
         /// fetch returns the value this belongs to, so reading it needs no lock.
         nonisolated(unsafe) var included: [String: Any] = [:]
+        /// The context a live value's relationships are read through, and nil for any other value. Written as ``included`` is, and weak, as a
+        /// value never keeps its context.
+        nonisolated(unsafe) weak var context: Database.Context?
 
         init() {
             state = Mutex((value: nil, property: nil, isAmbiguous: false))
         }
 
-        /// The owner of every relationship of a value read from the database.
-        init(_ value: Value) {
+        /// The owner of every relationship of a value read from the database, a live one when there is a `context`.
+        init(_ value: Value, context: Database.Context?) {
             state = Mutex((value: value, property: nil, isAmbiguous: false))
+            if let context { self.context = context }
         }
 
         /// Takes `value` as the one this belongs to, as its property `property` when this is the owner of one alone.
@@ -192,7 +208,7 @@ extension Database.Relationship {
         }
         /// The owner the relationships of the value being read share, made for the first of them.
         var owner: Owner? {
-            if shared == nil { shared = value.map { (value: Owner.Value) -> Owner in Owner(value) } }
+            if shared == nil { shared = value.map { (value: Owner.Value) -> Owner in Owner(value, context: context) } }
             return shared
         }
         private var shared: Owner? = nil
@@ -202,25 +218,54 @@ extension Database.Relationship {
         typealias Declared = (wrapper: any Wrapper.Type, from: AnyKeyPath?, deleteRule: DeleteRule)
         /// All of them, in the order of the properties, or nil when the type is known already.
         var declared: [Declared]?
+        /// Whether a value is being decoded, which locks the context.
+        var isDecoding: Bool { unused != nil }
         /// The relationships an autoclosure read.
         var read: [any Wrapper] = []
+        /// What the first of them read instead, each a `Target` fetched since, so that an autoclosure goes on to the next.
+        var known: [Any] = []
+        /// The context whose live values are being read, if they are.
+        private let context: Database.Context?
 
         /// For inserting `value`, for reading it when `isDecoding`, or for learning what a type declares when `isLearning` too.
         init(value: Owner.Value? = nil, isDecoding: Bool = false, isLearning: Bool = false) {
             self.value = value
             unused = isDecoding ? Owner() : nil
             declared = isLearning ? [] : nil
+            context = isDecoding && !isLearning ? Self.current?.context : nil
+        }
+
+        /// For reading live values of `context`: each value decoded within this scope is one.
+        init(live context: Database.Context) {
+            unused = nil
+            self.context = context
         }
 
         /// The relationship `property` reads, such as `book.author`, and what its value's type declares, or nil
         /// when no context has inserted or fetched that value. Traps when it does not read exactly one relationship.
         static func place<Value>(of property: () -> Value) -> (place: Database.Relationship.Place, relationships: Database.Relationship.Properties)? {
             let scope: Scope = Scope()
-            _ = $current.withValue(scope) { () -> Value in property() }
-            precondition(scope.read.count == 1, scope.read.isEmpty
-                ? "The \(Value.self) given is not a @Reference or @References property of a value, such as book.author."
-                : "The \(Value.self) given reads \(scope.read.count) relationships. Name one, such as book.author.")
-            return scope.read[0].owner.place(at: scope.read[0].property, isToOne: type(of: scope.read[0]).isToOne)
+            scope.name(property)
+            precondition(scope.read.count == 1, "The \(Value.self) given reads \(scope.read.count) relationships. Name one, such as book.author.")
+            let wrapper: any Wrapper = scope.read[0]
+            // One that stopped at a nil on its way, such as `note.author?.city`, read only the first.
+            precondition(type(of: wrapper).valueType == Value.self, "The \(Value.self) given goes through another relationship. Read that one first, then name one of its value.")
+            return wrapper.owner.place(at: wrapper.property, isToOne: type(of: wrapper).isToOne)
+        }
+
+        /// Learns which relationships `property` reads, in order, such as that of `book.author`. Traps when it reads none.
+        func name<Value>(_ property: () -> Value) {
+            read.removeAll(keepingCapacity: true)
+            _ = Self.$current.withValue(self) { () -> Value in property() }
+            precondition(!read.isEmpty, "The \(Value.self) given is not a @Reference or @References property of a value, such as book.author.")
+        }
+
+        /// The relationship `property` reads after those already ``known``, or nil when it reads no other.
+        func next<Value>(readBy property: () -> Value) -> (any Wrapper)? {
+            name(property)
+            // Nothing goes on through a nil, so this names two, such as `book.author ?? book.editor`.
+            precondition(!known.isEmpty || read.count == 1 || read[0].isRead, "The \(Value.self) given reads \(read.count) relationships. Name one, such as book.author.")
+            return read.count > known.count ? read[known.count] : nil
         }
     }
 }

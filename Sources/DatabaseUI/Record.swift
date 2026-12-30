@@ -18,6 +18,15 @@ public import SwiftUI
 /// that value changes, whether by an edit here, a save in another context, another device or a rollback. A change is a draft, as one
 /// made by `context.insert(_:)` is, until the context saves.
 ///
+/// Its relationships are live as well, at any depth, and each is fetched when it is read, so a view loads only what it shows:
+///
+///     if let author: Author = note.author { AuthorEditor(author: author) }
+///     ForEach(note.tags) { (tag: Tag) in Text(tag.name) }
+///
+/// Each reading of `note.tags` fetches them, so keep them in a constant to use them twice, and count them by
+/// `context.fetchCount(note.tags)`, which decodes none. They stay read-only: `context.insert(_:into:)` and `context.remove(_:from:)`
+/// change them.
+///
 /// Insert a value before a view edits it. A change to one the context does not have, never inserted or deleted since, is ignored, so a
 /// last keystroke cannot bring a deleted value back. The view then shows the copy it was given.
 @propertyWrapper @dynamicMemberLookup
@@ -33,7 +42,7 @@ public struct Record<Value: Codable & Identifiable>: DynamicProperty, Identifiab
 
     /// The value as the context has it now.
     public var wrappedValue: Value {
-        get { context.fetch(Value.self, id: id) ?? given }
+        get { context.fetch(Value.self, live: id) ?? given }
         nonmutating set { if context.fetch(Value.self, id: id) != nil { context.insert(newValue) } }
     }
 

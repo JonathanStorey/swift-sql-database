@@ -330,6 +330,7 @@ import Testing
             let more: [(name: String, fetch: () -> [String])] = [
                 ("by id", { () -> [String] in (0..<24).map { (id: Int) -> String in "\(String(describing: context.fetch(Book.self, id: id)))" } }),
                 ("by id, including", { () -> [String] in (0..<8).map { (id: Int) -> String in context.fetch(Book.self, id: id, including: \.author, \.tags).map { (book: Book) -> String in "\(book.title) \(book.author?.name ?? "-") \(book.tags.map(\.id))" } ?? "-" } }),
+                ("live", { () -> [String] in (0..<8).map { (id: Int) -> String in context.fetch(Book.self, live: id).map { (book: Book) -> String in "\(book.title) \(book.author.map { (author: Author) -> [String] in [author.name] + author.books.map(\.title) } ?? []) \(book.tags.map(\.id))" } ?? "-" } }),
                 ("author", { () -> [String] in (8..<16).map { (id: Int) -> String in context.fetch(Book.self, id: id).flatMap { (book: Book) -> Author? in context.fetch(book.author) }?.name ?? "-" } }),
                 ("books", { () -> [String] in (0..<4).flatMap { (id: Int) -> [String] in context.fetch(Author.self, id: id).map { (author: Author) -> [String] in context.fetch(author.books).map(\.title) } ?? [] } }),
                 ("count of tags", { () -> [String] in (0..<8).map { (id: Int) -> String in context.fetch(Book.self, id: id).map { (book: Book) -> String in "\(context.fetchCount(book.tags))" } ?? "-" } }),

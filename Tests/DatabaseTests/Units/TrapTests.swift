@@ -26,6 +26,10 @@ import Testing
         var length: Int { title.count }
     }
 
+    struct Tag: Codable, Identifiable {
+        var id: String
+    }
+
     /// A database closed under a context that has a book.
     static func closed() throws -> (context: Database.Context, book: Book) {
         let database: Database = try Database()
@@ -62,6 +66,45 @@ import Testing
             _ = context.fetchCount(Book.self, where: #Predicate { $0.length > 2 })
         }
         Self.check(result, says: "which is not stored")
+    }
+
+    /// Whatever the first refers to: this one is nil, and the other a value.
+    @Test func namingARelationshipThroughAnother() async throws {
+        let result: ExitTest.Result? = await #expect(processExitsWith: .failure, observing: [\.standardErrorContent]) {
+            let context: Database.Context = Database.Context(try Database())
+            context.insert(ReferencesTests.Book(title: "Emma"))
+            context.insert([ReferencesTests.Tag](), into: context.fetch(ReferencesTests.Book.self)[0].author?.books.first?.tags ?? [])
+        }
+        Self.check(result, says: "goes through another relationship")
+        let live: ExitTest.Result? = await #expect(processExitsWith: .failure, observing: [\.standardErrorContent]) {
+            let context: Database.Context = Database.Context(try Database())
+            let book: ReferencesTests.Book = ReferencesTests.Book(title: "Emma")
+            context.insert(book)
+            context.insert(ReferencesTests.Author(id: 1), into: book.author)
+            context.removeAll(from: context.fetch(ReferencesTests.Book.self, live: book.id)!.author!.books)
+        }
+        Self.check(live, says: "reads 2 relationships")
+    }
+
+    @Test func fetchingThroughReferencesToMany() async throws {
+        let result: ExitTest.Result? = await #expect(processExitsWith: .failure, observing: [\.standardErrorContent]) {
+            let context: Database.Context = Database.Context(try Database())
+            let person: ReferencesTests.Person = ReferencesTests.Person(id: 1)
+            context.insert(person)
+            _ = context.fetch(person.follows.first?.followers)
+        }
+        Self.check(result, says: "goes through a @References property")
+    }
+
+    @Test func fetchingWhatIsNoRelationshipThroughOneThatIs() async throws {
+        let result: ExitTest.Result? = await #expect(processExitsWith: .failure, observing: [\.standardErrorContent]) {
+            let context: Database.Context = Database.Context(try Database())
+            let book: Book = Book()
+            context.insert(book)
+            context.insert(Author(id: 1), into: book.author)
+            _ = context.fetch(book.author.map { (author: Author) -> Tag in Tag(id: author.name) })
+        }
+        Self.check(result, says: "property, though it goes through one")
     }
 
     @Test func includingAPropertyThatIsNoRelationship() async throws {
