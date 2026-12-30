@@ -224,6 +224,8 @@ extension Database.Relationship {
         var read: [any Wrapper] = []
         /// The context each of them reads what it refers to now through, or nil when they are only named.
         private(set) var reader: Database.Context?
+        /// What each that refers to many reads instead, an array of its `Target`.
+        private var samples: Any?
         /// What the last of them read: through ``reader`` a `Target` or nil, or an array of them, kept so that no other takes its ``storage``.
         private(set) var last: Any?
         /// Whether the last of them refers to no value, so that nothing goes on through it.
@@ -261,13 +263,22 @@ extension Database.Relationship {
             return scope.place(as: Target?.self)
         }
 
-        /// As ``place(of:)`` of one value, for one that refers to many, such as `book.tags`.
-        static func place<Target>(of references: () -> [Target]) -> (place: Database.Relationship.Place, relationships: Database.Relationship.Properties)? {
+        /// As ``place(of:)`` of one value, for one that refers to many, such as `book.tags`. In debug builds, a `sample` of what it can refer
+        /// to tells `Array(book.tags.prefix(3))` from it too, which of no values is the same array.
+        static func place<Target>(of references: () -> [Target], sample: Target?) -> (place: Database.Relationship.Place, relationships: Database.Relationship.Properties)? {
             let scope: Scope = Scope()
             let values: [Target] = scope.name(references)
             let place: (place: Database.Relationship.Place, relationships: Database.Relationship.Properties)? = scope.place(as: [Target].self)
             precondition(scope.isLast(values), misuse(of: [Target].self))
+            assert(sample.map { (sample: Target) -> Bool in isItself(references, of: sample) } ?? true, misuse(of: [Target].self))
             return place
+        }
+
+        /// Whether `references` returns all it reads, when that is many copies of `sample`.
+        static func isItself<Target>(_ references: () -> [Target], of sample: Target) -> Bool {
+            let scope: Scope = Scope()
+            scope.samples = Array(repeating: sample, count: 1_000)
+            return scope.isLast(scope.name(references))
         }
 
         /// The one relationship read, of a property of `type`.
@@ -300,7 +311,7 @@ extension Database.Relationship {
         /// What `references` reads while it is named: only what its value was fetched with, unless there is a ``reader``.
         func read<Target>(_ references: References<Target>) -> [Target] {
             goOn(to: references)
-            var values: [Target] = reader?.values(of: references, areLive: false) ?? references.included ?? []
+            var values: [Target] = reader?.values(of: references, areLive: false) ?? samples as? [Target] ?? references.included ?? []
             if values.isEmpty { values.reserveCapacity(1) }
             last = values
             storage = values.withUnsafeBufferPointer { (values: UnsafeBufferPointer<Target>) -> UnsafeRawPointer? in UnsafeRawPointer(values.baseAddress) }

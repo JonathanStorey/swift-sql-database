@@ -201,13 +201,27 @@ extension Database.Context {
     public func fetchCount<Target: Codable & Identifiable>(_ references: @autoclosure () -> [Target]) -> Int where Target.ID: Codable {
         read { () throws -> Int in
             count
-            guard let place: Database.Relationship.Place = Database.Relationship.Scope.place(of: references)?.place else { return 0 }
+            guard let place: Database.Relationship.Place = Database.Relationship.Scope.place(of: references, sample: nil)?.place else { return 0 }
+            assert(first(at: place).map { (sample: Target) -> Bool in Database.Relationship.Scope.isItself(references, of: sample) } ?? true, Database.Relationship.Scope.misuse(of: [Target].self))
             return try drafts.connection.withLock { (drafts: inout Database.Connection) throws -> Int in
                 try drafts.snapshot { (drafts: inout Database.Connection) throws -> Int in
                     let schema: Database.Schema = try update(Target.self, hidesUnreadable: true, drafts: &drafts)
                     let inverse: Database.Relationship.Side? = drafts.types.inverse(of: place.side)
                     return try Self.count(of: place, inverse: inverse, in: schema.table, drafts: &drafts)
                 }
+            }
+        }
+    }
+
+    /// The first value a property that refers to many refers to, without telling whoever reads now of its edits.
+    private func first<Target: Codable & Identifiable>(at place: Database.Relationship.Place) -> Target? {
+        read { () throws -> Target? in
+            try drafts.connection.withLock { (drafts: inout Database.Connection) throws -> sending Target? in
+                _ = drafts.types[Target.self]
+                guard let id: String = try drafts.targets(of: place, inverse: drafts.types.inverse(of: place.side)).first else { return nil }
+                // Nothing else holds it, as in `value(of:key:drafts:)`.
+                nonisolated(unsafe) let value: Target? = try value(of: Target.self, key: id, drafts: &drafts)
+                return value
             }
         }
     }
@@ -234,7 +248,7 @@ extension Database.Context {
     ///
     /// Otherwise as ``insert(_:into:)`` into a `@Reference`: `target` refers back, and is inserted as given.
     public func insert<Target: Codable & Identifiable>(_ target: Target, into references: @autoclosure () -> [Target]) where Target.ID: Codable {
-        relate([target], at: Database.Relationship.Scope.place(of: references))
+        relate([target], at: Database.Relationship.Scope.place(of: references, sample: target))
     }
 
     /// Adds each of `targets` to the values `references` refers to, in order and after the others, as a draft until ``save()``.
@@ -244,7 +258,7 @@ extension Database.Context {
     /// Otherwise as ``insert(_:into:)`` of each, but all are written together. Of several with one id, the first
     /// gives the place and the last the value.
     public func insert<Target: Codable & Identifiable>(_ targets: [Target], into references: @autoclosure () -> [Target]) where Target.ID: Codable {
-        relate(targets, at: Database.Relationship.Scope.place(of: references))
+        relate(targets, at: Database.Relationship.Scope.place(of: references, sample: targets.first))
     }
 
     /// Makes `reference` refer to nothing, as a draft until ``save()``, if it refers to `target` now. Neither value is
@@ -260,7 +274,7 @@ extension Database.Context {
     ///
     ///     context.remove(fiction, from: book.tags)
     public func remove<Target: Codable & Identifiable>(_ target: Target, from references: @autoclosure () -> [Target]) where Target.ID: Codable {
-        unrelate([target], at: Database.Relationship.Scope.place(of: references))
+        unrelate([target], at: Database.Relationship.Scope.place(of: references, sample: target))
     }
 
     /// Takes each of `targets` out of the values `references` refers to, as a draft until ``save()``, if it is one now.
@@ -269,7 +283,7 @@ extension Database.Context {
     ///
     /// Otherwise as ``remove(_:from:)`` of each, but all are written together.
     public func remove<Target: Codable & Identifiable>(_ targets: [Target], from references: @autoclosure () -> [Target]) where Target.ID: Codable {
-        unrelate(targets, at: Database.Relationship.Scope.place(of: references))
+        unrelate(targets, at: Database.Relationship.Scope.place(of: references, sample: targets.first))
     }
 
     /// Makes `references` refer to no values, as a draft until ``save()``. None of them is deleted, unless
@@ -278,8 +292,8 @@ extension Database.Context {
     ///     context.removeAll(from: book.tags)
     public func removeAll<Target: Codable & Identifiable>(from references: @autoclosure () -> [Target]) where Target.ID: Codable {
         // Only named, `Array(book.tags.prefix(1))` is the same as all of them, and would remove them all.
-        _ = values(of: references)
-        unrelate(nil as [Target]?, at: Database.Relationship.Scope.place(of: references))
+        let sample: Target? = values(of: references).first
+        unrelate(nil as [Target]?, at: Database.Relationship.Scope.place(of: references, sample: sample))
     }
 
     /// Inserts each of `targets`, and relates the value and property at `source` to it, as

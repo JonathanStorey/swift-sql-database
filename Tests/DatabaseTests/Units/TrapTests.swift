@@ -139,6 +139,24 @@ import Testing
             context.insert(Tag(id: "new"), into: book.tags.map { (tag: Tag) -> Tag in tag })
         }
         Self.check(inserted, says: "is not a relationship itself")
+        // Those that load no values tell these two in debug builds only.
+        #if DEBUG
+        let countedFew: ExitTest.Result? = await #expect(processExitsWith: .failure, observing: [\.standardErrorContent]) {
+            let (context, book): (Database.Context, Book) = try TrapTests.tagged(1)
+            _ = context.fetchCount(Array(book.tags.prefix(2)))
+        }
+        Self.check(countedFew, says: "is not a relationship itself")
+        let insertedReversed: ExitTest.Result? = await #expect(processExitsWith: .failure, observing: [\.standardErrorContent]) {
+            let (context, book): (Database.Context, Book) = try TrapTests.tagged(0)
+            context.insert(Tag(id: "new"), into: book.tags.reversed())
+        }
+        Self.check(insertedReversed, says: "is not a relationship itself")
+        let removedFew: ExitTest.Result? = await #expect(processExitsWith: .failure, observing: [\.standardErrorContent]) {
+            let (context, book): (Database.Context, Book) = try TrapTests.tagged(3)
+            context.remove(Tag(id: "0"), from: Array(book.tags.prefix(2)))
+        }
+        Self.check(removedFew, says: "is not a relationship itself")
+        #endif
     }
 
     /// They would remove all.
