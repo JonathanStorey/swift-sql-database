@@ -1,5 +1,6 @@
 @testable import Database
 import Foundation
+import Synchronization
 import Testing
 #if canImport(SQLite3)
 import SQLite3
@@ -81,6 +82,20 @@ import CSQLite
         run("COMMIT")
         while log.count < 2 { try await Task.sleep(for: .milliseconds(5)) }
         #expect(log == ["returned", "saved"] && saved == "Three")
+
+        // A look at what other processes saved, which this process's own saves bring too, is no save.
+        let looking: DispatchSemaphore = DispatchSemaphore(value: 0)
+        Thread.detachNewThread { [database] in
+            database.connection.withLock { (_: inout Database.Connection) -> Void in
+                looking.signal()
+                Thread.sleep(forTimeInterval: 0.05)
+            }
+        }
+        looking.wait()
+        context.insert(Note(id: "note", title: "Four"))
+        log = []
+        save()
+        #expect(log == ["saved", "returned"] && saved == "Four")
 
         try database.close()
         log = []
