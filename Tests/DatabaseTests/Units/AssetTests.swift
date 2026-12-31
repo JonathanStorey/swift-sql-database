@@ -78,6 +78,18 @@ func file(_ bytes: Data) throws -> URL {
         #expect(try note.$text.read() == "# New")
     }
 
+    /// `Data` does not tell what kind of file it is, so the app may.
+    @Test func writingTakesAnExtension() throws {
+        var note: Attached = Attached()
+        for (given, kept): (String?, String) in [("jpeg", "jpeg"), (nil, "jpeg"), ("PNG", "png"), ("", "asset"), ("mp4", "mp4"), ("my type", "asset"), ("a/b", "asset")] {
+            try note.$attachment.write(bytes, withExtension: given)
+            #expect(note.attachment?.pathExtension == kept, "\(given ?? "nil")")
+            #expect(try note.$attachment.read() == bytes)
+        }
+        try note.$text.write("# New", withExtension: "md")
+        #expect(note.text?.pathExtension == "md")
+    }
+
     @Test func aFileIsReadEachTime() throws {
         let url: URL = try file(bytes)
         var note: Attached = Attached()
