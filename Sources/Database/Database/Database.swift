@@ -24,6 +24,9 @@ public final class Database: Sendable {
 
     /// The connection and its statements. Every statement runs while holding it.
     let connection: Mutex<Connection>
+    /// Held through each transaction, outside of ``connection``. So a save that waits for no other finds one under way by this, and still
+    /// waits out the moment that a look at what other processes saved holds the connection, which every save of this process's own brings.
+    private let saving: Mutex<Void> = Mutex(())
     /// Every context made for it, to tell of each commit: nil once it is gone.
     let contexts: Mutex<[@Sendable () -> Context?]> = Mutex([])
     /// The indexes list fetches asked for in this launch, and the ones the next commit builds: see ``index(_:on:)``.
@@ -237,7 +240,7 @@ extension Database {
     /// `context`, as it tells its own readers.
     ///
     /// The transaction takes SQLite's write lock as it begins. Another process on the same file, such as an app extension, may hold it: then
-    /// this waits for that save, for up to `timeout` milliseconds. With none it waits for no thread of this process either, and throws
+    /// this waits for that save, for up to `timeout` milliseconds. With none it waits for no save of this process either, and throws
     /// ``DatabaseError/busy``. One that began by reading could not wait, as what it read would be old
     /// by then. The lock is held before a file of an `@Asset` property is copied, too, so that no launch of another process takes it for an
     /// unused one until the row that names it is saved.
@@ -277,7 +280,8 @@ extension Database {
                 throw error
             }
         }
-        guard let (result, written): (R, Changes?) = try timeout > 0 ? connection.withLock(run) : connection.withLockIfAvailable(run) else { throw DatabaseError.busy }
+        func save(_: inout sending Void) throws -> sending (R, Changes?) { try connection.withLock(run) }
+        guard let (result, written): (R, Changes?) = try timeout > 0 ? saving.withLock(save) : saving.withLockIfAvailable(save) else { throw DatabaseError.busy }
         if written?.isEmpty != true { signal(written ?? unnamed, from: context) }
         return result
     }
