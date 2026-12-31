@@ -259,7 +259,7 @@ let empty: [Note] = context.fetch(Note.self, where: #Predicate { $0.photo == nil
 note.$photo.url = nil                                               // No photo.
 ```
 
-`note.photo` can only be read, as with a `@Reference`. Everything else is on `$photo`. `read()` and `write(_:)` convert by type:
+`note.photo` can only be read, as with a `@Reference`, so it takes no `= nil` and is no argument of `Note(…)`. Everything else is on `$photo`. `read()` and `write(_:)` convert by type:
 
 | Type | The file holds |
 |---|---|
