@@ -573,13 +573,13 @@ extension Database.Context {
         (predicate, #"container."\#(table)" AS shown"#, test(predicate?.walking ?? predicate, isIndexed: false), nil, nil)
     }
 
-    /// The `WITH` that gives `predicate` what it reads through relationships, each table by its ``PredicateSQL/shown(_:)`` name as
-    /// the context shows it, or nothing for a predicate that reads none.
+    /// The `WITH` that gives `predicate` what it reads through relationships, each table and each relationship by its ``PredicateSQL/shown(_:)``
+    /// name as the context shows it, or nothing for a predicate that reads none.
     ///
     /// A table is written into the query where it is used, so an index serves it as it would the table itself. What a test found is
     /// kept, as the condition can read it more than once.
     private static func related(to predicate: PredicateSQL?, drafts: inout Database.Connection) throws -> String {
-        guard let predicate, !predicate.related.isEmpty else { return "" }
+        guard let predicate, !predicate.links.isEmpty else { return "" }
         let document: String = Database.Connection.document
         var tables: [String] = [Database.Relationship.table]
         for (related, _): (String, [String]) in predicate.related {
@@ -590,9 +590,9 @@ extension Database.Context {
             let isServed: Bool = try !isRelationship && predicate.related.contains { (related: String, columns: [String]) throws -> Bool in
                 try related == table && !columns.isEmpty && isIndexed([columns[0]], of: table, drafts: &drafts)
             }
-            // Only one with both ends is a relationship.
+            // Only one with both ends, under a `UUID`, is a relationship.
             let columns: String = isRelationship ? #"id, "source.type", "source.id", property, "target.type", "target.id", added"# : "id, ours, theirs"
-            let test: String = isRelationship ? #"typeof("source.id") = 'text' AND typeof("target.id") = 'text'"# : PredicateSQL.isValue(isServed ? document : "+" + document)
+            let test: String = isRelationship ? #"typeof("source.id") = 'text' AND typeof("target.id") = 'text' AND typeof(id) = 'blob' AND length(id) = 16"# : PredicateSQL.isValue(isServed ? document : "+" + document)
             var hiding: [String] = []
             var arms: [String] = []
             for source: String in [drafts.changed.contains(table) ? #"main."\#(table)""# : nil, drafts.settled.contains(table) && !isRelationship ? #"temp."\#(table).settled""# : nil, #"container."\#(table)""#].compactMap({ $0 }) {
@@ -604,8 +604,12 @@ extension Database.Context {
             if arms.isEmpty { arms = ["SELECT " + columns.split(separator: ", ").map { (_: Substring) -> String in "NULL" }.joined(separator: ", ") + " WHERE 0"] }
             return "\(PredicateSQL.shown(table))(\(columns)) AS NOT MATERIALIZED (\(arms.joined(separator: " UNION ALL ")))"
         }
+        // Sorted, so that the same query is spelled the same, and its statement kept.
+        let links: [String] = predicate.links.sorted { $0.key < $1.key }.map { (name: String, link: (side: Database.Relationship.Side, inverse: Database.Relationship.Side?)) -> String in
+            "\(name)(near, far) AS NOT MATERIALIZED (\(Database.Relationship.pairs(of: link.side, inverse: link.inverse)))"
+        }
         let found: [String] = predicate.found.enumerated().map { (index: Int, sql: String) -> String in "found\(index) AS MATERIALIZED (\(sql))" }
-        return "WITH " + (shown + found).joined(separator: ", ") + " "
+        return "WITH " + (shown + links + found).joined(separator: ", ") + " "
     }
 
     /// Runs `body` on each value of `type` a context shows in `table`, with its id, those `predicate` selects or all, sorted
@@ -693,13 +697,6 @@ extension Database.Context {
             guard let row, let bytes: UnsafeRawPointer = UnsafeRawPointer(bitPattern: Int(bitPattern: sqlite3_column_blob(row, 0))) else { return body(index, nil) }
             body(index, try? decoder.decode(type, from: UnsafeRawBufferPointer(start: bytes, count: Int(sqlite3_column_bytes(row, 0)))))
         }
-    }
-
-    /// How many of `ids`, as a relationship holds them, a context shows a value for in `table`. Nothing is decoded.
-    static func count(ids: [String], in table: String, drafts: inout Database.Connection) throws -> Int {
-        var count: Int = 0
-        try forEachRow(ids: ids, in: table, selecting: "1", drafts: &drafts) { (_: Int, row: OpaquePointer?) -> Void in if row != nil { count += 1 } }
-        return count
     }
 
     /// Runs `body` on the row of each of `ids`, as a relationship holds them, that a context shows in `table`, or on nil for none: the

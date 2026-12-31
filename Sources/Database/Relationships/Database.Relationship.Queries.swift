@@ -17,6 +17,30 @@ extension Database.Relationship {
         ["\(near).id", "\(near).type", "property", "source.type", "\(far).id", "added"]
     }
 
+    /// The query for every pair that `side` makes among the values a context shows: `near`, the id of the value whose property it is, and `far`,
+    /// the id of one it refers to. Whatever reads through a relationship joins it, by the name ``PredicateSQL/shown(_:)``.
+    ///
+    ///     // Book.author, whose other side is Author.books:
+    ///     // SELECT link."source.id", link."target.id" FROM "Database.Relationship shown" AS link
+    ///     // WHERE link.property = 'author' AND link."source.type" = 'Book' AND NOT EXISTS (… AS rival …)
+    ///
+    /// It has the rules ``Connection/targets(of:inverse:)`` follows. Of those of a side that refers to one value, only the newest counts. And one
+    /// made before the app had both sides starts at the side it knew, so with an `inverse` both directions are read, and a pair can come twice.
+    static func pairs(of side: Side, inverse: Side?) -> String {
+        let links: String = PredicateSQL.shown(table)
+        func query(from near: String, to far: String, source: Side) -> String {
+            // The other end's type tells nothing the property does not.
+            func isOfProperty(_ name: String) -> String { #"\#(name).property = '\#(source.property)' AND \#(name)."source.type" = '\#(source.type)'"# }
+            let single: [String] = (side.isToOne ? [near] : []) + (inverse?.isToOne == true ? [far] : [])
+            let tests: [String] = [isOfProperty("link")] + single.map { (end: String) -> String in
+                #"NOT EXISTS (SELECT 1 FROM \#(links) AS rival WHERE rival."\#(end).id" = link."\#(end).id" AND \#(isOfProperty("rival")) AND (rival.added, rival.id) > (link.added, link.id))"#
+            }
+            return #"SELECT link."\#(near).id", link."\#(far).id" FROM \#(links) AS link WHERE "# + tests.joined(separator: " AND ")
+        }
+        let answers: String? = inverse.map { (inverse: Side) -> String in query(from: "target", to: "source", source: inverse) }
+        return [query(from: "source", to: "target", source: side), answers].compactMap { $0 }.joined(separator: " UNION ALL ")
+    }
+
     /// The SQL of the columns that hold the fields a query reads, which SQLite fills from the JSON as it writes a row, so each
     /// is found there once and not again for every index and query. `ANY` keeps what a server wrote wrong, which is none.
     static let columns: String = ["source.type", "source.id", "property", "target.type", "target.id", "added"].map { (field: String) -> String in
@@ -24,11 +48,12 @@ extension Database.Relationship {
     }.joined()
 
     /// The SQL that makes an index for each end, made with the table. Each holds all a lookup from that end reads, so none
-    /// opens a relationship's row.
+    /// opens a relationship's row. The property comes right after the end's id, which tells the end's type, so that a query of a
+    /// property searches both without naming a type its source does not.
     static let indexes: String = [("source", "target"), ("target", "source")].map { (near: String, far: String) -> String in
         // Each once, as the near end may be the source.
         var columns: [String] = []
-        for field: String in fields(near: near, far: far).map({ (field: String) -> String in field.sql() }) where !columns.contains(field) { columns.append(field) }
+        for field: String in ["\(near).id", "property", "source.type", "\(far).id", "added", "\(near).type"].map({ (field: String) -> String in field.sql() }) where !columns.contains(field) { columns.append(field) }
         return #"CREATE INDEX main."\#(table).\#(near)" ON "\#(table)" (\#(columns.joined(separator: ", ")), id);"#
     }.joined()
 

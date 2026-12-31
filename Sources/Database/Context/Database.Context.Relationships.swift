@@ -427,19 +427,10 @@ extension Database.Context {
 
     /// How many values in `table` a property that refers to many shows, as ``targets(of:inverse:)`` finds them. One whose value has not
     /// arrived does not count.
-    ///
-    /// SQLite counts them in one query, unless a draft changes the relationships.
     private static func count(of place: Database.Relationship.Place, inverse: Database.Relationship.Side?, in table: String, drafts: inout Database.Connection) throws -> Int {
-        guard !drafts.changed.contains(Database.Relationship.table) else { return try count(ids: drafts.targets(of: place, inverse: inverse), in: table, drafts: &drafts) }
-        guard try drafts.statement(ifTablesExist: Database.Relationship.queries[0].saved) != nil else { return 0 }
-        let isRanked: Bool = inverse?.isToOne == true
-        let found: String = Database.Relationship.queries.prefix(inverse == nil ? 1 : 2).map { (queries: Database.Relationship.Queries) -> String in
-            "SELECT row_key(other) FROM (\(isRanked ? queries.newest : queries.saved)) WHERE typeof(id) = 'blob' AND length(id) = 16" + (isRanked ? " AND isNewest" : "")
-        }.joined(separator: " UNION ALL ")
-        var arguments: [String] = [place.id, place.side.type, place.side.property, place.side.type]
-        if let inverse { arguments += [inverse.property, inverse.type] }
-        if let inverse, isRanked { arguments += ["", inverse.type] }
-        return try count(in: table, where: PredicateSQL(condition: "id IN (\(found))", arguments: arguments), drafts: &drafts)
+        var query: PredicateSQL = PredicateSQL(condition: "id IN (SELECT row_key(far) FROM \(PredicateSQL.shown(place.side)) WHERE near = ?1)", arguments: [place.id])
+        query.join(place.side, inverse: inverse)
+        return try count(in: table, where: query, drafts: &drafts)
     }
 
     /// Drafts the deletion of the value at `end`, and all that goes with it: every value a `.cascade` property of it refers to, each by its

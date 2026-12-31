@@ -9,6 +9,11 @@ extension PredicateSQL {
     ///     // "Tag shown"
     static func shown(_ table: String) -> String { "\"\(table) shown\"" }
 
+    /// As that, for the pairs of values `side` relates: see ``Database/Relationship/pairs(of:inverse:)``.
+    ///
+    ///     // "Book.author shown"
+    static func shown(_ side: Database.Relationship.Side) -> String { "\"\(side.type).\(side.property) shown\"" }
+
     /// What a relationship is read for: whether a value it refers to meets a test, a value read from the one it refers to, how many
     /// it refers to, or whether so many as the SQL says, such as `> ?1`, which none must not be.
     enum Purpose { case test, value, count, counts(String) }
@@ -61,13 +66,12 @@ extension PredicateSQL {
     ///
     ///     // $0.author?.name == "Ann":
     ///     // found0: SELECT row_text(r0.id) AS id FROM "Author shown" AS r0 WHERE (coalesce(r0.ours, r0.theirs) ->> '$.name') IS ?1 COLLATE SWIFT
-    ///     // shown.id IN (SELECT row_key(l0."source.id") FROM "Database.Relationship shown" AS l0 WHERE … AND l0."target.id" IN (SELECT id FROM found0))
+    ///     // shown.id IN (SELECT row_key(near) FROM "Book.author shown" WHERE far IN (SELECT id FROM found0))
     ///
     /// The values that meet a test are found once, then those that refer to them, both through an index. Only a test that also
     /// reads the value the relationship is of runs for each value, over its own relationships.
     ///
-    /// It selects as ``Database/Connection/targets(of:inverse:)`` does: relationships made from either side count, only the newest
-    /// where a side refers to one value, and one whose value has not arrived does not.
+    /// Which values are related, ``Database/Relationship/pairs(of:inverse:)`` says. One whose value has not arrived does not count.
     ///
     /// `unwrapping` gives `variable` an optional that is no relationship, when one is reached through a relationship.
     mutating func holding(
@@ -111,70 +115,31 @@ extension PredicateSQL {
         (self.variable, equalities, orderings, values, isRelated) = (outside.variable, outside.equalities, outside.orderings, outside.values, outside.isRelated)
         reach = min(outside.reach, isOwn ? .max : reach, relation.level)
 
-        let shown: String = Self.shown(relation.target)
-        let links: String = Self.shown(Database.Relationship.table)
         let met: String = written.isEmpty ? "" : " AND " + written.joined(separator: " AND ")
-        /// The ends of a relationship as this property reads it, from the value it is of, near, to the one it refers to, far, and the
-        /// side that is its source: the property itself, then the other side.
-        typealias Ends = (near: String, far: String, source: Database.Relationship.Side)
-        let ends: [Ends] = [("source", "target", relation.side)] + (relation.inverse.map { (inverse: Database.Relationship.Side) -> [Ends] in [("target", "source", inverse)] } ?? [])
-        /// What makes the row `name`, searched for by its `end`, a relationship of this property that counts: of those of a side that
-        /// refers to one value, only the newest does.
-        func tests(_ name: String, _ ends: Ends, by end: String, isNewest: Bool = true) -> String {
-            /// The type of the target tells nothing the property does not, and only the index that finds relationships by their target
-            /// holds it.
-            func isOfProperty(_ name: String, by end: String) -> String {
-                #"\#(name).property = '\#(ends.source.property)' AND \#(name)."source.type" = '\#(ends.source.type)'"#
-                    + (end == "target" ? #" AND \#(name)."target.type" = '\#(ends.near == "target" ? relation.side.type : relation.target)'"# : "")
-            }
-            var tests: String = isOfProperty(name, by: end)
-            for end: String in isNewest ? [relation.side.isToOne ? ends.near : nil, relation.inverse?.isToOne == true ? ends.far : nil].compactMap({ $0 }) : [] {
-                tests += #" AND NOT EXISTS (SELECT 1 FROM \#(links) AS rival WHERE rival."\#(end).id" = \#(name)."\#(end).id" AND \#(isOfProperty("rival", by: end)) AND (rival.added, rival.id) > (\#(name).added, \#(name).id))"#
-            }
-            return tests
+        let pairs: String = join(relation.side, inverse: relation.inverse)
+        /// `selected` over the values this one refers to.
+        func each(_ selected: String, _ test: String = "") -> String {
+            #"SELECT \#(selected) FROM \#(pairs) AS \#(link) CROSS JOIN \#(Self.shown(relation.target)) AS \#(related) ON \#(related).id = row_key(\#(link).far) WHERE \#(link).near = row_text(\#(relation.id))"# + test
         }
-        /// What reads `selected` of each value this one refers to.
-        func each(_ selected: String) -> [String] {
-            ends.map { (ends: Ends) -> String in
-                #"SELECT \#(selected) FROM \#(links) AS \#(link) CROSS JOIN \#(shown) AS \#(related) ON \#(related).id = row_key(\#(link)."\#(ends.far).id") WHERE "#
-                    + tests(link, ends, by: ends.near) + #" AND \#(link)."\#(ends.near).id" = row_text(\#(relation.id))"#
-            }
-        }
-        // A pair related from both sides is one.
-        func count() -> String { "(SELECT count(*) FROM (\(each("\(related).id").joined(separator: " UNION "))))" }
         let tested: String
         switch purpose {
-        case .value: return "(\(each(written[0]).joined(separator: " UNION ALL ")) LIMIT 1)"
-        case .count: return count()
-        case .counts(let test): tested = "(\(count()) \(test))"
-        case .test: tested = "EXISTS (\(each("1").map { (query: String) -> String in query + met }.joined(separator: " UNION ALL ")))"
+        case .value: return "(\(each(written[0])) LIMIT 1)"
+        // A pair related from both sides is one.
+        case .count: return "(\(each("count(DISTINCT \(related).id)")))"
+        case .counts(let test): tested = "((\(each("count(DISTINCT \(related).id)"))) \(test))"
+        case .test: tested = "EXISTS (\(each("1", met)))"
         }
         guard isOwn else { return tested }
 
         // Every value that meets the test, from the values found.
-        let found: String = "(SELECT id FROM found\(self.found.count))"
-        self.found.append("SELECT row_text(\(related).id) AS id FROM \(shown) AS \(related)" + (written.isEmpty ? "" : " WHERE " + written.joined(separator: " AND ")))
-        let list: String
-        var isWhole: Bool = true
+        found.append("SELECT row_text(\(related).id) AS id FROM \(Self.shown(relation.target)) AS \(related)" + (written.isEmpty ? "" : " WHERE " + written.joined(separator: " AND ")))
+        var list: String = "SELECT row_key(near) FROM \(pairs) WHERE far IN (SELECT id FROM found\(found.count - 1))"
         if case .counts(let test) = purpose {
-            let pairs: [String] = ends.map { (ends: Ends) -> String in
-                #"SELECT \#(link)."\#(ends.near).id" AS near, \#(link)."\#(ends.far).id" AS far FROM \#(links) AS \#(link) WHERE \#(tests(link, ends, by: ends.near)) AND \#(link)."\#(ends.far).id" IN \#(found)"#
-            }
-            list = "SELECT row_key(near) FROM (\(pairs.joined(separator: " UNION ALL "))) GROUP BY near HAVING count(DISTINCT far) \(test)"
-        } else if written.isEmpty, relation.side.isToOne, relation.inverse?.isToOne != true {
-            // Every relationship of the property is read, so those of a value are read together, and only where there are more than
-            // one is the newest looked for.
-            list = ends.map { (ends: Ends) -> String in
-                let one: String = #"max(\#(link)."\#(ends.far).id") IN \#(found)"#
-                let newest: String = #"EXISTS (SELECT 1 FROM \#(links) AS many WHERE many."\#(ends.near).id" = \#(link)."\#(ends.near).id" AND \#(tests("many", ends, by: ends.near)) AND many."\#(ends.far).id" IN \#(found))"#
-                return #"SELECT row_key(\#(link)."\#(ends.near).id") FROM \#(links) AS \#(link) WHERE \#(tests(link, ends, by: ends.near, isNewest: false)) GROUP BY \#(link)."\#(ends.near).id" HAVING CASE count(*) WHEN 1 THEN \#(one) ELSE \#(newest) END"#
-            }.joined(separator: " UNION ALL ")
-        } else {
-            isWhole = written.isEmpty
-            list = ends.map { (ends: Ends) -> String in
-                #"SELECT row_key(\#(link)."\#(ends.near).id") FROM \#(links) AS \#(link) WHERE \#(tests(link, ends, by: ends.far)) AND \#(link)."\#(ends.far).id" IN \#(found)"#
-            }.joined(separator: " UNION ALL ")
+            // Found on their own first, as SQLite searches no index for pairs it groups at once.
+            found.append("SELECT near, far FROM \(pairs) WHERE far IN (SELECT id FROM found\(found.count - 1))")
+            list = "SELECT row_key(near) FROM found\(found.count - 1) GROUP BY near HAVING count(DISTINCT far) \(test)"
         }
+        let isWhole: Bool = written.isEmpty
         let listed: String = "(\(relation.id) IN (\(list)))"
         if relation.level == 0 { choices.append((listed: listed, list: list, tested: tested, isWhole: isWhole)) }
         return listed
@@ -220,7 +185,7 @@ extension PredicateSQL {
 
     /// Whether `side`, how many values a relationship refers to, compares by `symbol` with `constant`. Nil for any other two.
     ///
-    ///     // $0.labels.count > 2: shown.id IN (SELECT row_key(near) FROM (…) GROUP BY near HAVING count(DISTINCT far) > ?1)
+    ///     // $0.labels.count > 2: shown.id IN (SELECT row_key(near) FROM found1 GROUP BY near HAVING count(DISTINCT far) > ?1)
     ///
     /// The relationships are counted together, and a value with none is in no group, so a test that none meets finds those that fail.
     mutating func relatedCount(_ side: any SQLExpression, _ symbol: String, _ constant: any SQLExpression) throws -> String? {
