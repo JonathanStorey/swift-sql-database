@@ -165,6 +165,30 @@ import Versioning
         }
     }
 
+    /// A relationship under an id that no relationship has, as only a server can write, is none, however it is read.
+    @Test func aRelationshipUnderAnotherIDIsNone() throws {
+        let database: Database = try Database()
+        let context: Database.Context = database.mainContext
+        let book: Book = Book(title: "Emma", pages: 1)
+        context.insert(book)
+        context.insert(Tag(id: "a", name: "A"))
+        try context.save()
+        let relationship: Database.Relationship = Database.Relationship(
+            source: .init(type: Database.tableName(for: Book.self), id: book.id.uuidString), property: "tags", target: .init(type: Database.tableName(for: Tag.self), id: "a"))
+        let json: String = String(decoding: try JSONEncoder().encode(relationship), as: UTF8.self)
+        for (id, count): (String, Int) in [("not-a-uuid", 0), ("sixteen-letters!", 0), (relationship.id.uuidString, 1)] {
+            var batch: Database.Batch = Database.Batch()
+            batch.insert(json: json, type: Database.Relationship.table, id: id, tag: Data([1]))
+            try database.save(batch)
+            let tags: [Tag] = context.fetch(book.tags)
+            let counted: Int = context.fetchCount(book.tags)
+            #expect(tags.count == count)
+            #expect(counted == count)
+            #expect(context.fetchCount(Book.self, where: #Predicate { $0.tags.count == 1 }) == count)
+            #expect(context.fetchCount(Book.self, where: #Predicate { $0.tags.contains { $0.name == "A" } }) == count)
+        }
+    }
+
     /// A value's own id, of every kind, which finds its row, beside tests of what it refers to.
     @Test(arguments: [false, true]) func ids(isDrafted: Bool) throws {
         let database: Database = try Self.library(isDrafted: isDrafted)
@@ -372,8 +396,9 @@ import Versioning
         }
         try context.save()
         let sort: [SortDescriptor<Book>] = [SortDescriptor(\.pages, order: .reverse)]
+        let tags: String = PredicateSQL.shown((type: Database.tableName(for: Book.self), property: "tags", isToOne: false))
         func isWalking() -> Bool {
-            context.drafts.connection.withLock { (drafts: inout Database.Connection) -> Bool in drafts.statements.keys.contains { $0.contains("LIMIT") && $0.contains("EXISTS (SELECT 1 FROM \"Database.Relationship shown\" AS l0") } }
+            context.drafts.connection.withLock { (drafts: inout Database.Connection) -> Bool in drafts.statements.keys.contains { $0.contains("LIMIT") && $0.contains("EXISTS (SELECT 1 FROM \(tags) AS l0") } }
         }
         // Twice asks for the index of the sort, and the save makes it.
         for _: Int in 0..<2 { #expect(context.fetch(Book.self, where: #Predicate { $0.tags.contains(common) }, sortedBy: sort, limit: 3).count == 3) }

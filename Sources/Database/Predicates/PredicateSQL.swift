@@ -87,6 +87,8 @@ struct PredicateSQL {
     /// The queries for the related values that meet a test, each of their ids as a relationship holds them, which `condition` reads as
     /// `found0` and on. A query names each once, however many times it spells the condition.
     var found: [String] = []
+    /// The relationships it reads, each with its other side, by the name ``shown(_:)`` a query gives the pairs of each.
+    private(set) var links: [String: (side: Database.Relationship.Side, inverse: Database.Relationship.Side?)] = [:]
     /// Each test of the predicate's own relationships, as `condition` spells it, which lists every value that meets it first, with that
     /// list's query, and as it can be spelled instead, to test each value a query comes to: see
     /// ``Database/Context/way(through:where:orderedBy:limit:isCount:drafts:)``. One `isWhole` lists from every relationship of the property, as
@@ -184,6 +186,12 @@ extension PredicateSQL {
         query.condition = condition.replacingOccurrences(of: page.searched, with: page.walked)
         (query.page, query.testsValue) = (nil, false)
         return query
+    }
+
+    /// The name of the pairs of `side`, whose other side is `inverse`, which a query then has: see ``Database/Relationship/pairs(of:inverse:)``.
+    @discardableResult mutating func join(_ side: Database.Relationship.Side, inverse: Database.Relationship.Side?) -> String {
+        links[Self.shown(side)] = (side: side, inverse: inverse)
+        return Self.shown(side)
     }
 
     /// The rows `condition` selects, which binds `arguments`, for a test no `Predicate` spells.

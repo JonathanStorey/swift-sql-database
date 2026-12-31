@@ -899,19 +899,20 @@ import Versioning
         context.insert(Self.ann, into: book.author)
         // Both in the drafts and, after the save, in the database.
         for database: Database in [context.drafts, context.container] {
-            // The type of the source is the type of the near end from that side, so its index holds it once.
-            for (queries, search): (Database.Relationship.Queries, String) in [
-                (Database.Relationship.queries[0], "source (source.id=? AND source.type=? AND property=?)"),
-                (Database.Relationship.queries[1], "target (target.id=? AND target.type=? AND property=? AND source.type=?)"),
-                (Database.Relationship.pairs[0], "source (source.id=? AND source.type=? AND property=? AND target.id=?)"),
-                (Database.Relationship.pairs[1], "target (target.id=? AND target.type=? AND property=? AND source.type=? AND source.id=?)")
+            // Either index finds a pair by both of its ends.
+            let pair: [String] = ["source (source.id=? AND property=? AND source.type=? AND target.id=?)", "target (target.id=? AND property=? AND source.type=? AND source.id=?)"]
+            for (queries, searches): (Database.Relationship.Queries, [String]) in [
+                (Database.Relationship.queries[0], ["source (source.id=? AND property=? AND source.type=?)"]),
+                (Database.Relationship.queries[1], ["target (target.id=? AND property=? AND source.type=?)"]),
+                (Database.Relationship.pairs[0], pair),
+                (Database.Relationship.pairs[1], pair)
             ] {
                 try database.connection.withLock { (connection: inout Database.Connection) throws -> Void in
                     let plan: OpaquePointer = try connection.statement("EXPLAIN QUERY PLAN \(queries.own)")
                     try #require(sqlite3_step(plan) == SQLITE_ROW)
                     let found: String = String(cString: sqlite3_column_text(plan, 3))
                     sqlite3_reset(plan)
-                    #expect(found.hasSuffix("INDEX \(Database.Relationship.table).\(search)"), "\(found)")
+                    #expect(searches.contains { found.hasSuffix("INDEX \(Database.Relationship.table).\($0)") }, "\(found)")
 
                     // The steps SQLite takes: cursor 0 is the table, and no step reads a column through it.
                     let steps: OpaquePointer = try connection.statement("EXPLAIN \(queries.own)")
