@@ -266,13 +266,15 @@ Put one line on the list:
 List {
     ForEach($notes) { $note in NoteRow(note: note) }
 }
-.animation(.default, value: notes.map(\.id))
+.animation(.default, value: $notes.map(\.id))
 ```
 
 It animates rows that come, go and move, whatever the reason: an edit, a `rollback()`, a new filter, or a save by another device, which no code of yours
 begins. Renaming a note animates nothing, as the ids stay the same.
 
-For one special moment, use `withAnimation` instead, around the edit and not the save after it:
+Read the ids from `$notes` and not from `notes`, which would have the whole view run again as a title is typed.
+
+To animate one moment alone, leave that line out, and use `withAnimation` around the edit, not the save after it:
 
 ```swift
 Button("Delete", role: .destructive) {
@@ -280,7 +282,7 @@ Button("Delete", role: .destructive) {
 }
 ```
 
-An `.animation(nil, value:)` on the list switches that off too.
+With both, the list's own animation wins, and an `.animation(nil, value:)` on the list switches the other off.
 
 ## Show what another device changed
 
