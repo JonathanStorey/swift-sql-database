@@ -248,7 +248,7 @@ struct Note: Codable, Identifiable {
     @Asset<[Step]> var steps: URL?                                  // A JSON file.
 }
 
-try note.$photo.write(data)                                         // The bytes,
+try note.$photo.write(data, withExtension: "jpeg")                  // The bytes,
 note.$photo.url = photoURL                                          // or a file you already have.
 context.insert(note)
 try await context.save()
@@ -311,8 +311,16 @@ Saving copies the file into `Notes.db.assets`, a folder beside `Notes.db`, and n
 is left alone, and must stay where it is until the save. Move or back up the folder with the database. The file of a saved value belongs to the
 database, so write or set another to change it.
 
-`write(_:)` gives its file the extension of the one it replaces. The first gets `txt` for text, `json` for JSON, and none for `Data`. To give bytes an
-extension, write them to a file of your own and set `url`.
+Bytes do not tell what kind of file they are, and Quick Look, sharing and `AVPlayer` go by the extension, so name it when you write `Data`. A photo picker
+knows it:
+
+```swift
+let data: Data? = try await item.loadTransferable(type: Data.self)          // item: PhotosPickerItem
+let kind: String? = item.supportedContentTypes.first?.preferredFilenameExtension
+if let data { try note.$photo.write(data, withExtension: kind) }
+```
+
+Left out, it is the extension of the file being replaced. The first gets `txt` for text, `json` for JSON, and none for `Data`.
 
 A file that is gone by the time of the save does not stop it. The property keeps the file it had, everything else is saved,
 and the value has the failure `missingFile`. It uploads once the app saves it again, with another file or as it is:

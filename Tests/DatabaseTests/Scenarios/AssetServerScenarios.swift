@@ -190,6 +190,11 @@ extension Scenarios {
                 try await phone.sync()
                 #expect(try page(phone).scan?.lastPathComponent == Data([2]).assetName(extension: "jpg"))
                 #expect(server.with { $0.transfers } == (up: 1, down: 1))
+                // Unless it says otherwise.
+                try edit(mac) { try $0.$scan.write(Data([3]), withExtension: "png") }
+                try await mac.sync()
+                try await phone.sync()
+                #expect(try page(phone).scan?.lastPathComponent == Data([3]).assetName(extension: "png"))
             }
         }
 

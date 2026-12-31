@@ -63,9 +63,16 @@ public struct Asset<Content>: Hashable, Sendable, JSONAnnotatable {
 
     /// Writes `content` to a new temporary file, which the save copies.
     ///
-    /// The file has the extension of the one it takes the place of. The first has `txt` for text, `json` for JSON, and none for `Data`.
+    ///     try note.$photo.write(data, withExtension: "jpeg")
+    ///
+    /// - Parameters:
+    ///   - content: What the file is to hold.
+    ///   - withExtension: The kind of file, of letters and digits. When nil, it is that of the file this one takes the place of. The first
+    ///     has `txt` for text, `json` for JSON, and none for `Data`, whose kind only the app knows.
     /// - Throws: An error encoding `content` or writing the file, such as a full disk. The file is the one before then.
-    public mutating func write(_ content: Content) throws where Content: Encodable { try replace(with: content) }
+    public mutating func write(_ content: Content, withExtension: String? = nil) throws where Content: Encodable {
+        try replace(with: content, withExtension: withExtension)
+    }
 
     /// Marks the property in the schema of its type, as `"x-asset": true`, or `"x-asset": "mergeable"` for content that merges.
     public static var annotations: Set<JSONAnnotation> { [.keyword("asset", values: Content.self is any Mergeable.Type ? ["mergeable"] : [])] }
@@ -90,7 +97,7 @@ private extension Asset {
         return content
     }
 
-    mutating func replace(with content: Content) throws {
+    mutating func replace(with content: Content, withExtension: String? = nil) throws {
         let raw: Any = if let content: any RawRepresentable = content as? any RawRepresentable, type(of: content).isStoredRaw { content.rawValue } else { content }
         let (data, kind): (Data, String) = if let data: Data = raw as? Data {
             (data, "")
@@ -102,7 +109,7 @@ private extension Asset {
         } else {
             throw CocoaError(.fileWriteUnknown)
         }
-        let file: URL = URL.temporaryDirectory.appending(path: data.assetName(extension: url?.assetExtension ?? kind))
+        let file: URL = URL.temporaryDirectory.appending(path: data.assetName(extension: withExtension.map { URL(filePath: "file." + $0).assetExtension ?? "" } ?? url?.assetExtension ?? kind))
         if !FileManager.default.fileExists(atPath: file.path(percentEncoded: false)) { try data.write(to: file, options: .atomic) }
         url = file
     }
