@@ -145,6 +145,20 @@ marked `nonisolated` can be used in the background:
 nonisolated struct Note: Codable, Identifiable { … }
 ```
 
+One with an [`@Asset`](#keep-a-photo-with-a-note) needs a little more, as Swift refuses the wrapper in a struct marked so. Put the struct inside an
+enum that is marked instead:
+
+```swift
+nonisolated enum Models {
+    struct Page: Codable, Identifiable {
+        var id: UUID = UUID()
+        @Asset var photo: Data? = nil
+    }
+}
+
+typealias Page = Models.Page
+```
+
 Save a large import in batches of a few thousand, as only one save writes at a time.
 
 If you have no such work, the main context is enough. Saving a few notes from it takes well under a frame.
