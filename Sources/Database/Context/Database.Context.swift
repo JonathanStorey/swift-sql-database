@@ -46,11 +46,14 @@ extension Database {
     ///
     /// Any other context's drafts hold still until it saves, which merges them, so background work is never changed midway.
     public final class Context: Observable, Sendable {
-        /// The database the context commits to.
+        /// The database the context commits to, as SwiftData's `ModelContext.container`. It makes another context where only this one is at hand,
+        /// as in a view, whose drafts are then its own until they are saved:
+        ///
+        ///     .sheet(isPresented: $isAdding) { NoteSheet(database: context.container) }
         ///
         /// Unowned: a database owns its main context, so a strong reference back would be a cycle. A context made
         /// with ``init(_:)`` keeps its container alive through `owner` instead.
-        var container: Database {
+        public var container: Database {
             precondition(!isOutliving.load(ordering: .acquiring), "The database of this mainContext is gone. Keep the Database for as long as its mainContext is used, such as in a property of the app.")
             return unowned
         }

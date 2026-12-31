@@ -145,6 +145,20 @@ marked `nonisolated` can be used in the background:
 nonisolated struct Note: Codable, Identifiable { … }
 ```
 
+One with an [`@Asset`](#keep-a-photo-with-a-note) needs a little more, as Swift refuses the wrapper in a struct marked so. Put the struct inside an
+enum that is marked instead:
+
+```swift
+nonisolated enum Models {
+    struct Page: Codable, Identifiable {
+        var id: UUID = UUID()
+        @Asset var photo: Data? = nil
+    }
+}
+
+typealias Page = Models.Page
+```
+
 Save a large import in batches of a few thousand, as only one save writes at a time.
 
 If you have no such work, the main context is enough. Saving a few notes from it takes well under a frame.
@@ -159,6 +173,9 @@ In an `async` function, `try await` it. Cancelling the task ends the wait, and e
 ```swift
 try await context.save()
 ```
+
+In the `main.swift` of a script or a command-line tool, call it from an `async` function of your own. Written straight at the top level, Swift picks the
+form for buttons, which does not wait there and drops the error, with only a warning.
 
 In a button, or any other code on the main actor that is not `async`, leave that out. With no other save under way, it has saved by the time it returns:
 
@@ -210,6 +227,16 @@ struct NoteSheet: View {
         }
     }
 }
+```
+
+The view that opens it needs only its own context, whose `container` is the database:
+
+```swift
+@Environment(Database.Context.self) private var context
+@State private var isAdding: Bool = false
+
+Button("New") { isAdding = true }
+    .sheet(isPresented: $isAdding) { NoteSheet(database: context.container) }
 ```
 
 - **The save shows the note** in every list it belongs to, with its author and tags.
