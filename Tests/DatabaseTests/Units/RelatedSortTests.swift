@@ -200,7 +200,7 @@ import Testing
         let context: Database.Context = database.mainContext
         for count: Int in 0..<3 {
             _ = context.fetch(Book.self, sortedBy: [SortDescriptor(\.author?.name)], limit: 5)
-            _ = context.fetch(Book.self, sortedBy: [SortDescriptor(\.title), SortDescriptor(\.author?.name)], limit: 5)
+            _ = context.fetch(Book.self, sortedBy: [SortDescriptor(\.title, comparator: .lexical), SortDescriptor(\.author?.name)], limit: 5)
             context.insert(Book(title: "Saved", pages: 1_000 + count))
             try context.save()
         }
@@ -211,7 +211,7 @@ import Testing
             while sqlite3_step(statement) == SQLITE_ROW { names.append(String(cString: sqlite3_column_text(statement, 0))) }
             return names
         }
-        #expect(indexes == ["RelatedPredicateTests.Book((coalesce(ours, theirs) ->> '$.title') COLLATE SWIFT, id)"])
+        #expect(indexes == ["RelatedPredicateTests.Book((coalesce(ours, theirs) ->> '$.title') COLLATE LEXICAL, id)"])
         Self.check(in: context) { (order: SortOrder) -> SortDescriptor<Book> in SortDescriptor(\.author?.name, order: order) }
     }
 
