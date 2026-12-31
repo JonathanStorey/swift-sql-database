@@ -6,16 +6,16 @@ extension Database.Context {
     /// Tells those who read what `changed`, and those who read whether anything waits to be saved, when that is no
     /// longer `hadChanges`, which is nil where no draft changed.
     func notify(_ changed: Database.Changes, hadChanges: Bool? = nil) {
-        let (hasTurned, queries): (Bool, [Query]?) = drafts.connection.withLock { (drafts: inout Database.Connection) -> (Bool, [Query]?) in
+        let (hasTurned, told): (Bool, Told?) = drafts.connection.withLock { (drafts: inout Database.Connection) -> (Bool, Told?) in
             // A list that cannot be read says so where it is fetched.
-            let queries: [Query]? = changed.values.flatMap { (values: Set<Database.Relationship.End>) -> [Query]? in try? follow(Array(values), isCounted: changed.isCounted, drafts: &drafts) }
-            if queries == nil { drafts.forgetFollowed() }
-            return (hadChanges.map { (hadChanges: Bool) -> Bool in hadChanges != !drafts.changed.isEmpty } ?? false, queries)
+            let told: Told? = changed.values.flatMap { (values: Set<Database.Relationship.End>) -> Told? in try? follow(Array(values), isCounted: changed.isCounted, drafts: &drafts) }
+            if told == nil { drafts.forgetFollowed() }
+            return (hadChanges.map { (hadChanges: Bool) -> Bool in hadChanges != !drafts.changed.isEmpty } ?? false, told)
         }
         /// A thread of the app's own may do this while a view reads, so it is told again as in `edit(_:)`.
         @Sendable func notify(_ context: Database.Context) {
-            if queries == nil { context.notify(\.saved) }
-            context.notify(hasTurned: hasTurned, isCounted: changed.isCounted, values: Array(changed.values ?? []), queries: queries ?? [])
+            if told == nil { context.notify(\.saved) }
+            context.notify(hasTurned: hasTurned, isCounted: changed.isCounted, values: Array(changed.values ?? []), told: told ?? (queries: [], areMoved: false))
         }
         guard hasTurned || !changed.isEmpty else { return }
         notify(self)
@@ -48,8 +48,24 @@ extension Database.Context {
     /// an import, spends nothing on that.
     private var isReadMeanwhile: Bool { !Thread.isMainThread && isShown.load(ordering: .sequentiallyConsistent) }
 
+    /// Tells those who read these, in one animation where a view's rows come, go or move, as a list that is updated twice at once takes the
+    /// first update's.
+    private func notify(hasTurned: Bool, isCounted: Bool, values: [Database.Relationship.End], told: Told) {
+        let animate: Animate? = told.areMoved ? Self.animate.withLock { (animate: inout Animate?) -> Animate? in animate } : nil
+        guard let animate else { return tell(hasTurned: hasTurned, isCounted: isCounted, values: values, queries: told.queries) }
+        animate { () -> Void in tell(hasTurned: hasTurned, isCounted: isCounted, values: values, queries: told.queries) }
+    }
+
+    /// Runs `tell`, at once, with an animation.
+    package typealias Animate = @Sendable (_ tell: () -> Void) -> Void
+    private static let animate: Mutex<Animate?> = Mutex(nil)
+
+    /// Has `animate` run what tells the views of a change that has the rows of a list come, go or move. Only a module that knows of
+    /// animations sets it, once for all contexts.
+    package static func animate(_ animate: @escaping Animate) { Self.animate.withLock { (kept: inout Animate?) -> Void in kept = animate } }
+
     /// Tells those who read these. `hasTurned` when something waits to be saved and nothing did, or the other way around.
-    private func notify(hasTurned: Bool, isCounted: Bool, values: [Database.Relationship.End], queries: [Query]) {
+    private func tell(hasTurned: Bool, isCounted: Bool, values: [Database.Relationship.End], queries: [Query]) {
         if hasTurned { notify(\.hasChanges) }
         if isCounted { notify(\.count) }
         for value: Database.Relationship.End in values { notify(\.[.value(value)]) }
@@ -60,13 +76,13 @@ extension Database.Context {
     /// values or relationships there are.
     func edit(_ body: (inout Database.Connection) throws -> (values: [Database.Relationship.End], isCounted: Bool)) {
         do {
-            let (hasTurned, values, isCounted, queries): (Bool, [Database.Relationship.End], Bool, [Query]) = try drafts.connection.withLock { (drafts: inout Database.Connection) throws -> (Bool, [Database.Relationship.End], Bool, [Query]) in
+            let (hasTurned, values, isCounted, told): (Bool, [Database.Relationship.End], Bool, Told) = try drafts.connection.withLock { (drafts: inout Database.Connection) throws -> (Bool, [Database.Relationship.End], Bool, Told) in
                 let hadChanges: Bool = !drafts.changed.isEmpty
                 let (values, isCounted): ([Database.Relationship.End], Bool) = try body(&drafts)
                 return (hadChanges != !drafts.changed.isEmpty, values, isCounted, try follow(values, isCounted: isCounted, drafts: &drafts))
             }
-            notify(hasTurned: hasTurned, isCounted: isCounted, values: values, queries: queries)
-            if isReadMeanwhile { DispatchQueue.main.async { [weak self] in self?.notify(hasTurned: hasTurned, isCounted: isCounted, values: values, queries: queries) } }
+            notify(hasTurned: hasTurned, isCounted: isCounted, values: values, told: told)
+            if isReadMeanwhile { DispatchQueue.main.async { [weak self] in self?.notify(hasTurned: hasTurned, isCounted: isCounted, values: values, told: told) } }
         } catch {
             // The drafts live in memory, and the container is read without a lock to wait on: only a closed or
             // failing database, or running out of memory, fails them.

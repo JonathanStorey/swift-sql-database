@@ -20,8 +20,11 @@ public import SwiftUI
 ///     NoteList().environment(database.mainContext)
 ///
 /// It fetches as `context.fetch(_:where:sortedBy:limit:)` does, drafts included, and the view updates as a value it shows is edited, and as
-/// one enters, leaves or moves. The relationships of each value are live, as those of a ``Record`` are: `note.author?.name` needs no
+/// one enters, leaves or moves, which its row does with an animation. The relationships of each value are live, as those of a ``Record`` are: `note.author?.name` needs no
 /// `including:`.
+///
+/// Another animation is that of a `withAnimation` around the edit, none with `withAnimation(nil)`. A list that never animates has
+/// `.transaction { $0.animation = nil }`.
 ///
 /// `$notes` is a ``Collection`` of records, to edit each note where it is, to insert and delete some, and to change how many there are.
 ///
@@ -47,6 +50,7 @@ public struct Records<Value: Codable & Identifiable>: DynamicProperty where Valu
 
     /// The values `predicate` selects, or all, sorted by `sort`. `limit` is how many it begins with, at most, and ``Collection/limit`` changes it.
     public init(where predicate: Predicate<Fields<Value>>? = nil, sortedBy sort: [SortDescriptor<Value>] = [], limit: Int? = nil) {
+        animates
         self.predicate = predicate
         self.sort = sort
         self.limit = limit
@@ -61,7 +65,7 @@ public struct Records<Value: Codable & Identifiable>: DynamicProperty where Valu
             guard let changed, changed.query == query else { return limit }
             return changed.limit
         }
-        nonmutating set { changed = (query: query, limit: newValue) }
+        nonmutating set { $changed.animation(.default).wrappedValue = (query: query, limit: newValue) }
     }
 
     /// The values as the context has them now.
@@ -117,5 +121,24 @@ extension Records {
 
         /// As ``delete(_:)`` of each at `offsets`, as `onDelete` gives them.
         public func delete(atOffsets offsets: IndexSet) { for offset: Int in offsets { source.context.delete(Value.self, id: records[offset].id) } }
+    }
+}
+
+// MARK: - Animation
+
+/// Has the rows of every ``Records`` come, go and move with an animation, whatever changes them. It is set once, by the first.
+private let animates: Void = {
+    let teller: Teller = Teller()
+    Database.Context.animate { (tell: () -> Void) -> Void in
+        withoutActuallyEscaping(tell) { (tell: @escaping () -> Void) -> Void in Bindable(teller).tell.animation(.default).wrappedValue = tell }
+    }
+}()
+
+/// Runs what `tell` is set to. Set through a binding with an animation, it runs with that one, or with that of a `withAnimation` around the
+/// edit. A `withAnimation` in here would replace the app's own, and nothing public tells whether there is one.
+nonisolated private final class Teller: Observable, Sendable {
+    var tell: () -> Void {
+        get { {} }
+        set { newValue() }
     }
 }
