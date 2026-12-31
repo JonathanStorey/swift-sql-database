@@ -13,7 +13,7 @@ public import Versioning
 ///     page.scan = data        // the bytes
 ///     page.$scan = photoURL   // or a file you already have
 ///     context.insert(page)
-///     try context.save()
+///     try await context.save()
 ///
 /// The property is the content, read from its file each time, mapped into memory so that only what is used is loaded. It is
 /// nil when there is no file to read. The projected value, `$scan`, is the file's URL, as `Image` or `AVPlayer` takes it.

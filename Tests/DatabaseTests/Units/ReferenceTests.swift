@@ -80,6 +80,27 @@ import Versioning
         Database.Context(database).fetch(Database.Relationship.self)
     }
 
+    /// A new value made in a second context on the same thread, as in a sheet: the first shows it, with its author, only once it is saved.
+    @MainActor @Test(arguments: [true, false]) func aNewValueWaitsInItsOwnContext(isSaved: Bool) throws {
+        let database: Database = try Database()
+        let context: Database.Context = database.mainContext
+        context.insert(Author(id: 1, name: "Jane"))
+        context.insert(Author(id: 2, name: "Not saved"))
+        do {
+            let sheet: Database.Context = Database.Context(database)
+            let book: Book = Book(title: "")
+            sheet.insert(book)
+            sheet.insert(Author(id: 3, name: "Ann"), into: book.author)
+            sheet.insert(Book(id: book.id, title: "Emma"))
+            #expect(sheet.fetchCount(Book.self) == 1 && sheet.fetchCount(Author.self) == 1)
+            #expect(context.fetch(Book.self).isEmpty && context.fetchCount(Author.self) == 2)
+            if isSaved { try sheet.save() }
+        }
+        let books: [Book] = context.fetch(Book.self, including: \.author)
+        #expect(books.map(\.title) == (isSaved ? ["Emma"] : []) && books.map(\.author?.name) == (isSaved ? ["Ann"] : []))
+        #expect(context.hasChanges && Database.Context(database).fetchCount(Author.self) == (isSaved ? 1 : 0))
+    }
+
     // MARK: Linking
 
     @Test func aNewValueRefersToNothing() throws {

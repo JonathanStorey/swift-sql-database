@@ -434,7 +434,7 @@ import Versioning
             let database: Database = try Database(at: url)
             let context: Database.Context = Database.Context(database)
             context.delete(Author.self, id: 1)
-            try context.save()
+            try await context.save()
             #expect(context.fetchCount(Book.self) == 0)
             #expect(context.fetchCount(Chapter.self) == 0)
             #expect(context.fetchCount(Tag.self) == 0)
@@ -459,7 +459,7 @@ import Versioning
             let (one, two): (Database.Context, Database.Context) = (Database.Context(database), Database.Context(database))
             let cover: Cover = try #require(one.fetch(Cover.self, id: 1))
             two.remove(Tag(id: "artist"), from: cover.artist)
-            try two.save()
+            try await two.save()
             #expect(one.fetch(Tag.self, id: "artist") == nil)
             #expect(one.fetch(Cover.self, id: 1) != nil)
         }

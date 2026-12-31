@@ -12,18 +12,18 @@ import Testing
         var label: String { title.uppercased() }
     }
 
-    @Test func anAppStoresReadsAndDeletes() throws {
+    @Test func anAppStoresReadsAndDeletes() async throws {
         let database: Database = try Database()
         try database.learn(Task.self)
         let context: Database.Context = database.mainContext
         var task: Task = Task(title: "Groceries")
         context.insert(task)
         #expect(context.hasChanges)
-        try context.save()
+        try await context.save()
 
         task.isDone = true
         context.insert(task)
-        try context.save()
+        try await context.save()
         #expect(context.fetch(Task.self, id: task.id) == task)
         #expect(context.fetch(Task.self, where: #Predicate { $0.isDone }, sortedBy: [SortDescriptor(\.title)], limit: 5) == [task])
         #expect(context.fetchCount(Task.self) == 1)
@@ -31,12 +31,12 @@ import Testing
         #expect(context.failures(of: Task.self).isEmpty)
 
         context.delete(Task.self, id: task.id)
-        try context.save()
+        try await context.save()
         #expect(Database.Context(database).fetch(Task.self).isEmpty)
     }
 
     /// An app closes a file by letting go of its database: a context of its own keeps the file open until it goes too.
-    @Test func aDatabaseThatNothingHoldsCloses() throws {
+    @Test func aDatabaseThatNothingHoldsCloses() async throws {
         let folder: URL = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString, directoryHint: .isDirectory)
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: folder) }
@@ -46,11 +46,13 @@ import Testing
         let isHeld: () -> Bool = { [weak database] () -> Bool in database != nil }
         var context: Database.Context? = try Database.Context(#require(database))
         context?.insert(task)
-        try context?.save()
+        try await context?.save()
         database = nil
         #expect(isHeld())
         #expect(context?.fetch(Task.self, id: task.id) == task)
         context = nil
+        // A look for other processes' saves may hold it for a few milliseconds more.
+        for _: Int in 0..<200 where isHeld() { try await _Concurrency.Task.sleep(for: .milliseconds(5)) }
         #expect(!isHeld())
         #expect(try Database.Context(Database(at: url)).fetch(Task.self, id: task.id) == task)
     }
@@ -66,7 +68,7 @@ import Testing
         @Reference var assignee: Person?
     }
 
-    @Test func anAppLinksOneValueToAnother() throws {
+    @Test func anAppLinksOneValueToAnother() async throws {
         let database: Database = try Database()
         let context: Database.Context = database.mainContext
         let ann: Person = Person(name: "Ann")
@@ -74,16 +76,16 @@ import Testing
         let errand: Errand = Errand(title: "Post office")
         context.insert(errand)
         context.insert(ann, into: errand.assignee)
-        try context.save()
+        try await context.save()
         #expect(context.fetch(errand.assignee) == ann)
 
         context.insert(bob, into: errand.assignee)
-        try context.save()
+        try await context.save()
         let saved: Errand = try #require(context.fetch(Errand.self, id: errand.id))
         #expect(context.fetch(saved.assignee) == bob)
 
         context.remove(bob, from: saved.assignee)
-        try context.save()
+        try await context.save()
         #expect(context.fetch(saved.assignee) == nil)
         #expect(context.fetchCount(Person.self) == 2)
     }
@@ -106,7 +108,7 @@ import Testing
         @References(from: \Song.moods) var songs: [Song]
     }
 
-    @Test func anAppInsertsFindsAndDeletesManyTogether() throws {
+    @Test func anAppInsertsFindsAndDeletesManyTogether() async throws {
         let database: Database = try Database()
         let context: Database.Context = database.mainContext
         let (calm, loud): (Mood, Mood) = (Mood(id: "calm"), Mood(id: "loud"))
@@ -117,7 +119,7 @@ import Testing
         for song: Song in songs { context.insert(calm, into: song.moods) }
         context.insert(loud, into: songs[1].moods)
         context.insert(Array(songs.prefix(2)), into: album.songs)
-        try context.save()
+        try await context.save()
 
         let byTitle: [SortDescriptor<Song>] = [SortDescriptor(\.title)]
         #expect(context.fetch(album.songs) == Array(songs.prefix(2)))
@@ -132,7 +134,7 @@ import Testing
 
         // Its songs go with the album, and a mood with the last song that has it.
         context.delete(Album.self, id: 1)
-        try context.save()
+        try await context.save()
         #expect(context.fetch(Song.self) == [songs[2]])
         #expect(context.fetch(Mood.self) == [calm])
     }
@@ -153,7 +155,7 @@ import Testing
         @Asset var drawing: Drawing? = nil
     }
 
-    @Test func anAppKeepsFiles() throws {
+    @Test func anAppKeepsFiles() async throws {
         let database: Database = try Database()
         let context: Database.Context = database.mainContext
         let photo: URL = URL.temporaryDirectory.appending(path: "\(UUID()).jpg")
@@ -161,14 +163,14 @@ import Testing
         var page: Page = Page(drawing: Page.Drawing(rawValue: Data([3])))
         page.$scan = photo
         context.insert(page)
-        try context.save()
+        try await context.save()
         try FileManager.default.removeItem(at: photo)
         #expect(context.fetch(Page.self, id: page.id)?.scan == Data([1, 2]))
         #expect(context.fetch(Page.self, id: page.id)?.drawing == page.drawing)
 
         // The app's file is gone, so the page keeps the one it has.
         context.insert(page)
-        try context.save()
+        try await context.save()
         #expect(context.failures(of: Page.self) == [page.id: .missingFile])
         #expect(context.fetch(Page.self, id: page.id)?.scan == Data([1, 2]))
     }

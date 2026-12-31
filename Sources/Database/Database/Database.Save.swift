@@ -3,7 +3,7 @@ import Synchronization
 import Versioning
 
 extension Database {
-    /// Merges `context`'s drafts into the database in one transaction, then clears them: the writer behind ``Context/save()``.
+    /// Merges `context`'s drafts into the database in one transaction, then clears them: the writer behind ``Context/save(isolation:)``.
     ///
     /// The types the context knows are borrowed for the call, and the database keeps none of it. First each merge that a
     /// server's change left waiting for one of those types is written, by ``Connection/reconcile(_:)``. Then each draft is merged
@@ -14,7 +14,7 @@ extension Database {
     ///
     /// `changed` gains what the context shows otherwise than before, also when this throws: its readers know its drafts already, so only
     /// what the save merged in from elsewhere, or deleted, and the draft that failed.
-    func save(_ context: Context, changing changed: inout Changes) throws {
+    func save(_ context: Context, timeout: Int32 = busyTimeoutMilliseconds, changing changed: inout Changes) throws {
         // The context's lock first, then the database's, as every save takes them.
         try context.drafts.connection.withLock { (drafts: inout Connection) throws -> Void in
             guard drafts.handle != nil else { throw DatabaseError.closed }
@@ -24,7 +24,7 @@ extension Database {
             // The draft that failed to merge, to stamp once the save has rolled back.
             var failed: (table: String, id: Row.ID)? = nil
             do {
-                changed.insert(try transaction(for: context) { (connection: inout Connection) throws -> Changes in
+                changed.insert(try transaction(for: context, timeout: timeout) { (connection: inout Connection) throws -> Changes in
                     for schema: Schema in drafts.types.values { try connection.reconcile(schema) }
                     var merged: Changes = Changes()
                     guard !drafts.changed.isEmpty else { return merged }

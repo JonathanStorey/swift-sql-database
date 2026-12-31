@@ -16,7 +16,8 @@ import Versioning
 /// - stored properties of the value or of a list's element, through optional chaining and `!`, a raw-value enum's
 ///   `rawValue`, an array's `first`,
 ///   its element at a constant index, as `$0.tags[0]`, a `[String: Value]`'s value for a constant key, as
-///   `$0.scores["math"]` or `$0.scores["math", default: 0]`, and constants that encode as JSON.
+///   `$0.scores["math"]` or `$0.scores["math", default: 0]`, and constants that encode as JSON, or what a key path reads of any constant, such
+///   as a search text's `isEmpty`.
 /// - `==` and `!=` on any values, text and nested arrays of text by Swift equality, other lists and objects by JSON, except sets and
 ///   dictionaries, whose JSON has no order.
 /// - `<`, `<=`, `>`, `>=` and a range's `contains` on numbers, `Date`s, `UUID`s, `Decimal`s and text, which SQLite

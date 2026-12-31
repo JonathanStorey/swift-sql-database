@@ -16,6 +16,7 @@ import Versioning
 ///     let database: Database = try Database(at: URL.documentsDirectory.appending(path: "Store.db"))
 ///     let scratch: Database = try Database()   // in memory
 public final class Database: Sendable {
+    /// How long a transaction waits for another process's.
     static let busyTimeoutMilliseconds: Int32 = 5_000
     /// The most statements a connection keeps before a list fetch compiles a new one: see
     /// ``Connection/statement(listing:)``.
@@ -132,6 +133,7 @@ public final class Database: Sendable {
     }
 
     deinit {
+        main.withLock { (main: inout Context?) -> Void in main?.isOutliving.store(true, ordering: .releasing) }
         watcher.withLock { (watcher: inout (any DispatchSourceProtocol)?) -> Void in watcher?.cancel() }
         connection.withLock { (connection: inout Connection) -> Void in connection.close() }
         if let assetsPath, readOnlyURI.hasSuffix("?vfs=memdb&mode=ro"), FileManager.default.fileExists(atPath: assetsPath) { try? FileManager.default.removeItem(atPath: assetsPath) }
@@ -193,12 +195,19 @@ public struct DatabaseError: Error, CustomStringConvertible {
     public var description: String { "Database error \(code): \(message)" }
 }
 
+extension DatabaseError: LocalizedError {
+    /// What an alert shows by `error.localizedDescription`: the ``message``.
+    public var errorDescription: String? { message }
+}
+
 extension DatabaseError {
     /// The error SQLite reported on `handle`, with its message.
     init(code: Int32, handle: OpaquePointer) {
         self.init(code: code, message: String(cString: sqlite3_errmsg(handle)))
     }
 
+    /// The error for a save that does not wait for the one under way.
+    static let busy: DatabaseError = DatabaseError(code: SQLITE_BUSY, message: "Another save is under way.")
     /// The error for using a database after ``Database/close()``.
     static let closed: DatabaseError = DatabaseError(code: SQLITE_MISUSE, message: "The database is closed.")
 
@@ -228,21 +237,24 @@ extension Database {
     /// `context`, as it tells its own readers.
     ///
     /// The transaction takes SQLite's write lock as it begins. Another process on the same file, such as an app extension, may hold it: then
-    /// this waits for that save, for up to ``busyTimeoutMilliseconds``. One that began by reading could not wait, as what it read would be old
+    /// this waits for that save, for up to `timeout` milliseconds. With none it waits for no thread of this process either, and throws
+    /// ``DatabaseError/busy``. One that began by reading could not wait, as what it read would be old
     /// by then. The lock is held before a file of an `@Asset` property is copied, too, so that no launch of another process takes it for an
     /// unused one until the row that names it is saved.
     /// `R` is `Sendable` because `Mutex.withLock(_:)` sends its result out of the lock.
-    func transaction<R: Sendable>(for context: Context? = nil, _ body: (inout Connection) throws -> R) throws -> R {
+    func transaction<R: Sendable>(for context: Context? = nil, timeout: Int32 = busyTimeoutMilliseconds, _ body: (inout Connection) throws -> R) throws -> R {
         // One made meanwhile may have read what this changes, so it is told of anything.
         var unnamed: Changes = Changes()
         unnamed.insertAll()
         let isHeard: Bool = !listeners(to: context).isEmpty
-        let (result, written): (R, Changes?) = try connection.withLock { (connection: inout Connection) throws -> (R, Changes?) in
+        func run(_ connection: inout sending Connection) throws -> sending (R, Changes?) {
             guard let handle: OpaquePointer = connection.handle else { throw DatabaseError.closed }
             // Other processes hear of it by the file.
             let isKept: Bool = connection.log.last != nil
             connection.written = isHeard || isKept ? Changes() : nil
             let writes: Int64 = sqlite3_total_changes64(handle)
+            sqlite3_busy_timeout(handle, timeout)
+            defer { sqlite3_busy_timeout(handle, Self.busyTimeoutMilliseconds) }
             try connection.run("BEGIN IMMEDIATE")
             do {
                 let result: R = try body(&connection)
@@ -265,6 +277,7 @@ extension Database {
                 throw error
             }
         }
+        guard let (result, written): (R, Changes?) = try timeout > 0 ? connection.withLock(run) : connection.withLockIfAvailable(run) else { throw DatabaseError.busy }
         if written?.isEmpty != true { signal(written ?? unnamed, from: context) }
         return result
     }

@@ -22,7 +22,7 @@ import Testing
         defer { for suffix: String in ["", "-wal", "-shm"] { try? FileManager.default.removeItem(at: URL(filePath: url.path(percentEncoded: false) + suffix)) } }
         let app: Database = try Database(at: url)
         app.mainContext.insert([Note(id: "n1", title: "One"), Note(id: "n2", title: "Two")])
-        try app.mainContext.save()
+        try await app.mainContext.save()
         await turn()
         try await body(app, Database(at: url))
     }
@@ -44,7 +44,7 @@ import Testing
             for (round, title): (Int, String) in ["First", "Second", "Third", "Fourth"].enumerated() {
                 let (first, others): ([Watch], [Watch]) = try watches()
                 widget.mainContext.insert(Note(id: "n1", title: title))
-                try widget.mainContext.save()
+                try await widget.mainContext.save()
                 app.followOthers()
                 await turn()
                 #expect(first.allSatisfy { (watch: Watch) -> Bool in watch.isTold })
@@ -68,7 +68,7 @@ import Testing
         try await play { (app: Database, widget: Database) async throws -> Void in
             app.mainContext.insert(Note(id: "n1", title: "One", body: "Mine"))
             widget.mainContext.insert(Note(id: "n1", title: "Theirs"))
-            try widget.mainContext.save()
+            try await widget.mainContext.save()
             app.followOthers()
             await turn()
             #expect(app.mainContext.fetch(Note.self, id: "n1") == Note(id: "n1", title: "Theirs", body: "Mine"))
@@ -84,12 +84,12 @@ import Testing
             let n2: Watch = try Watch { _ = app.mainContext.fetch(Note.self, id: "n2") }
             let n3: Watch = try Watch { _ = app.mainContext.fetch(Note.self, id: "n3") }
             widget.mainContext.insert(Note(id: "n1", title: "Theirs"))
-            try widget.mainContext.save()
+            try await widget.mainContext.save()
             // Before the app looks.
             app.mainContext.insert(Note(id: "n4", title: "Mine"))
-            try app.mainContext.save()
+            try await app.mainContext.save()
             widget.mainContext.insert(Note(id: "n2", title: "Theirs"))
-            try widget.mainContext.save()
+            try await widget.mainContext.save()
             app.followOthers()
             await turn()
             #expect(n1.isTold && n2.isTold && !n3.isTold)
@@ -104,7 +104,7 @@ import Testing
             let n2: Watch = try Watch { _ = app.mainContext.fetch(Note.self, id: "n2") }
             for number: Int in 0..<120 {
                 widget.mainContext.insert(Note(id: "n1", title: "Title \(number)"))
-                try widget.mainContext.save()
+                try await widget.mainContext.save()
             }
             app.followOthers()
             await turn()
@@ -136,15 +136,15 @@ import Testing
     @Test func aSaveTheFileDoesNotNameIsTold() async throws {
         try await play { (app: Database, widget: Database) async throws -> Void in
             widget.mainContext.insert(Note(id: "n9", title: "Start"))
-            try widget.mainContext.save()
+            try await widget.mainContext.save()
             app.followOthers()
             await turn()
             let n1: Watch = try Watch { _ = app.mainContext.fetch(Note.self, id: "n1") }
             widget.mainContext.insert(Note(id: "n1", title: "Before"))
-            try widget.mainContext.save()
+            try await widget.mainContext.save()
             widget.followOthers()
             widget.mainContext.insert(Note(id: "n2", title: "After"))
-            try widget.mainContext.save()
+            try await widget.mainContext.save()
             app.followOthers()
             await turn()
             #expect(n1.isTold)
@@ -158,7 +158,7 @@ import Testing
             func book(_ id: Int) -> Book { Book(id: id, title: ["a", "b", "c"].randomElement()!, rank: Int.random(in: 0..<30), isDone: .random()) }
             ours.insert((0..<12).map(book))
             ours.insert([Author(id: 0, name: "Ann", city: "x"), Author(id: 1, name: "Bob", city: "y")])
-            try ours.save()
+            try await ours.save()
             try widget.learn(Author.self, Book.self)
             await turn()
             let reads: [(name: String, fetch: () -> [String])] = LiveListTests.reads(in: ours) + [
@@ -180,7 +180,7 @@ import Testing
                     case (1...2, let held?): context.insert(Author(id: Int.random(in: 0..<2), name: ["Ann", "Bob"].randomElement()!, city: "x"), into: held.author)
                     default: context.insert(book(id))
                     }
-                    try context.save()
+                    try await context.save()
                     if .random() { widget.followOthers() }
                 }
                 app.followOthers()
@@ -234,7 +234,7 @@ import Testing
             for title: String in ["First", "Second"] {
                 let watch: Watch = try Watch { _ = app.mainContext.fetch(Note.self, id: "n1") }
                 widget.mainContext.insert(Note(id: "n1", title: title))
-                try widget.mainContext.save()
+                try await widget.mainContext.save()
                 for _: Int in 0..<200 where !watch.isTold { try await Task.sleep(for: .milliseconds(10)) }
                 #expect(watch.isTold && app.mainContext.fetch(Note.self, id: "n1")?.title == title)
             }

@@ -89,7 +89,7 @@ extension Scenarios {
                     do {
                         let database: Database = try Database(at: url)
                         database.mainContext.insert(Page(scan: Data([1])))
-                        try database.mainContext.save()
+                        try await database.mainContext.save()
                         try database.close()
                     }
                     // Once the context's reader is gone too, all of it is in the one file.
@@ -99,7 +99,7 @@ extension Scenarios {
                     let database: Database = try Database(at: moved)
                     #expect(database.mainContext.fetch(Page.self, id: "p1")?.scan == Data([1]))
                     try edit(database.mainContext) { $0.title = "Moved" }
-                    try database.mainContext.save()
+                    try await database.mainContext.save()
                     #expect(try files(in: database).count == 1, "An edit of something else copies nothing.")
                     #expect(database.mainContext.fetch(Page.self, id: "p1")?.scan == Data([1]))
                 }
@@ -137,7 +137,7 @@ extension Scenarios {
                     #expect(Database.Context(database).fetch(Page.self, id: "p1") == nil)
                     #expect(context.fetch(Page.self, id: "p1")?.scan == Data([7]))
                     try FileManager.default.removeItem(at: obstacle)
-                    try context.save()
+                    try await context.save()
                     #expect(Database.Context(database).fetch(Page.self, id: "p1")?.scan == Data([7]))
                 }
             }
@@ -273,7 +273,7 @@ extension Scenarios {
                         let database: Database = try Database(at: url)
                         try receive(database, title: "A", drawing: Drawing(1), tag: 1)
                         try edit(database.mainContext) { $0.drawing = Drawing(1, 2) }
-                        try database.mainContext.save()
+                        try await database.mainContext.save()
                         try database.close()
                     }
                     let database: Database = try Database(at: url)
@@ -382,7 +382,7 @@ extension Scenarios {
             let database: Database = try Database()
             let context: Database.Context = database.mainContext
             context.insert(Page(title: "A", scan: Data([1]), drawing: Drawing(1)))
-            try context.save()
+            try await context.save()
             let source: URL = try file(Data([2]))
             try edit(context) { (page: inout Page) -> Void in
                 page.$scan = source
@@ -393,13 +393,13 @@ extension Scenarios {
                 page.title = "B"
                 page.drawing = Drawing(1, 3)
             }
-            try other.save()
+            try await other.save()
             context.update()
             let draft: Page = try #require(context.fetch(Page.self, id: "p1"))
             #expect(draft.title == "B")
             #expect(draft.$scan == source)
             #expect(draft.drawing == Drawing(1, 2, 3))
-            try context.save()
+            try await context.save()
             let saved: Page = try #require(context.fetch(Page.self, id: "p1"))
             #expect(saved.scan == Data([2]))
             #expect(saved.drawing == Drawing(1, 2, 3))
@@ -414,10 +414,10 @@ extension Scenarios {
                     let context: Database.Context = database.mainContext
                     let inbox: Inbox = Inbox(database)
                     context.insert(Page(scan: Data([1])))
-                    try context.save()
+                    try await context.save()
                     let pending: (type: String, row: Database.Row) = try #require(try context.container.fetchPending().first)
                     try edit(context) { $0.scan = Data([2]) }
-                    try context.save()
+                    try await context.save()
                     launchADayLater(database)
                     #expect(try isKept(Data([1]), in: database), "Its upload has no answer yet.")
                     try inbox.insert(.saved(tag: Data([1])), for: pending.row, type: pending.type)
@@ -434,7 +434,7 @@ extension Scenarios {
                     #expect(try !isKept(Data([1]), in: database))
                     #expect(context.fetch(Page.self, id: "p1")?.scan == Data([2]))
                     context.delete(Page.self, id: "p1")
-                    try context.save()
+                    try await context.save()
                     launchADayLater(database)
                     #expect(try isKept(Data([2]), in: database), "The server has yet to hear of the deletion.")
                     let deletion: (type: String, row: Database.Row) = try #require(try context.container.fetchPending().first)
@@ -452,7 +452,7 @@ extension Scenarios {
                 try await Scenarios.onFile { (url: URL) async throws -> Void in
                     let database: Database = try Database(at: url)
                     database.mainContext.insert(Page(scan: Data([1])))
-                    try database.mainContext.save()
+                    try await database.mainContext.save()
                     let directory: URL = try #require(database.assetsDirectory)
                     // Copied in part, noted but not moved, and moved with no row saved.
                     try Data([9]).write(to: directory.appending(path: ".changes/" + UUID().uuidString))
@@ -481,9 +481,9 @@ extension Scenarios {
                     let app: Database = try Database(at: url)
                     let `extension`: Database = try Database(at: url)
                     app.mainContext.insert(Page(scan: Data([1])))
-                    try app.mainContext.save()
+                    try await app.mainContext.save()
                     try edit(app.mainContext) { $0.scan = Data([2]) }
-                    try app.mainContext.save()
+                    try await app.mainContext.save()
                     try app.transaction { (_: inout Database.Connection) throws -> Void in
                         let clock: ContinuousClock = ContinuousClock()
                         #expect(clock.measure { launchADayLater(`extension`) } < .seconds(1))
@@ -502,7 +502,7 @@ extension Scenarios {
                 let session: Database.Session = Database.Session(database)
                 try receive(database, title: "A", scan: Data([1]), tag: 1)
                 try edit(database.mainContext) { $0.scan = Data([2]) }
-                try database.mainContext.save()
+                try await database.mainContext.save()
                 try await session.transaction { $0.removeTags() }
                 launchADayLater(database)
                 #expect(try !isKept(Data([1]), in: database))
@@ -517,7 +517,7 @@ extension Scenarios {
                     let database: Database = try Database()
                     directory = try #require(database.assetsDirectory)
                     database.mainContext.insert(Page(scan: Data([1])))
-                    try database.mainContext.save()
+                    try await database.mainContext.save()
                     #expect(try isKept(Data([1]), in: database))
                 }
                 // The save tells the main context on the main queue, which holds the database while it does.

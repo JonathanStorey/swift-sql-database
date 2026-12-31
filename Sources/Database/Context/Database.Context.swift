@@ -14,10 +14,10 @@ extension Database {
     ///     let context: Database.Context = database.mainContext
     ///     context.insert(note)
     ///     let read: Note? = context.fetch(Note.self, id: note.id)
-    ///     try context.save()
+    ///     try await context.save()
     ///
     /// A context keeps its changes as drafts, rows of the same shape as the database's, one table per type, in a
-    /// private database in memory, until ``save()`` merges them all into the container in one transaction. The
+    /// private database in memory, until ``save(isolation:)`` merges them all into the container in one transaction. The
     /// container's last commit is read under them through its file, attached read-only to the drafts, so a context
     /// never writes the container before it saves and never waits on its writer to read, and one query reads both.
     ///
@@ -33,7 +33,7 @@ extension Database {
     ///
     /// The context is `Observable`, so a SwiftUI view that reads through it in its `body` shows the latest saved data with the app's own
     /// edits on top. A save tells what it changed, from any context, a server's included, and only what read that is told, in every context, on
-    /// the main thread. In the main context its drafts first merge with what was saved, as ``save()`` would merge them. Before a save, an edit tells only what read that value by its id, as ``fetch(_:id:)`` does, through a
+    /// the main thread. In the main context its drafts first merge with what was saved, as ``save(isolation:)`` would merge them. Before a save, an edit tells only what read that value by its id, as ``fetch(_:id:)`` does, through a
     /// relationship, or in a list, which takes the edited value in without running its query again wherever it can. A value or relationship
     /// more or less tells counts too. Another process's save, such as an app extension's, tells as one here does, on Apple's platforms.
     ///
@@ -50,10 +50,16 @@ extension Database {
         ///
         /// Unowned: a database owns its main context, so a strong reference back would be a cycle. A context made
         /// with ``init(_:)`` keeps its container alive through `owner` instead.
-        unowned let container: Database
+        var container: Database {
+            precondition(!isOutliving.load(ordering: .acquiring), "The database of this mainContext is gone. Keep the Database for as long as its mainContext is used, such as in a property of the app.")
+            return unowned
+        }
+        private unowned let unowned: Database
+        /// Whether the database is gone, which it says as it goes.
+        let isOutliving: Atomic<Bool> = Atomic(false)
         /// The container, held strongly, for a context made with ``init(_:)``; nil for the main context.
         private let owner: Database?
-        /// The changes waiting for ``save()``: rows of the same shape as the database's, one table per type, in a
+        /// The changes waiting for ``save(isolation:)``: rows of the same shape as the database's, one table per type, in a
         /// private database in memory, written the moment they arrive and read by ``Database/save(_:)``. The
         /// container's file is attached to it read-only, as `container`.
         ///
@@ -98,7 +104,7 @@ extension Database {
 
         /// A context for `container`, holding it strongly through `owner` when the context is not its main one.
         private init(_ container: Database, owner: Database?) {
-            self.container = container
+            unowned = container
             self.owner = owner
             do {
                 drafts = try Database(path: ":memory:", readOnlyURI: "")
@@ -166,9 +172,9 @@ extension Database.Context {
 
     // MARK: Saving
 
-    /// Whether anything waits in the context for ``save()``, as `ModelContext.hasChanges` is.
+    /// Whether anything waits in the context for ``save(isolation:)``, as `ModelContext.hasChanges` is.
     ///
-    ///     if context.hasChanges { try context.save() }
+    ///     if context.hasChanges { try await context.save() }
     ///
     /// An insert that leaves the value as it was saved does not count, nor does one that puts it back. A save that throws keeps all that
     /// waits. A view that reads it updates as it turns true or false. While another thread saves this context, this waits for it.
@@ -181,7 +187,7 @@ extension Database.Context {
     /// Merges every draft waiting in the context into its container in one transaction, then clears them.
     /// Saving a context with nothing waiting does nothing.
     ///
-    ///     try context.save()
+    ///     try await context.save()
     ///
     /// An app's draft is merged over the container's row from its `base`, the draft winning each conflict, so an edit
     /// made here and a change that reached the container since, such as a download, both survive; a draft that
@@ -192,14 +198,52 @@ extension Database.Context {
     /// waits, with its ``failure(of:id:)`` updated to say why, so the caller can retry or drop the context. An app's draft whose merge fails, such as one the
     /// app could not read back, is stamped with the ``Database/Failure``, for the app to resolve by inserting or
     /// deleting again.
-    public func save() throws {
+    ///
+    /// While another save is under way, in this process or another, this waits for as long as that takes, and lets the thread go on: views stay
+    /// alive, and what the user types meanwhile is a draft that is saved too. The save itself runs where it is called, so a large import belongs in a
+    /// context of its own, off the main actor. ``save(onCompletion:)`` does the same from code that is not `async`.
+    /// - Throws: `CancellationError` once its task is cancelled while it waits. Every draft then still waits.
+    public func save(isolation: isolated (any Actor)? = #isolation) async throws {
+        while true {
+            do { return try save(timeout: 0) } catch let error as DatabaseError where error.code & 0xFF == SQLITE_BUSY {
+                try await Task.sleep(for: .milliseconds(20))
+            }
+        }
+    }
+
+    /// Saves as `try await save()` does, from code that is not `async`, such as a button's action, and calls `onCompletion` once it is done.
+    ///
+    ///     Button("Save") { context.save() }
+    ///
+    ///     context.save { (result: Result<Void, any Error>) in
+    ///         if case .failure(let error) = result { message = error.localizedDescription }
+    ///     }
+    ///
+    /// With no other save under way, it has saved, and called `onCompletion`, by the time it returns. After a failure every draft still waits,
+    /// and ``hasChanges`` stays true.
+    @MainActor public func save(onCompletion: (@MainActor (Result<Void, any Error>) -> Void)? = nil) {
+        Task.immediate {
+            do {
+                try await save()
+                onCompletion?(.success(()))
+            } catch {
+                onCompletion?(.failure(error))
+            }
+        }
+    }
+
+    /// Saves at once, holding up this thread for another save under way. For tests alone, as in an app it could freeze a view.
+    func save() throws { try save(timeout: 1_000) }
+
+    /// Saves, waiting `timeout` milliseconds for another process's save. With none, one under way in this process throws too.
+    private func save(timeout: Int32) throws {
         try requireOpen()
         let isWaiting: Bool = hasChanges
         var changed: Database.Changes = Database.Changes()
         // Told at once, so a `withAnimation` around the save applies. When it throws, the draft that failed now tells why, and orphans may
         // be gone.
         defer { notify(changed, hadChanges: isWaiting) }
-        try container.save(self, changing: &changed)
+        try container.save(self, timeout: timeout, changing: &changed)
     }
 
     /// Drops every draft waiting in the context, as `ModelContext.rollback()` does, and what showed one updates.
@@ -263,7 +307,7 @@ extension Database.Context {
     /// field the app changed keeps its value, every other field takes the saved one, and the draft is made from the
     /// saved value from then on. Nothing is written to the container, and this never waits on a save of another context.
     ///
-    /// The rules are those of ``save()``. Where both changed the same field, the app's change wins. An edit of a value
+    /// The rules are those of ``save(isolation:)``. Where both changed the same field, the app's change wins. An edit of a value
     /// deleted since stays, and saving restores the value. A deletion of a value edited since stays a deletion. A merge that
     /// fails is stamped with the ``Database/Failure`` that ``failures(of:)`` lists, rather than thrown. A draft that no longer
     /// changes anything is dropped.
@@ -305,7 +349,7 @@ extension Database.Context {
 
     // MARK: The app's changes
 
-    /// Keeps `value` as a draft, to merge into the container on ``save()``, replacing any draft with its id.
+    /// Keeps `value` as a draft, to merge into the container on ``save(isolation:)``, replacing any draft with its id.
     ///
     ///     context.insert(note)
     ///
@@ -377,7 +421,7 @@ extension Database.Context {
     }
 
     /// Keeps the deletion of the value of `type` with `id` as a draft, a ``Database/Row/tombstone``, to merge into the
-    /// container on ``save()``, as ``insert(_:)`` keeps a value.
+    /// container on ``save(isolation:)``, as ``insert(_:)`` keeps a value.
     ///
     ///     context.delete(Note.self, id: note.id)
     ///
@@ -480,7 +524,7 @@ extension Database.Context {
     ///
     ///     for (id, failure): (Note.ID, Database.Failure) in context.failures(of: Note.self) { /* list it */ }
     ///
-    /// After ``save()`` throws a ``Database/Failure``, this names the draft that failed. It also holds what is stuck in
+    /// After ``save(isolation:)`` throws a ``Database/Failure``, this names the draft that failed. It also holds what is stuck in
     /// the container, such as a refused upload. A value with an id that is not a `T.ID`, as only a server can send, is
     /// left out, since no fetch could name it.
     ///

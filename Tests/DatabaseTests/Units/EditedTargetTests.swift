@@ -1,4 +1,4 @@
-import Database
+@testable import Database
 import Testing
 
 /// Which version of a value stays when the app changes its copy between inserts: the last, as `insert(_:into:)` inserts the value

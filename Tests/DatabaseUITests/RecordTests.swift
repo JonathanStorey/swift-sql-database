@@ -72,11 +72,11 @@ import Testing
     let database: Database
     let context: Database.Context
 
-    init() throws {
+    init() async throws {
         database = try Database()
         context = database.mainContext
         context.insert([Note(id: 1, title: "One"), Note(id: 2, title: "Two")])
-        try context.save()
+        try await context.save()
     }
 
     private func note(_ id: Int) -> Note? { context.fetch(Note.self, id: id) }
@@ -117,7 +117,7 @@ import Testing
         #expect(log.title == "One")
         let other: Database.Context = Database.Context(database)
         other.insert(Note(id: 1, title: "Saved elsewhere"))
-        try other.save()
+        try await other.save()
         try await update(window) { log.title == "Saved elsewhere" }
         #expect(log.title == "Saved elsewhere")
 
@@ -147,7 +147,7 @@ import Testing
 
         // Nothing is saved until the context saves.
         #expect(Database.Context(database).fetch(Note.self, id: 1)?.title == "One")
-        try context.save()
+        try await context.save()
         #expect(Database.Context(database).fetch(Note.self, id: 1)?.title == "Assigned")
     }
 
@@ -245,11 +245,11 @@ import Testing
         log.titleBinding?.wrappedValue = "Ann B"
         try await shows("Ann B", "Bath", "A", "B")
         #expect(context.fetch(Author.self, id: 1)?.name == "Ann B")
-        try context.save()
+        try await context.save()
         let other: Database.Context = Database.Context(database)
         other.insert(City(id: 1, name: "London"))
         other.insert(Tag(id: "a", name: "A2"))
-        try other.save()
+        try await other.save()
         try await shows("Ann B", "London", "A2", "B")
         context.remove(Tag(id: "a"), from: note.tags)
         context.remove(ann, from: note.author)
@@ -399,6 +399,8 @@ import Testing
             var link: (Author?) -> Void = { _ in }
             /// Whether `$author == nil` says there is none, as the last run of the view had it.
             var isNone: Bool?
+            /// As a `Picker` takes it, from the last run of the view.
+            var choice: Binding<Author?>?
         }
 
         @Record var author: Author?
@@ -409,6 +411,7 @@ import Testing
                 log.sections += 1
                 log.link = { (new: Author?) -> Void in author = new }
                 log.isNone = $author == nil
+                log.choice = Binding($author)
             }()
             if $author != nil {
                 let _: Void = { log.name = $author.name }()
@@ -478,6 +481,15 @@ import Testing
         #expect(context.fetchCount(Author.self) == 2)
         choice.id = 2
         try await shows("Two", "Bob", "None")
+
+        // Chosen in a picker.
+        #expect(log.choice?.wrappedValue?.name == "Bob")
+        log.choice?.wrappedValue = context.fetch(Author.self, id: 1)
+        try await shows("Two", "Edited", "Bath")
+        #expect(log.choice?.wrappedValue?.name == "Edited")
+        log.choice?.wrappedValue = nil
+        try await shows("Two", "Nobody")
+        #expect(log.choice?.wrappedValue == nil && context.fetchCount(Author.self) == 2)
 
         // Nothing comes to a note that is gone.
         context.delete(Note.self, id: 2)

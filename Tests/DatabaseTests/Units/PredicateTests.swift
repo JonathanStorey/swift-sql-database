@@ -251,6 +251,31 @@ struct Item: Codable, Equatable, Identifiable, Sendable {
         try PredicateTests.check(#Predicate<Item> { $0.address!.zip == "0150" }, in: database)
     }
 
+    /// What a predicate reads of a constant, and not of its value, is one too: Swift reads it, whatever its type.
+    @Test func constantsProperties() throws {
+        struct Search: Codable, Sendable {
+            var text: String
+            var tags: [String]
+            var stop: Item.Stop?
+            /// Computed, and so stored nowhere.
+            var isShort: Bool { text.count < 3 }
+        }
+        let database: Database = try Self.database()
+        for text: String in ["", "Pl", "Plan"] {
+            let search: Search = Search(text: text, tags: ["home"], stop: text.isEmpty ? nil : Item.Stop(city: "Oslo", minutes: 3))
+            let stop: Item.Stop? = search.stop
+            try Self.check(#Predicate { text.isEmpty || $0.title.contains(text) }, in: database)
+            try Self.check(#Predicate { !text.isEmpty && $0.title.contains(text) }, in: database)
+            try Self.check(#Predicate { text.count > 2 && $0.rank > text.count }, in: database)
+            try Self.check(#Predicate { search.isShort || $0.title == search.text }, in: database)
+            try Self.check(#Predicate { search.tags.isEmpty || search.tags.contains($0.title) || $0.tags.contains(search.text) }, in: database)
+            try Self.check(#Predicate { search.stop == nil || $0.rank == 3 }, in: database)
+            try Self.check(#Predicate { $0.address?.city == stop?.city }, in: database)
+            try Self.check(#Predicate { stop?.city == nil || $0.isDone }, in: database)
+            try Self.check(#Predicate { $0.rank > (stop?.minutes ?? 0) }, in: database)
+        }
+    }
+
     @Test func text() throws {
         let database: Database = try PredicateTests.database()
         try PredicateTests.check(#Predicate<Item> { $0.title.contains("la") }, in: database)

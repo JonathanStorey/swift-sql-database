@@ -109,7 +109,7 @@ import Testing
         let database: Database = try Database()
         let context: Database.Context = database.mainContext
         for id: Int in 0..<3 { context.insert(Item(id: id, title: "Item \(id)")) }
-        try context.save()
+        try await context.save()
         let log: Log = Log()
         let window: NSWindow = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 300, height: 900), styleMask: [.titled], backing: .buffered, defer: false)
         window.isReleasedWhenClosed = false
@@ -135,7 +135,7 @@ import Testing
             let background: Database.Context = Database.Context(database)
             background.insert(Item(id: 1, title: "Item 1", isDone: true))
             background.insert(Item(id: 3, title: "Added"))
-            try background.save()
+            try await background.save()
         }.value
         try await update(window) { log.editor == "Typed (done)" && log.list.count == 4 }
         #expect(log.editor == "Typed (done)")
@@ -148,7 +148,7 @@ import Testing
             log.toggle()
             log.type("Typed on")
         }
-        try context.save()
+        try await context.save()
         try await update(window) { log.editor == "Typed on" && log.list.contains("Typed on") && !log.hasChanges }
         #expect(log.editor == "Typed on")
         #expect(log.list == ["Item 0", "Typed on", "Item 2", "Added"])
@@ -177,7 +177,7 @@ import Testing
         let context: Database.Context = database.mainContext
         let notes: [Note] = [Note(id: 1), Note(id: 2)]
         context.insert(notes[0])
-        try context.save()
+        try await context.save()
         let log: Log = Log()
         let window: NSWindow = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 300, height: 300), styleMask: [.titled], backing: .buffered, defer: false)
         window.isReleasedWhenClosed = false
@@ -188,7 +188,7 @@ import Testing
         context.insert(Tag(id: "Play"), into: notes[0].tags)
         context.insert(notes[1])
         context.insert([Tag(id: "Play"), Tag(id: "Work")], into: notes[1].tags)
-        try context.save()
+        try await context.save()
         try await update(window) { log.counts == [1, 2] }
         #expect(log.counts == [1, 2])
     }

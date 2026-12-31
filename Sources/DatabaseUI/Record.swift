@@ -204,3 +204,19 @@ extension Record {
         return record[dynamicMember: keyPath]
     }
 }
+
+extension Binding {
+    /// A binding to what `record` refers to, as a `Picker` takes one, which links another or none:
+    ///
+    ///     Picker("Author", selection: Binding($author)) {
+    ///         Text("None").tag(nil as Author?)
+    ///         ForEach(authors) { (author: Author) in Text(author.name).tag(author) }
+    ///     }
+    ///
+    /// It reads that once, as the view's `body` makes it, because a `Picker` of 200 reads its selection some 800 times. So it reads what it
+    /// is set to only once the `body` runs again.
+    public init<Target: Codable & Identifiable>(_ record: Record<Target?>) where Value == Target?, Target.ID: Codable {
+        let value: Target? = record.wrappedValue
+        self.init(get: { value }, set: { (new: Target?) -> Void in record.wrappedValue = new })
+    }
+}

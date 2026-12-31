@@ -53,7 +53,7 @@ import Testing
         mine.insert(ann, into: book.author)
         mine.insert([Tag(id: "9"), Tag(id: "10")], into: book.tags)
         mine.insert(bob)
-        try mine.save()
+        try await mine.save()
         try await mine.sync()
         try await theirs.sync()
         let read: Book = try #require(theirs.fetch(Book.self, id: book.id))
@@ -69,11 +69,11 @@ import Testing
         theirs.remove(Tag(id: "9"), from: edited.tags)
         theirs.insert(Tag(id: "11"), into: edited.tags)
         theirs.delete(Author.self, id: ann.id)
-        try theirs.save()
+        try await theirs.save()
         var retitled: Book = book
         retitled.title = "Emma, a novel"
         mine.insert(retitled)
-        try mine.save()
+        try await mine.save()
         for context: Database.Context in [theirs, mine, theirs, mine] { try await context.sync() }
 
         for context: Database.Context in [mine, theirs] {
@@ -96,16 +96,16 @@ import Testing
         let context: Database.Context = Database.Context(phone)
         let book: Book = Book(title: "Emma")
         context.insert(book)
-        try context.save()
+        try await context.save()
         context.insert(ann, into: book.author)
-        try context.save()
+        try await context.save()
         try await context.sync()
         #expect(service.log().last == "insert author")
 
         context.delete(Author.self, id: ann.id)
-        try context.save()
+        try await context.save()
         context.insert(bob, into: book.author)
-        try context.save()
+        try await context.save()
         try await context.sync()
         #expect(service.log() == ["insert ServerScenarios.Author", "insert author", "delete author", "delete ServerScenarios.Author"])
     }
@@ -117,10 +117,10 @@ import Testing
         let book: Book = Book(title: "Emma")
         context.insert(book)
         context.insert([Tag(id: "a")], into: book.tags)
-        try context.save()
+        try await context.save()
         try await context.sync()
         context.insert(Tag(id: "b"), into: book.tags)
-        try context.save()
+        try await context.save()
         let type: String = "ServerScenarios.Book"
         service.write(#"{"id":"c"}"#, id: "c", type: "ServerScenarios.Tag")
         service.write(service.json(book.id.uuidString, type: type), id: book.id.uuidString, type: type, columns: ["tags": [.init(type: "ServerScenarios.Tag", id: "c")]])
@@ -187,7 +187,7 @@ import Testing
             case 10: context.delete(Book.self, id: id)
             default: do { try await database.mainContext.sync() } catch is TestServer.Offline {}
             }
-            try context.save()
+            try await context.save()
         }
 
         service.with { $0.faults = nil }
@@ -216,7 +216,7 @@ import Testing
         let phone: Database = try Database(server: service)
         let context: Database.Context = Database.Context(phone)
         context.insert(ann)
-        try context.save()
+        try await context.save()
         service.whileSending { throw TestServer.Offline() }
         await #expect(throws: TestServer.Offline.self) { try await context.sync() }
         try await context.sync()
@@ -231,7 +231,7 @@ import Testing
         let context: Database.Context = Database.Context(phone)
         context.insert(ann)
         context.insert(bob)
-        try context.save()
+        try await context.save()
         service.refuseNextSave(of: "7", with: .permissionDenied, type: "ServerScenarios.Author")
         try await context.sync()
         #expect(context.failure(of: Author.self, id: 7) == .permissionDenied)
@@ -246,7 +246,7 @@ import Testing
         let phone: Database = try Database(server: service)
         let context: Database.Context = Database.Context(phone)
         context.insert(ann)
-        try context.save()
+        try await context.save()
         service.with { $0.isContested = true }
         try await context.sync()
         #expect(service.log().count == 3)
@@ -271,7 +271,7 @@ import Testing
         let context: Database.Context = Database.Context(phone)
         context.insert(ann)
         context.insert(bob)
-        try context.save()
+        try await context.save()
         service.with { $0.isContested = true }
         try await context.sync()
         #expect(service.log().count == 6)
@@ -353,7 +353,7 @@ import Testing
 
         // The app's next save replaces what could not be read, and the same version as before settles it too.
         context.insert(Author(id: 9, name: "Cy"))
-        try context.save()
+        try await context.save()
         let upload: Database.Upload = try #require(try await session.uploads().first)
         #expect(upload.change == .update(json: #"{"id":9,"name":"Cy"}"#, tag: Data("2".utf8)))
         try await session.transaction { (batch: inout Database.Batch) throws -> Void in
@@ -367,7 +367,7 @@ import Testing
         // A value with a change of its own keeps it, whether it was sent or not, and sends the app's next one.
         for isSent: Bool in [false, true] {
             context.insert(Author(id: 8, name: "Bobby \(isSent)"))
-            try context.save()
+            try await context.save()
             let sent: [Database.Upload] = isSent ? try await session.uploads() : []
             let tag: Data = Data("4 \(isSent)".utf8)
             try await session.transaction { $0.insert(json: json, type: author, id: "8", tag: tag) }
@@ -376,7 +376,7 @@ import Testing
             #expect(context.failure(of: Author.self, id: 8) == .invalidData)
             #expect(try await session.uploads().isEmpty)
             context.insert(Author(id: 8, name: "Robert"))
-            try context.save()
+            try await context.save()
             let next: Database.Upload = try #require(try await session.uploads().first)
             #expect(next.change == .update(json: #"{"id":8,"name":"Robert"}"#, tag: tag))
             try await session.transaction { $0.insert(.saved(tag: Data("5".utf8)), for: next) }
@@ -399,7 +399,7 @@ import Testing
     ]) func aRefusalIsKeptAsText(answer: Database.Upload.Answer, text: String) async throws {
         let (database, session, context): (Database, Database.Session, Database.Context) = try await manual()
         context.insert(ann)
-        try context.save()
+        try await context.save()
         let upload: Database.Upload = try #require(try await session.uploads().first)
         try await session.transaction { $0.insert(answer, for: upload) }
         #expect(context.failure(of: Author.self, id: 7)?.rawValue == text)
@@ -412,11 +412,11 @@ import Testing
     @Test(arguments: [true, false]) func aConflictMayBringItsVersion(answerFirst: Bool) async throws {
         let (database, session, context): (Database, Database.Session, Database.Context) = try await manual()
         context.insert(Book(id: UUID(uuidString: "00000000-0000-0000-0000-000000000001")!, title: "Emma", pages: 1))
-        try context.save()
+        try await context.save()
         let first: Database.Upload = try #require(try await session.uploads().first)
         try await session.transaction { $0.insert(.saved(tag: Data("1".utf8)), for: first) }
         context.insert(Book(id: UUID(uuidString: first.id)!, title: "Emma", pages: 2))
-        try context.save()
+        try await context.save()
         let upload: Database.Upload = try #require(try await session.uploads().first)
         try await session.transaction { (batch: inout Database.Batch) throws -> Void in
             if answerFirst { batch.insert(.conflict, for: upload) }
@@ -424,7 +424,7 @@ import Testing
             if !answerFirst { batch.insert(.conflict, for: upload) }
         }
         // A context that knows the type merges it when it saves, as when it syncs.
-        try context.save()
+        try await context.save()
         let book: Book = try #require(context.fetch(Book.self).first)
         #expect(book.title == "Emma, a novel" && book.pages == 2)
         let next: Database.Upload = try #require(try await session.uploads().first)
@@ -448,7 +448,7 @@ import Testing
         #expect(context.fetch(Author.self, id: 7) == ann)
         #expect(context.fetch(Tag.self, id: "7") == Tag(id: "7"))
         context.insert(Page(number: 3))
-        try context.save()
+        try await context.save()
         let upload: Database.Upload = try #require(try await session.uploads().first)
         try await session.transaction { (batch: inout Database.Batch) throws -> Void in
             batch.insert(.saved(tag: Data("1".utf8)), for: upload)
@@ -470,7 +470,7 @@ import Testing
         let (database, session, context): (Database, Database.Session, Database.Context) = try await manual()
         context.insert(ann)
         context.insert(bob)
-        try context.save()
+        try await context.save()
         for upload: Database.Upload in try await session.uploads() {
             try await session.transaction { (batch: inout Database.Batch) throws -> Void in
                 batch.insert(.saved(tag: Data("1".utf8)), for: upload)
@@ -489,7 +489,7 @@ import Testing
 
         // A deletion has nothing left to delete, and a token given after the tags are gone is the new server's.
         context.delete(Author.self, id: 8)
-        try context.save()
+        try await context.save()
         try await session.transaction { (batch: inout Database.Batch) throws -> Void in
             batch.insert(token: Data("2".utf8))
             batch.removeTags()
@@ -517,7 +517,7 @@ import Testing
             let database: Database = try Database(at: url, server: service)
             let context: Database.Context = Database.Context(database)
             try edit(context)
-            try context.save()
+            try await context.save()
             try await database.mainContext.sync()
             // Each launch reads the same as the app left it.
             #expect(context.fetch(Note.self, id: "n") == note)
@@ -557,7 +557,7 @@ import Testing
             try database.learn(Note.self)
             let context: Database.Context = Database.Context(database)
             try edit(context)
-            try context.save()
+            try await context.save()
             try await database.mainContext.sync()
             defer { try? database.close() }
             return context.fetch(Note.self, sortedBy: [SortDescriptor(\.id)])

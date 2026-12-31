@@ -13,10 +13,10 @@
 ///
 ///     context.delete(Author.self, id: ann.id)
 ///     context.fetch(Book.self)                    // Her books are gone.
-///     try context.save()                          // So is each tag that only they had.
+///     try await context.save()                    // So is each tag that only they had.
 ///
 /// Whatever the rule, every relationship of a deleted value ends with it, at once. ``Database/Context/rollback()`` brings all of it
-/// back until ``Database/Context/save()``, which saves all of it or nothing.
+/// back until ``Database/Context/save(isolation:)``, which saves all of it or nothing.
 ///
 /// Only the device that deletes a value runs its rules, and what they delete syncs as any deletion does. A deletion that arrives from
 /// a server runs none, so a book another device gave the author meanwhile stays, without an author.

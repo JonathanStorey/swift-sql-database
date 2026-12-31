@@ -188,7 +188,7 @@ import Versioning
         var note = try #require(peer.fetch(Note.self, id: "n1"))
         note.likes.rawValue += 1
         peer.insert(note)
-        try peer.save()
+        try await peer.save()
         try phone.save()
         #expect(try phone.note("n1")?.likes.rawValue == 2)
     }
