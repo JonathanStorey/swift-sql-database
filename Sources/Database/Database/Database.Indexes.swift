@@ -53,9 +53,12 @@ extension Database {
     static func indexName(_ columns: [String], on table: String) -> String { "\(table)(\(columns.joined(separator: ", ")))" }
 
     /// The columns of the index that gives a list its `order`: those it sorts by, and the id that breaks its ties. Ascending is an
-    /// index's own order, so a lookup of the same value finds this index by its name.
+    /// index's own order, so a lookup of the same value finds this index by its name. An index holds nothing of another value, so the
+    /// columns end before the first read through a relationship, and are none when that is what a list sorts by first.
     static func indexColumns(sortedBy order: [String]) -> [String] {
-        order.map { (term: String) -> String in term.hasSuffix(" ASC") ? String(term.dropLast(4)) : term } + ["id"]
+        let columns: [String] = order.prefix { (term: String) -> Bool in !term.hasPrefix(PredicateSQL.relatedTerm) }
+            .map { (term: String) -> String in term.hasSuffix(" ASC") ? String(term.dropLast(4)) : term }
+        return columns.isEmpty ? [] : columns + ["id"]
     }
 
     /// Builds the indexes fetches asked for twice, after a commit on `connection`, the writer, whose lock the caller

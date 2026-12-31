@@ -650,16 +650,23 @@ extension SortDescriptor where Compared: Decodable {
     /// sorts as the Finder does there. A `Decimal` sorts by its exact text, numbers, `Date`s and `UUID`s by value.
     /// `nil` sorts first, as in Swift, and last in reverse.
     func sql(on document: String) -> String? {
-        guard let keyPath, let path = JSONRepresentation.Path(keyPath: keyPath), let location: String = path.sqlLiteral else { return nil }
+        guard let keyPath, let path = JSONRepresentation.Path(keyPath: keyPath) else { return nil }
+        return term(at: path, in: document).map { (term: (value: String, order: String)) -> String in "\(term.value) \(term.order)" }
+    }
+
+    /// The value at `path` of the JSONB `document`, which this sorts by, and the collation and direction that order it, or `nil` as
+    /// ``sql(on:)`` says.
+    func term(at path: JSONRepresentation.Path, in document: String) -> (value: String, order: String)? {
+        guard let keyPath, let location: String = path.sqlLiteral else { return nil }
         let direction: String = order == .forward ? "ASC" : "DESC"
         let type: Any.Type = PredicateSQL.unwrapped(Swift.type(of: keyPath).valueType)
         if type == Decimal.self {
             // The stored number's own text, with `->` where a `Double` would round past 15 digits.
-            return "CAST(\(path.isEmpty ? document : "(\(document) -> \(location))") AS TEXT) COLLATE DECIMAL \(direction)"
+            return (value: "CAST(\(path.isEmpty ? document : "(\(document) -> \(location))") AS TEXT)", order: "COLLATE DECIMAL \(direction)")
         }
         guard PredicateSQL.orders(type) else { return nil }
         let value: String = path.isEmpty ? document : "(\(document) ->> \(location))"
-        guard type == String.self else { return "\(value) \(direction)" }
+        guard type == String.self else { return (value: value, order: direction) }
         let collation: String
         if let comparator: String.StandardComparator = stringComparator {
             if comparator == .lexical {
@@ -680,7 +687,7 @@ extension SortDescriptor where Compared: Decodable {
         } else {
             collation = "SWIFT"
         }
-        return "\(value) COLLATE \(collation) \(direction)"
+        return (value: value, order: "COLLATE \(collation) \(direction)")
     }
 }
 

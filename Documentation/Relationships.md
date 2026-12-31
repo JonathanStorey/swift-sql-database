@@ -116,6 +116,22 @@ context.fetch(Note.self, where: #Predicate { $0.tags.isEmpty })
 Here `==` compares two values by their ids alone, so an older copy of an author still finds their notes. Swift asks for `Equatable` to
 write it. An index is made on what a predicate tests of the other type too, such as the author's name.
 
+## Sort notes by author
+
+A sort reads through a `@Reference` in the same way, at any depth:
+
+```swift
+let notes: [Note] = context.fetch(Note.self, sortedBy: [SortDescriptor(\.author?.name), SortDescriptor(\.title)], including: \.author)
+
+@Records(sortedBy: [SortDescriptor(\.author?.name)], limit: 50) private var notes: [Note]
+```
+
+The order is the one Swift's `sorted(using:)` gives, so notes without an author come first, and last in reverse. The list follows an author's new name before
+any save. A sort through `@References`, such as `\.tags.count`, stops the app with the reason, as there are many values to choose from.
+
+An index holds one type's values, so it cannot hold this order, and every note is looked up even for a page of 50. Prefer a note's own property for a list of
+many thousands.
+
 ## Reach an author's notes
 
 When both types refer to each other, one side names the other with `from:`, and the two are one relationship:

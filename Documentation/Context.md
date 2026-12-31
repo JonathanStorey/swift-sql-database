@@ -85,7 +85,7 @@ let open: [Note] = context.fetch(
 ```
 
 Both run inside the database, and give the answer Swift's own `evaluate` and `sorted(using:)` would. Text compares as `String` compares it,
-and a `Decimal` compares exactly. A predicate the database cannot run, such as a test of a computed property, stops the app with the
+and a `Decimal` compares exactly. Both can [read through relationships](Relationships.md#find-notes-by-author-or-tag) too. A predicate the database cannot run, such as a test of a computed property, stops the app with the
 reason, so the first run shows it.
 
 There are no indexes to declare. The second fetch of a shape in a launch asks for an index on what it filters and sorts by, and the next save
