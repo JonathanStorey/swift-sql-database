@@ -84,14 +84,17 @@ import CSQLite
         #expect(log == ["returned", "saved"] && saved == "Three")
 
         // A look at what other processes saved, which this process's own saves bring too, is no save.
-        let looking: DispatchSemaphore = DispatchSemaphore(value: 0)
-        Thread.detachNewThread { [database] in
-            database.connection.withLock { (_: inout Database.Connection) -> Void in
-                looking.signal()
-                Thread.sleep(forTimeInterval: 0.05)
+        func look() {
+            let isLooking: DispatchSemaphore = DispatchSemaphore(value: 0)
+            Thread.detachNewThread { [database] in
+                database.connection.withLock { (_: inout Database.Connection) -> Void in
+                    isLooking.signal()
+                    Thread.sleep(forTimeInterval: 0.05)
+                }
             }
+            isLooking.wait()
         }
-        looking.wait()
+        look()
         context.insert(Note(id: "note", title: "Four"))
         log = []
         save()
