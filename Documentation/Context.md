@@ -236,14 +236,38 @@ context.insert(page)
 try await context.save()
 
 let data: Data? = page.photo                                        // Read from the file when it is used.
-let url: URL? = page.$photo                                         // The file, as AsyncImage and AVPlayer take it.
+let url: URL? = page.$photo                                         // The file, as AVPlayer and Image I/O take it.
 let empty: [Page] = context.fetch(Page.self, where: #Predicate { $0.$photo == nil })
 ```
 
-In a view, show the file rather than the bytes. `page.photo` in a `body` reads the whole file each time it runs, on the main thread:
+In a view, show a thumbnail of the file, made off the main thread. `page.photo` in a `body` reads the whole file each time it runs, and `AsyncImage` decodes
+a photo at its full size, which makes a list of large ones scroll poorly:
 
 ```swift
-AsyncImage(url: page.$photo) { image in image.resizable().scaledToFit() } placeholder: { ProgressView() }
+import ImageIO
+
+struct Thumbnail: View {
+    let url: URL?
+    @State private var image: CGImage?
+
+    var body: some View {
+        ZStack {
+            if let image { Image(decorative: image, scale: 1).resizable().scaledToFit() }
+        }
+        .task(id: url) { image = await Self.image(at: url, pixels: 300) }
+    }
+
+    @concurrent private nonisolated static func image(at url: URL?, pixels: Int) async -> CGImage? {
+        guard let url, let source: CGImageSource = CGImageSourceCreateWithURL(url as CFURL, nil) else { return nil }
+        return CGImageSourceCreateThumbnailAtIndex(source, 0, [
+            kCGImageSourceCreateThumbnailFromImageAlways: true,
+            kCGImageSourceCreateThumbnailWithTransform: true,
+            kCGImageSourceThumbnailMaxPixelSize: pixels,
+        ] as CFDictionary)
+    }
+}
+
+Thumbnail(url: page.$photo)
 ```
 
 Saving copies the file into `Notes.db.assets`, a folder beside `Notes.db`, and names it for the checksum of its bytes. Your own file is left

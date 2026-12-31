@@ -328,7 +328,7 @@ check(context.failures(of: Page.self).isEmpty, "The failure is gone")
 chapter("Two contexts that edit one value")
 var book: Book = Book(title: "Persuasion", pages: 200)
 context.insert(book)
-try await context.save()
+context.save()
 let other: Database.Context = Database.Context(library)
 try await step("One changes the title, the other the pages") {
     var copy: Book = other.fetch(Book.self, id: book.id)!
@@ -346,8 +346,8 @@ await step("One deletes it while the other edits it") {
     book.pages = 300
     context.insert(book)
 }
-try await context.save()
-try await other.save()
+context.save()
+other.save()
 check(context.fetch(Book.self, id: book.id) == nil, "The deletion stays one")
 
 //: ## 8. Launching again
@@ -371,7 +371,7 @@ let mac: Database = try Database(server: server)
     var page: Page = device.mainContext.fetch(Page.self, id: "plan")!
     change(&page)
     device.mainContext.insert(page)
-    try device.mainContext.save()
+    device.mainContext.save()
 }
 @MainActor func plan(_ device: Database) -> Page? { device.mainContext.fetch(Page.self, id: "plan") }
 
@@ -380,7 +380,7 @@ try await step("The phone saves a page with a drawing, and a book with an author
     let book: Book = Book(title: "Middlemarch")
     phone.mainContext.insert(book)
     phone.mainContext.insert(Author(name: "George"), into: book.author)
-    try phone.mainContext.save()
+    try await phone.mainContext.save()
 }
 try await sync(phone, "The phone")
 try await sync(mac, "The Mac")
@@ -433,7 +433,7 @@ check(phone.mainContext.failures(of: Page.self).isEmpty, "The server took it")
 
 try await step("The phone deletes the page while the Mac edits it") {
     phone.mainContext.delete(Page.self, id: "plan")
-    try phone.mainContext.save()
+    try await phone.mainContext.save()
     try edit(mac) { $0.title = "Still needed" }
 }
 try await sync(phone, "The phone")

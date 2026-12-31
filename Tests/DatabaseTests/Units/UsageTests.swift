@@ -51,6 +51,8 @@ import Testing
         #expect(isHeld())
         #expect(context?.fetch(Task.self, id: task.id) == task)
         context = nil
+        // A look for other processes' saves may hold it for a few milliseconds more.
+        for _: Int in 0..<200 where isHeld() { try await _Concurrency.Task.sleep(for: .milliseconds(5)) }
         #expect(!isHeld())
         #expect(try Database.Context(Database(at: url)).fetch(Task.self, id: task.id) == task)
     }
