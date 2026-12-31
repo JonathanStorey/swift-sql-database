@@ -7,6 +7,20 @@ import Foundation
 import Versioning
 
 extension PredicateSQL {
+    /// A Swift `String` method that a predicate tests text with, by the name of its SQL function.
+    ///
+    /// SQL must call the method itself, as Swift compares characters in its own way: `"cafe\u{301}"` holds the single character `"é"`, so
+    /// it starts with `"caf"` but does not contain `"e"`.
+    enum StringMethod: String, CaseIterable {
+        /// `contains(_:)`, which `Collection` declares for any characters, so every string contains the empty string.
+        case contains
+        /// `starts(with:)`.
+        case startsWith = "starts_with"
+        /// `localizedStandardContains(_:)`, which ignores case and diacritics as the Finder's search does, and never matches the empty
+        /// string. Only a predicate on Apple platforms can call it.
+        case localizedStandardContains = "localized_standard_contains"
+    }
+
     /// Adds to the SQLite connection `handle` the collations and functions that predicates and sorts call, so SQL
     /// filters and sorts exactly as Swift does, and returns `SQLITE_OK` or the first error's code. Every connection a
     /// ``Database`` opens has them, a context's drafts included.
@@ -16,7 +30,7 @@ extension PredicateSQL {
     ///   and on Apple platforms `LOCALIZED` and `LOCALIZED_STANDARD`, whose indexes a file rebuilds when it opens under
     ///   another locale.
     /// - Functions `contains`, `starts_with` and, on Apple platforms, `localized_standard_contains`, as
-    ///   `JSONFilter.StringMethod` names them: `1` when the first text argument's method holds for the second.
+    ///   ``StringMethod`` names them: `1` when the first text argument's method holds for the second.
     /// - `decimal_compare(_:_:)` and the `DECIMAL` collation, which compare two numbers' text as `Decimal` does.
     /// - `character_count(_:)`, `String.count`, where SQLite's `length()` counts Unicode scalars.
     ///
@@ -46,7 +60,7 @@ extension PredicateSQL {
         }
 
         // Each function tests text with the `String` method it is named after. The context pointer numbers them from 1.
-        for (index, method): (Int, JSONFilter.StringMethod) in JSONFilter.StringMethod.allCases.enumerated() {
+        for (index, method): (Int, StringMethod) in StringMethod.allCases.enumerated() {
             let code: Int32 = sqlite3_create_function_v2(handle, method.rawValue, 2, SQLITE_UTF8 | SQLITE_DETERMINISTIC, UnsafeMutableRawPointer(bitPattern: index + 1), { context, _, arguments in
                 guard let arguments, sqlite3_value_type(arguments[0]) == SQLITE_TEXT, sqlite3_value_type(arguments[1]) == SQLITE_TEXT,
                       let stringBytes = sqlite3_value_text(arguments[0]), let otherBytes = sqlite3_value_text(arguments[1]) else {
@@ -54,7 +68,7 @@ extension PredicateSQL {
                 }
                 let string: UnsafeRawBufferPointer = UnsafeRawBufferPointer(start: stringBytes, count: Int(sqlite3_value_bytes(arguments[0])))
                 let other: UnsafeRawBufferPointer = UnsafeRawBufferPointer(start: otherBytes, count: Int(sqlite3_value_bytes(arguments[1])))
-                let method: JSONFilter.StringMethod = JSONFilter.StringMethod.allCases[Int(bitPattern: sqlite3_user_data(context)) - 1]
+                let method: StringMethod = StringMethod.allCases[Int(bitPattern: sqlite3_user_data(context)) - 1]
                 let isPlain: (UnsafeRawBufferPointer) -> Bool = { (bytes: UnsafeRawBufferPointer) -> Bool in
                     bytes.allSatisfy { (byte: UInt8) -> Bool in byte < 0x80 && byte != 0x0D }
                 }
