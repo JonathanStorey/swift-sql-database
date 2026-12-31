@@ -244,6 +244,10 @@ Button("Save") { context.save() }.disabled(!context.hasChanges)
 .onChange(of: scenePhase) { if scenePhase == .background { context.save() } }
 ```
 
+With no other save under way it is done before iOS suspends the app. Behind a large import it has to wait, and is lost if iOS ends the app meanwhile. An
+app that imports a lot saves [in batches](Context.md#import-in-the-background), and asks for more time with `UIApplication.beginBackgroundTask(expirationHandler:)`
+around this save.
+
 To say when it is done, or why it failed, give it a closure. Until then every draft waits, and `hasChanges` stays true:
 
 ```swift
