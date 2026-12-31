@@ -71,6 +71,8 @@ extension Database.Context {
         func follow(_ id: Database.Row.ID, in context: Database.Context, drafts: inout Database.Connection) throws -> Bool
         /// Forgets what it shows, so its query runs again.
         func forget()
+        /// Whether a view's rows came, went or moved as it followed the last edit, or may have.
+        var isMoved: Bool { get }
     }
 
     /// The most ``Followed`` a context keeps. One more, and it starts over: the next edit tells the readers of all it kept, and those on a
@@ -100,10 +102,14 @@ extension Database.Context {
         return followed
     }
 
+    /// Those whose readers to tell of a change, and whether a view's rows came, went or moved in it.
+    typealias Told = (queries: [Query], areMoved: Bool)
+
     /// Has all that is followed take the changes in, and returns those whose readers to tell, once the drafts are released: `values`
     /// changed, and with `isCounted` there are more or fewer values or relationships.
-    func follow(_ values: [Database.Relationship.End], isCounted: Bool, drafts: inout Database.Connection) throws -> [Query] {
-        guard isCounted || !values.isEmpty else { return [] }
+    func follow(_ values: [Database.Relationship.End], isCounted: Bool, drafts: inout Database.Connection) throws -> Told {
+        guard isCounted || !values.isEmpty else { return (queries: [], areMoved: false) }
+        var areMoved: Bool = false
         var told: [Query] = Array(drafts.dropped)
         drafts.dropped.removeAll()
         for (query, followed): (Query, any Followed) in drafts.followed {
@@ -119,20 +125,25 @@ extension Database.Context {
             // Many at once are quicker for its query to find.
             if isRelated || own.count > 16 {
                 followed.forget()
+                if followed.isMoved { areMoved = true }
             } else {
                 var isChanged: Bool = false
-                for value: Database.Relationship.End in own where try followed.follow(value.id, in: self, drafts: &drafts) { isChanged = true }
+                for value: Database.Relationship.End in own where try followed.follow(value.id, in: self, drafts: &drafts) {
+                    isChanged = true
+                    if followed.isMoved { areMoved = true }
+                }
                 guard isChanged || !followed.isShown && followed.edits >= Self.editsLimit else { continue }
             }
             followed.isTold = true
             told.append(query)
         }
-        return told
+        return (queries: told, areMoved: areMoved)
     }
 }
 
 extension Database.Context.Followed {
     var isShown: Bool { false }
+    var isMoved: Bool { false }
 }
 
 extension Database.Connection {
@@ -199,6 +210,10 @@ extension Database.Context {
 
         func forget() { values = nil }
 
+        /// Whether the last edit left each value where it was.
+        private var isInPlace: Bool = false
+        var isMoved: Bool { use != .copies && (values == nil || !isInPlace) }
+
         /// Has `reader` keep it, in place of what it kept for the same use.
         func show(to reader: Reader) {
             let shown: AnyObject = shown ?? NSObject()
@@ -215,6 +230,7 @@ extension Database.Context {
         }
 
         func follow(_ id: Database.Row.ID, in context: Database.Context, drafts: inout Database.Connection) throws -> Bool {
+            isInPlace = false
             guard var values: [T] = values else { return true }
             // One owner, so a change in place copies nothing that no view holds.
             self.values = nil
@@ -248,6 +264,7 @@ extension Database.Context {
                 try context.include(properties, in: [value], drafts: &drafts)
                 values[index] = value
                 self.values = values
+                isInPlace = true
                 return use != .rows
             }
             // Without a sort, only the query places it.
@@ -279,6 +296,7 @@ extension Database.Context {
             last = place
             if let limit, values.count > limit { values.removeLast() }
             self.values = values
+            isInPlace = place == index
             return use != .rows || place != index
         }
     }

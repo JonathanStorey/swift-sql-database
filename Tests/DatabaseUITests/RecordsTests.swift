@@ -7,12 +7,12 @@ import Testing
 
 /// `@Records` in real SwiftUI views, through text fields and bindings as an app uses them.
 @Suite struct RecordsTests {
-    struct Author: Codable, Identifiable {
+    nonisolated struct Author: Codable, Identifiable {
         var id: Int
         var name: String = ""
     }
 
-    struct Note: Codable, Identifiable {
+    nonisolated struct Note: Codable, Identifiable {
         var id: Int
         var title: String
         var body: String = ""
@@ -172,6 +172,122 @@ import Testing
         #expect(context.fetch(Note.self, id: 2) == nil)
         context.rollback()
         try await shows(window, "1", "2")
+    }
+
+    /// What a list showed, in order, each time with the animation it came with.
+    final class Seen {
+        var shown: [(ids: [Int], animation: Animation?)] = []
+        /// The ids the last wait ended with.
+        var last: [Int]? = nil
+        var notes: () -> Records<Note>.Collection? = { nil }
+    }
+
+    /// Logs the animation that `value` changes with.
+    struct Probe<Value: Equatable>: View {
+        let value: Value
+        let log: (Value, Animation?) -> Void
+        var body: some View { Text(String(describing: value)).transaction { (transaction: inout Transaction) -> Void in log(value, transaction.animation) } }
+    }
+
+    /// Notes by title, read as `reads` says, in a view that reads whether there are drafts as well.
+    struct Animated: View {
+        enum Reads: CaseIterable { case records, values, both }
+        @Environment(Database.Context.self) private var context
+        @Records(sortedBy: [SortDescriptor(\.title)]) private var notes: [Note]
+        let reads: Reads
+        let seen: Seen
+
+        var body: some View {
+            let _: Void = {
+                seen.notes = { () -> Records<Note>.Collection? in $notes }
+            }()
+            let ids: [Int] = reads == .records ? $notes.map(\.id) : notes.map(\.id)
+            let _: Void = { if reads == .both { #expect($notes.map(\.id) == ids) } }()
+            Text(context.hasChanges ? "Draft" : "Saved")
+            VStack {
+                Probe(value: ids) { (ids: [Int], animation: Animation?) -> Void in seen.shown.append((ids: ids, animation: animation)) }
+                ForEach($notes) { $note in TextField("Title", text: $note.title) }
+            }
+        }
+    }
+
+    /// Waits until `ids` are shown, and expects each change of what is shown since the last call to have come with `animation`.
+    private func shows(_ ids: [Int], with animation: Animation?, _ seen: Seen, _ window: NSWindow, _ comment: Comment? = nil, sourceLocation: SourceLocation = #_sourceLocation) async throws {
+        try await update(window) { seen.shown.last?.ids == ids }
+        // What follows a little later, too.
+        for _ in 0..<5 {
+            window.contentView?.layoutSubtreeIfNeeded()
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        #expect(seen.shown.last?.ids == ids, "\(comment.map(String.init(describing:)) ?? "") \(seen.shown.map(\.ids))", sourceLocation: sourceLocation)
+        for (shown, came): ([Int], Animation?) in seen.shown where shown != seen.last {
+            #expect(came == animation, comment, sourceLocation: sourceLocation)
+            seen.last = shown
+        }
+        seen.shown.removeAll()
+    }
+
+    @Test(arguments: Animated.Reads.allCases) func rowsAnimateWhateverChangesThem(_ reads: Animated.Reads) async throws {
+        let seen: Seen = Seen()
+        let window: NSWindow = window(Animated(reads: reads, seen: seen))
+        defer { window.close() }
+        try await shows([1, 2, 3, 4, 5, 6], with: nil, seen, window)
+        context.insert(Note(id: 7, title: "0"))
+        try await shows([7, 1, 2, 3, 4, 5, 6], with: .default, seen, window, "insert")
+        // Two in one go, as from a button, and what it reads in between is as it is then.
+        seen.notes()?.insert(Note(id: 8, title: "!"))
+        #expect(seen.notes()?.count == 8)
+        seen.notes()?.delete(atOffsets: [1])
+        try await shows([8, 1, 2, 3, 4, 5, 6], with: .default, seen, window, "insert and delete")
+        context.insert(Note(id: 1, title: "9"))
+        try await shows([8, 2, 3, 4, 5, 6, 1], with: .default, seen, window, "move")
+        context.rollback()
+        try await shows([1, 2, 3, 4, 5, 6], with: .default, seen, window, "rollback")
+        seen.notes()?.limit = 3
+        try await shows([1, 2, 3], with: .default, seen, window, "limit")
+        seen.notes()?.limit = nil
+        try await shows([1, 2, 3, 4, 5, 6], with: .default, seen, window, "no limit")
+        let database: Database = database
+        for turn: Int in 1...5 {
+            try await Task.detached {
+                let other: Database.Context = Database.Context(database)
+                other.insert(Note(id: 10 + turn, title: "0"))
+                other.delete(Note.self, id: 9 + turn)
+                try await other.save()
+            }.value
+            try await shows([10 + turn, 1, 2, 3, 4, 5, 6], with: .default, seen, window, "background \(turn)")
+        }
+    }
+
+    @Test(arguments: Animated.Reads.allCases) func anEditInPlaceDoesNotAnimate(_ reads: Animated.Reads) async throws {
+        let seen: Seen = Seen()
+        let window: NSWindow = window(Animated(reads: reads, seen: seen))
+        defer { window.close() }
+        try await update(window) { !seen.shown.isEmpty }
+        for count: Int in 1...20 {
+            seen.shown.removeAll()
+            context.insert(Note(id: 1, title: "1 typed \(count)"))
+            try await update(window) { fields(window.contentView).first?.stringValue == "1 typed \(count)" }
+            #expect(fields(window.contentView).first?.stringValue == "1 typed \(count)")
+            #expect(seen.shown.allSatisfy { (_: [Int], animation: Animation?) -> Bool in animation == nil })
+        }
+    }
+
+    /// It relies on SwiftUI running what a binding sets at once, with the animation around it, which no documentation promises.
+    @Test func theAnimationAroundAnEditWins() async throws {
+        let edits: Animation = .linear(duration: 0.22)
+        let seen: Seen = Seen()
+        let window: NSWindow = window(Animated(reads: .records, seen: seen))
+        defer { window.close() }
+        try await shows([1, 2, 3, 4, 5, 6], with: nil, seen, window)
+        withAnimation(edits) { context.insert(Note(id: 7, title: "0")) }
+        try await shows([7, 1, 2, 3, 4, 5, 6], with: edits, seen, window)
+        withAnimation(edits) { seen.notes()?.limit = 3 }
+        try await shows([7, 1, 2], with: edits, seen, window)
+        withAnimation(nil) { context.delete(Note.self, id: 7) }
+        try await shows([1, 2, 3], with: nil, seen, window)
+        context.delete(Note.self, id: 1)
+        try await shows([2, 3, 4], with: .default, seen, window)
     }
 
     /// All notes, as plain values with what they refer to, in a `List`.

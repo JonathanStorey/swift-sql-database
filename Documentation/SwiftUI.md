@@ -260,27 +260,35 @@ A save changes nothing that is on screen, since views already show the drafts, e
 
 ## Animate a list
 
-Put one line on the list:
+There is nothing to write. The rows of `@Records` come, go and move with SwiftUI's default animation, whatever the reason: an edit, a `rollback()`, a new
+`limit`, or a save by another device, which no code of yours begins. Typing in a note animates nothing, unless its new title moves it.
 
-```swift
-List {
-    ForEach($notes) { $note in NoteRow(note: note) }
-}
-.animation(.default, value: notes.map(\.id))
-```
-
-It animates rows that come, go and move, whatever the reason: an edit, a `rollback()`, a new filter, or a save by another device, which no code of yours
-begins. Renaming a note animates nothing, as the ids stay the same.
-
-For one special moment, use `withAnimation` instead, around the edit and not the save after it:
+For another animation, or none, use `withAnimation` around the edit, and not around the save after it:
 
 ```swift
 Button("Delete", role: .destructive) {
-    withAnimation { context.delete(Note.self, id: note.id) }
+    withAnimation(.snappy) { context.delete(Note.self, id: note.id) }
+}
+
+Button("Add quietly") {
+    withAnimation(nil) { context.insert(Note()) }
 }
 ```
 
-An `.animation(nil, value:)` on the list switches that off too.
+For a list that never animates, say so on the list:
+
+```swift
+List($notes) { $note in NoteRow(note: note) }
+    .transaction { $0.animation = nil }
+```
+
+What else on the screen changes with the same edit animates along, such as a count of the notes.
+
+Three changes do not animate by themselves:
+
+- **A new search**, as rows would slide with each letter typed. `TextField("Search", text: $search.animation())` animates it.
+- **An edit right after a change to the view's own `@State`**, as in `isEditing = false; context.insert(note)`. Put both in one `withAnimation`.
+- **More than a thousand values saved at once elsewhere**, as when a new device downloads everything.
 
 ## Show what another device changed
 
