@@ -160,6 +160,9 @@ In an `async` function, `try await` it. Cancelling the task ends the wait, and e
 try await context.save()
 ```
 
+In the `main.swift` of a script or a command-line tool, call it from an `async` function of your own. Written straight at the top level, Swift picks the
+form for buttons, which does not wait there and drops the error, with only a warning.
+
 In a button, or any other code on the main actor that is not `async`, leave that out. With no other save under way, it has saved by the time it returns:
 
 ```swift
@@ -210,6 +213,16 @@ struct NoteSheet: View {
         }
     }
 }
+```
+
+The view that opens it needs only its own context, whose `container` is the database:
+
+```swift
+@Environment(Database.Context.self) private var context
+@State private var isAdding: Bool = false
+
+Button("New") { isAdding = true }
+    .sheet(isPresented: $isAdding) { NoteSheet(database: context.container) }
 ```
 
 - **The save shows the note** in every list it belongs to, with its author and tags.

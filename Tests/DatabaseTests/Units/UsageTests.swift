@@ -12,6 +12,19 @@ import Testing
         var label: String { title.uppercased() }
     }
 
+    /// As a sheet does, which has only the context of the view that opens it.
+    @Test func aContextMadeFromAnothersContainerKeepsItsDraftsToItself() async throws {
+        let database: Database = try Database()
+        try database.learn(Task.self)
+        let main: Database.Context = database.mainContext
+        let sheet: Database.Context = Database.Context(main.container)
+        let task: Task = Task(title: "Groceries")
+        sheet.insert(task)
+        #expect(main.fetch(Task.self, id: task.id) == nil && !main.hasChanges)
+        try await sheet.save()
+        #expect(main.fetch(Task.self, id: task.id) == task)
+    }
+
     @Test func anAppStoresReadsAndDeletes() async throws {
         let database: Database = try Database()
         try database.learn(Task.self)
