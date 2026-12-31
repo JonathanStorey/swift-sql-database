@@ -20,8 +20,8 @@ public import SwiftUI
 ///     NoteList().environment(database.mainContext)
 ///
 /// It fetches as `context.fetch(_:where:sortedBy:limit:)` does, drafts included, and the view updates as a value it shows is edited, and as
-/// one enters, leaves or moves, which its row does with an animation. The relationships of each value are live, as those of a ``Record`` are: `note.author?.name` needs no
-/// `including:`.
+/// one enters, leaves or moves, which its row does with an animation. The relationships of each value are live, as those of a ``Record``
+/// are: `note.author?.name` needs no `including:`.
 ///
 /// Another animation is that of a `withAnimation` around the edit, none with `withAnimation(nil)`. A list that never animates has
 /// `.transaction { $0.animation = nil }`.

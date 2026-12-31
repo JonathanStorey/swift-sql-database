@@ -286,9 +286,9 @@ What else on the screen changes with the same edit animates along, such as a cou
 
 Three changes do not animate by themselves:
 
-- **A new search**, as rows would slide with each letter typed.
+- **A new search**, as rows would slide with each letter typed. `TextField("Search", text: $search.animation())` animates it.
 - **An edit right after a change to the view's own `@State`**, as in `isEditing = false; context.insert(note)`. Put both in one `withAnimation`.
-- **More than a thousand values at once**, as when a new device downloads everything.
+- **More than a thousand values saved at once elsewhere**, as when a new device downloads everything.
 
 ## Show what another device changed
 
