@@ -71,6 +71,8 @@ gives the column back with `insert(_:replacing:of:added:tag:)`.
 A file of an [`@Asset`](Context.md#keep-a-photo-with-a-note) is in `upload.assets`, by property, only when the server does not have it yet. Give it back with
 `insert(json:type:id:tag:assets:)`.
 
+The name in the JSON, such as `"4F…/9C….asset.jpg"`, has the file's extension. The file you give back needs none.
+
 A server that downloads files one at a time asks `session.hasAsset(_:)` with the name in the JSON first. A value whose file is neither given nor here is
 saved with the failure `missingFile`, until the file arrives.
 

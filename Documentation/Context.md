@@ -145,19 +145,8 @@ marked `nonisolated` can be used in the background:
 nonisolated struct Note: Codable, Identifiable { … }
 ```
 
-One with an [`@Asset`](#keep-a-photo-with-a-note) needs a little more, as Swift refuses the wrapper in a struct marked so. Put the struct inside an
-enum that is marked instead:
-
-```swift
-nonisolated enum Models {
-    struct Page: Codable, Identifiable {
-        var id: UUID = UUID()
-        @Asset var photo: Data? = nil
-    }
-}
-
-typealias Page = Models.Page
-```
+The wrappers `@Reference`, `@References` and `@Asset` need nothing more. An older compiler, such as Swift 6.2, refuses any wrapper in a struct marked so.
+There, put the struct inside a `nonisolated enum` instead.
 
 Save a large import in batches of a few thousand, as only one save writes at a time.
 
@@ -248,27 +237,47 @@ For an editor that shows each keystroke in the list behind it, use the main cont
 
 ## Keep a photo with a note
 
-`@Asset` keeps a file beside a value, instead of in its JSON:
+`@Asset` keeps a file beside a value, instead of in its JSON. The property is the file's URL, and the type in `<…>` is what the file holds:
 
 ```swift
-struct Page: Codable, Identifiable {
+struct Note: Codable, Identifiable {
     var id: UUID = UUID()
     var title: String = ""
-    @Asset var photo: Data? = nil
+    @Asset<Data> var photo: URL?                                    // A photo, video or PDF.
+    @Asset<String> var transcript: URL?                             // A text file.
+    @Asset<[Step]> var steps: URL?                                  // A JSON file.
 }
 
-page.photo = data                                                   // The bytes,
-page.$photo = photoURL                                              // or a file you already have.
-context.insert(page)
+try note.$photo.write(data)                                         // The bytes,
+note.$photo.url = photoURL                                          // or a file you already have.
+context.insert(note)
 try await context.save()
 
-let data: Data? = page.photo                                        // Read from the file when it is used.
-let url: URL? = page.$photo                                         // The file, as AVPlayer and Image I/O take it.
-let empty: [Page] = context.fetch(Page.self, where: #Predicate { $0.$photo == nil })
+let url: URL? = note.photo                                          // The file, as ShareLink, AVPlayer and Image I/O take it.
+let data: Data? = try note.$photo.read()                            // What it holds, or nil without a file.
+let empty: [Note] = context.fetch(Note.self, where: #Predicate { $0.photo == nil })
+note.$photo.url = nil                                               // No photo.
 ```
 
-In a view, show a thumbnail of the file, made off the main thread. `page.photo` in a `body` reads the whole file each time it runs, and `AsyncImage` decodes
-a photo at its full size, which makes a list of large ones scroll poorly:
+`note.photo` can only be read, as with a `@Reference`. Everything else is on `$photo`. `read()` and `write(_:)` convert by type:
+
+| Type | The file holds |
+|---|---|
+| `Data` | the bytes |
+| `String` | the text, in UTF-8 |
+| a `RawRepresentable` type of either, such as [`Drawing`](Merging.md#merge-a-drawing) | its raw value |
+| any other `Codable` type | its JSON |
+
+`read()` throws when the file is missing or holds something else, and `write(_:)` when the disk is full. Both take the time the file needs, so read a large
+one off the main actor:
+
+```swift
+let photo: Asset<Data> = note.$photo
+let data: Data? = try await Task.detached { try photo.read() }.value
+```
+
+In a view, show a thumbnail of the file, made off the main thread. `AsyncImage` decodes a photo at its full size, which makes a list of large ones scroll
+poorly:
 
 ```swift
 import ImageIO
@@ -294,18 +303,22 @@ struct Thumbnail: View {
     }
 }
 
-Thumbnail(url: page.$photo)
+Thumbnail(url: note.photo)
 ```
 
-Saving copies the file into `Notes.db.assets`, a folder beside `Notes.db`, and names it for the checksum of its bytes. Your own file is left
-alone, and must stay where it is until the save. Move or back up the folder with the database. A file you read from a
-saved value belongs to the database, so set the property to change it.
+Saving copies the file into `Notes.db.assets`, a folder beside `Notes.db`, and names it for the checksum of its bytes, with the extension it had:
+`trip.jpg` becomes `9C….asset.jpg`. The next fetch gives the new URL, and a view with [`@Record` or `@Records`](SwiftUI.md) shows it by itself. Your own file
+is left alone, and must stay where it is until the save. Move or back up the folder with the database. The file of a saved value belongs to the
+database, so write or set another to change it.
+
+`write(_:)` gives its file the extension of the one it replaces. The first gets `txt` for text, `json` for JSON, and none for `Data`. To give bytes an
+extension, write them to a file of your own and set `url`.
 
 A file that is gone by the time of the save does not stop it. The property keeps the file it had, everything else is saved,
 and the value has the failure `missingFile`. It uploads once the app saves it again, with another file or as it is:
 
 ```swift
-for (id, failure): (Page.ID, Database.Failure) in context.failures(of: Page.self) where failure == .missingFile {
+for (id, failure): (Note.ID, Database.Failure) in context.failures(of: Note.self) where failure == .missingFile {
     // Ask for the photo again.
 }
 ```

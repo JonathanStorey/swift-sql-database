@@ -7,24 +7,35 @@ import Foundation
 import Versioning
 
 extension Data {
-    /// The name of a file with these bytes: their checksum.
-    var assetName: String { checksum(using: Digester(encoding: .bytes)).uuid.uuidString + ".asset" }
+    /// The name of a file with these bytes: their checksum, and the `extension` of the file they came from, if any.
+    ///
+    ///     9C….asset        9C….asset.jpg
+    func assetName(extension: String = "") -> String {
+        checksum(using: Digester(encoding: .bytes)).uuid.uuidString + ".asset" + (`extension`.isEmpty ? "" : "." + `extension`)
+    }
 }
 
-extension String {
-    /// Whether this is an ``Foundation/Data/assetName``. Every asset read asks, and `UUID(uuidString:)` is slow on Linux.
+extension StringProtocol {
+    /// Whether this is an ``Foundation/Data/assetName(extension:)``. Every asset read asks, and `UUID(uuidString:)` is slow on Linux.
     var isAssetName: Bool {
-        guard utf8.count == 42, hasSuffix(".asset") else { return false }
-        return utf8.prefix(36).enumerated().allSatisfy { (offset: Int, byte: UInt8) -> Bool in
+        let bytes: Substring.UTF8View = Substring(self).utf8
+        let (checksum, rest): (Substring.UTF8View, Substring.UTF8View) = (bytes.prefix(36), bytes.dropFirst(36))
+        guard rest.starts(with: ".asset".utf8), checksum.enumerated().allSatisfy({ (offset: Int, byte: UInt8) -> Bool in
             [8, 13, 18, 23].contains(offset) ? byte == UInt8(ascii: "-") : (0x30...0x39).contains(byte) || (0x41...0x46).contains(byte)
-        }
+        }) else { return false }
+        let ending: Substring.UTF8View = rest.dropFirst(6)
+        return ending.isEmpty || ending.first == UInt8(ascii: ".") && Substring(ending.dropFirst()).isAssetExtension
+    }
+
+    /// Whether this is an extension a kept file can have: plain letters and digits, so that no name leads elsewhere.
+    var isAssetExtension: Bool {
+        (1...16).contains(utf8.count) && utf8.allSatisfy { (byte: UInt8) -> Bool in (0x30...0x39).contains(byte) || (0x61...0x7A).contains(byte) }
     }
 
     /// Whether this is what a value's JSON holds for a file: the folder of its row, then the file's name.
     var isAssetPath: Bool {
-        guard utf8.count == 79 else { return false }
-        let parts: [Substring] = split(separator: "/", omittingEmptySubsequences: false)
-        return parts.count == 2 && (parts[0] + ".asset").isAssetName && String(parts[1]).isAssetName
+        let parts: [SubSequence] = split(separator: "/", omittingEmptySubsequences: false)
+        return parts.count == 2 && parts[0].utf8.count == 36 && (parts[0] + ".asset").isAssetName && parts[1].isAssetName
     }
 }
 
@@ -36,14 +47,20 @@ extension URL {
         let path: String = String(text.dropFirst(folder.count))
         return path.isAssetPath ? path : nil
     }
+
+    /// The extension the kept file of this one has, in lowercase, or nil when it has none to keep. The `asset` of a kept file is none.
+    var assetExtension: String? {
+        let text: String = pathExtension.lowercased()
+        return text.isAssetExtension && text != "asset" ? text : nil
+    }
 }
 
 extension Database {
     /// The `@Asset` properties of a type, and the folder their files are kept in, `Notes.sqlite.assets` beside `Notes.sqlite`.
     ///
     ///     Notes.sqlite.assets/
-    ///         4F…/9C….asset        a file, in the folder of its row
-    ///         .changes/4F… 9C….asset    a note that the row took or let go of that file
+    ///         4F…/9C….asset.jpg             a file, in the folder of its row
+    ///         .changes/4F… 9C….asset.jpg    a note that the row took or let go of that file
     ///
     /// The JSON holds a file's path in that folder, so the database can move. A row's folder is named for its type and id, and is the same on every
     /// device, and a file for its bytes. No two rows share a file, so whether one is still needed is a question for one row. A
@@ -136,8 +153,11 @@ extension Database {
         /// What `kept`, the row's versions with its value last, names stays, even a file that has not arrived. Any other file that cannot be read
         /// is left out, for the one in the value, if any. It `isMissing`, unless the edit has it from `base`, the version it was made from,
         /// and the row has moved on since.
+        ///
+        /// A file keeps its extension. One that `isReceived` has that of the name the server's version, the last of `kept`, gives it, as a
+        /// download is often a temporary file without any.
         /// - Throws: An error copying a file, such as a full disk.
-        func adopting(_ document: JSONRepresentation, of id: Row.ID, in table: String, keeping kept: [JSONRepresentation], from base: JSONRepresentation? = nil) throws -> (document: JSONRepresentation, isMissing: Bool) {
+        func adopting(_ document: JSONRepresentation, of id: Row.ID, in table: String, keeping kept: [JSONRepresentation], from base: JSONRepresentation? = nil, isReceived: Bool = false) throws -> (document: JSONRepresentation, isMissing: Bool) {
             func text(of property: String, in version: JSONRepresentation) -> String? {
                 guard case .object(let fields) = version, case .string(let text)? = fields.first(where: { $0.key == property })?.value else { return nil }
                 return text
@@ -147,7 +167,9 @@ extension Database {
                 let path: String = URL(string: found)?.assetPath(in: directory) ?? found
                 if kept.contains(where: { (version: JSONRepresentation) -> Bool in text(of: property, in: version) == path }) { return path }
                 let file: URL? = path.isAssetPath ? directory.appending(path: path) : URL(string: path)
-                if let path: String = try file.flatMap({ (file: URL) throws -> String? in try copy(file, for: id, in: table) }) { return path }
+                let name: String? = isReceived ? kept.last.flatMap { (version: JSONRepresentation) -> String? in text(of: property, in: version) } : nil
+                let named: URL? = name.flatMap { (name: String) -> URL? in name.isAssetPath ? directory.appending(path: name) : nil } ?? file
+                if let path: String = try file.flatMap({ (file: URL) throws -> String? in try copy(file, extension: named?.assetExtension, for: id, in: table) }) { return path }
                 if kept.isEmpty || base.flatMap({ (base: JSONRepresentation) -> String? in text(of: property, in: base) }) != path { isMissing = true }
                 return kept.last.flatMap { (value: JSONRepresentation) -> String? in text(of: property, in: value) }
             }
@@ -174,11 +196,11 @@ extension Database {
             FileManager.default.fileExists(atPath: directory.appending(path: path).path(percentEncoded: false))
         }
 
-        /// Copies `file` into the folder of the row with `id` in `table`, unless the same bytes are there, and returns its path, or nil when there
+        /// Copies `file` into the folder of the row with `id` in `table`, with `extension`, unless the same bytes are there, and returns its path, or nil when there
         /// is no such file to read.
         ///
         /// The copy is what is named, as the app may still change its own, and it moves into place once whole.
-        private func copy(_ file: URL, for id: Row.ID, in table: String) throws -> String? {
+        private func copy(_ file: URL, extension: String?, for id: Row.ID, in table: String) throws -> String? {
             let manager: FileManager = FileManager.default
             let file: URL = file.resolvingSymlinksInPath()
             var isDirectory: ObjCBool = false
@@ -196,7 +218,7 @@ extension Database {
                 guard manager.fileExists(atPath: file.path(percentEncoded: false)) else { return nil }
                 throw error
             }
-            let path: String = folder + "/" + (try Data(contentsOf: copied, options: .alwaysMapped)).assetName
+            let path: String = folder + "/" + (try Data(contentsOf: copied, options: .alwaysMapped)).assetName(extension: `extension` ?? "")
             let place: URL = directory.appending(path: path)
             guard !manager.fileExists(atPath: place.path(percentEncoded: false)) else { return path }
             try Self.note(path, of: id, in: table, at: directory)
@@ -275,7 +297,7 @@ extension Database.Connection {
             if let index: Int = fields.firstIndex(where: { $0.key == name }) { fields[index].value = value } else { fields.append((key: name, value: value)) }
         }
         let assets: Database.Assets = Database.Assets(directory: assetsDirectory, properties: files.mapValues { (_: URL) -> Bool in false })
-        let adopted: JSONRepresentation = try assets.adopting(.object(fields), of: id, in: table, keeping: [original]).document
+        let adopted: JSONRepresentation = try assets.adopting(.object(fields), of: id, in: table, keeping: [original], isReceived: true).document
         return adopted == original ? document : try JSONBEncoder().encode(adopted)
     }
 
