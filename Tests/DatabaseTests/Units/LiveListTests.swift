@@ -375,7 +375,7 @@ import Testing
             var length: Measurement<UnitLength>
             var data: Data
             var date: Date
-            @Asset var picture: Data?
+            @Asset<Data> var picture: URL?
             @References var near: [Place]
         }
         #expect(try !Database.Schema(for: Place.self).hasObjects)

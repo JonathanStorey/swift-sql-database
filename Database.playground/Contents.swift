@@ -41,8 +41,8 @@ struct Page: Codable, Identifiable {
     var id: String
     var title: String = ""
     var likes: Likes = Likes(rawValue: 0)
-    @Asset var photo: Data? = nil
-    @Asset var drawing: Drawing? = nil
+    @Asset<Data> var photo: URL?
+    @Asset<Drawing> var drawing: URL?
 }
 
 /// A count that adds up what each device added.
@@ -55,7 +55,7 @@ struct Likes: RawRepresentable, Codable, Equatable, Mergeable {
 }
 
 /// Strokes, one byte each here, that merge by keeping what each device added.
-struct Drawing: RawRepresentable, Equatable, Mergeable {
+struct Drawing: RawRepresentable, Codable, Equatable, Mergeable {
     var rawValue: Data
 
     func merging(with theirs: Drawing, from base: Drawing) throws(MergeConflict) -> Drawing {
@@ -95,7 +95,7 @@ final class MemoryServer: SyncableServer {
     /// The names of the files in `json`, by property.
     private static func files(in json: String) -> [String: String] {
         let fields: [String: Any] = (try? JSONSerialization.jsonObject(with: Data(json.utf8))) as? [String: Any] ?? [:]
-        return fields.compactMapValues { (value: Any) -> String? in (value as? String).flatMap { $0.hasSuffix(".asset") ? $0 : nil } }
+        return fields.compactMapValues { (value: Any) -> String? in (value as? String).flatMap { $0.contains(".asset") ? $0 : nil } }
     }
 
     func fetchChanges(_ session: Database.Session) async throws {
@@ -295,18 +295,19 @@ check(context.fetch(Tag.self, id: "classic") != nil, "The tag that another book 
 chapter("Files beside a value, with @Asset")
 let photo: URL = folder.appending(path: "photo.jpg")
 try Data("a photo".utf8).write(to: photo)
-var page: Page = Page(id: "cover", title: "Cover", drawing: Drawing(rawValue: Data([1, 2])))
-page.$photo = photo
+var page: Page = Page(id: "cover", title: "Cover")
+page.$photo.url = photo
+try page.$drawing.write(Drawing(rawValue: Data([1, 2])))
 try await step("Save a page with a photo and a drawing") {
     context.insert(page)
     try await context.save()
 }
 try FileManager.default.removeItem(at: photo)
 let saved: Page? = context.fetch(Page.self, id: "cover")
-check(saved?.photo == Data("a photo".utf8), "The database has its own copy of the photo")
-check(saved?.drawing?.rawValue == Data([1, 2]), "The drawing reads as its own type")
-print("   The file: \(saved?.$photo?.lastPathComponent ?? "none")")
-check(context.fetch(Page.self, where: #Predicate { $0.$photo != nil }).count == 1, "A predicate finds the pages with a photo")
+check(try saved?.$photo.read() == Data("a photo".utf8), "The database has its own copy of the photo")
+check(try saved?.$drawing.read()?.rawValue == Data([1, 2]), "The drawing reads as its own type")
+print("   The file: \(saved?.photo?.lastPathComponent ?? "none")")
+check(context.fetch(Page.self, where: #Predicate { $0.photo != nil }).count == 1, "A predicate finds the pages with a photo")
 
 page.title = "Front cover"
 try await step("Save it again with a photo that is gone") {
@@ -315,9 +316,9 @@ try await step("Save it again with a photo that is gone") {
 }
 check(context.failure(of: Page.self, id: "cover") == .missingFile, "The page says missingFile, and the save did not throw")
 check(context.fetch(Page.self, id: "cover")?.title == "Front cover", "The new title is saved")
-check(context.fetch(Page.self, id: "cover")?.photo == Data("a photo".utf8), "The photo it had stays")
+check(try context.fetch(Page.self, id: "cover")?.$photo.read() == Data("a photo".utf8), "The photo it had stays")
 try await step("Save it with another photo") {
-    page.photo = Data("another photo".utf8)
+    try page.$photo.write(Data("another photo".utf8))
     context.insert(page)
     try await context.save()
 }
@@ -357,7 +358,7 @@ let before: Int = context.fetchCount(Book.self)
 library = try await step("Open the same file") { try Database(at: url) }
 context = library.mainContext
 check(context.fetchCount(Book.self) == before, "All \(before) books are there")
-check(context.fetch(Page.self, id: "cover")?.photo == Data("another photo".utf8), "So is the photo")
+check(try context.fetch(Page.self, id: "cover")?.$photo.read() == Data("another photo".utf8), "So is the photo")
 
 //: ## 9. Syncing
 
@@ -367,16 +368,18 @@ let phone: Database = try Database(server: server)
 let mac: Database = try Database(server: server)
 
 /// Changes the page on `device`, as its app would.
-@MainActor func edit(_ device: Database, _ change: (inout Page) -> Void) throws {
+@MainActor func edit(_ device: Database, _ change: (inout Page) throws -> Void) throws {
     var page: Page = device.mainContext.fetch(Page.self, id: "plan")!
-    change(&page)
+    try change(&page)
     device.mainContext.insert(page)
     device.mainContext.save()
 }
 @MainActor func plan(_ device: Database) -> Page? { device.mainContext.fetch(Page.self, id: "plan") }
 
 try await step("The phone saves a page with a drawing, and a book with an author") {
-    phone.mainContext.insert(Page(id: "plan", title: "Plan", drawing: Drawing(rawValue: Data([1]))))
+    var page: Page = Page(id: "plan", title: "Plan")
+    try page.$drawing.write(Drawing(rawValue: Data([1])))
+    phone.mainContext.insert(page)
     let book: Book = Book(title: "Middlemarch")
     phone.mainContext.insert(book)
     phone.mainContext.insert(Author(name: "George"), into: book.author)
@@ -385,19 +388,19 @@ try await step("The phone saves a page with a drawing, and a book with an author
 try await sync(phone, "The phone")
 try await sync(mac, "The Mac")
 check(plan(mac)?.title == "Plan", "The page is on the Mac")
-check(plan(mac)?.drawing?.rawValue == Data([1]), "So is its file")
+check(try plan(mac)?.$drawing.read()?.rawValue == Data([1]), "So is its file")
 let arrived: Book? = mac.mainContext.fetch(Book.self).first
 check(arrived.flatMap { (book: Book) -> Author? in mac.mainContext.fetch(book.author) }?.name == "George", "So are the book and its author")
 
 try await step("Both edit the page while apart: a title, likes and strokes") {
-    try edit(phone) { (page: inout Page) -> Void in
+    try edit(phone) { (page: inout Page) throws -> Void in
         page.title = "The plan"
         page.likes.rawValue += 1
-        page.drawing = Drawing(rawValue: Data([1, 2]))
+        try page.$drawing.write(Drawing(rawValue: Data([1, 2])))
     }
-    try edit(mac) { (page: inout Page) -> Void in
+    try edit(mac) { (page: inout Page) throws -> Void in
         page.likes.rawValue += 2
-        page.drawing = Drawing(rawValue: Data([1, 3]))
+        try page.$drawing.write(Drawing(rawValue: Data([1, 3])))
     }
 }
 try await sync(phone, "The phone")
@@ -406,7 +409,7 @@ try await sync(phone, "The phone")
 for (name, device): (String, Database) in [("phone", phone), ("Mac", mac)] {
     let page: Page? = plan(device)
     check(page?.title == "The plan" && page?.likes.rawValue == 3, "The \(name) has the title, and 3 likes")
-    check(page?.drawing?.rawValue == Data([1, 3, 2]), "The \(name) has every stroke")
+    check(try page?.$drawing.read()?.rawValue == Data([1, 3, 2]), "The \(name) has every stroke")
 }
 
 chapter("When syncing goes wrong")

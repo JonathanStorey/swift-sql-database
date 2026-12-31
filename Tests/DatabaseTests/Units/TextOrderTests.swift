@@ -122,12 +122,12 @@ import Testing
             var id: ID
             var title: String
             var added: Date = Date(timeIntervalSinceReferenceDate: 1)
-            @Asset var scan: Data? = nil
+            @Asset<Data> var scan: URL?
             @Reference var next: Page?
         }
         let database: Database = try Database()
         let context: Database.Context = database.mainContext
-        func page(_ number: Int, _ title: String) -> Page { Page(id: Page.ID(book: 1, number: number), title: title, scan: Data([1])) }
+        func page(_ number: Int, _ title: String) -> Page { Page(id: Page.ID(book: 1, number: number), title: title) }
         context.insert((1...4).map { (number: Int) -> Page in page(number, "b\(number)") })
         try context.save()
         let next: Page = try #require(context.fetch(Page.self, id: Page.ID(book: 1, number: 1)))

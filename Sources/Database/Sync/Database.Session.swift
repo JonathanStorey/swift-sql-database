@@ -64,7 +64,7 @@ extension Database {
             }
         }
 
-        /// Whether the file a value's JSON names, `"<value>/<checksum>.asset"`, is here already, for a server that downloads files one at a time.
+        /// Whether the file a value's JSON names, `"<value>/<checksum>.asset.jpg"`, is here already, for a server that downloads files one at a time.
         ///
         ///     if try await !session.hasAsset(name) { files["scan"] = try await api.download(name) }
         public func hasAsset(_ name: String) throws -> Bool {

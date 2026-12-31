@@ -159,7 +159,7 @@ The file of an [`@Asset`](Context.md#keep-a-photo-with-a-note) merges as any pro
 A `Mergeable` type merges its content instead, from the files of all three versions:
 
 ```swift
-struct Drawing: RawRepresentable, Mergeable {
+struct Drawing: RawRepresentable, Codable, Mergeable {
     var rawValue: Data
 
     func merging(with theirs: Drawing, from base: Drawing) throws(MergeConflict) -> Drawing {
@@ -167,14 +167,17 @@ struct Drawing: RawRepresentable, Mergeable {
     }
 }
 
-struct Page: Codable, Identifiable {
+struct Note: Codable, Identifiable {
     var id: UUID = UUID()
-    @Asset var drawing: Drawing? = nil
+    @Asset<Drawing> var drawing: URL?
+    @Asset<Prose> var story: URL?
 }
 ```
 
-A drawing changed on both devices waits for the other's file before it merges and uploads, so that no stroke is lost. Setting the property to nil
-ends the wait.
+`Prose` from [above](#merge-text-word-by-word) merges in a file as it does in a property. A plain `@Asset<String>` is replaced as a whole.
+
+A drawing changed on both devices waits for the other's file before it merges and uploads, so that no stroke is lost. Setting
+`note.$drawing.url` to nil ends the wait.
 
 ## Delete what another edits
 
