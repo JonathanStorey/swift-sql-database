@@ -343,4 +343,4 @@ The context keeps what a list shows, and puts an edited value in its place there
 
 - a value leaves or enters a list with a `limit`, and only the database knows which comes next,
 - a value moves to where another sorts the same, or enters a list without a sort,
-- the list's predicate reads through a relationship, or an edited value is one the list's own come with.
+- the list's predicate or sort reads through a relationship, or an edited value is one the list's own come with.

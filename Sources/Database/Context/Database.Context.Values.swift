@@ -156,11 +156,19 @@ extension Database.Context {
         if let limit, limit < 0 {
             throw DatabaseError(code: SQLITE_MISUSE, message: "A fetch of \(T.self) asked for a negative limit, \(limit).")
         }
-        let condition: PredicateSQL? = try translate(predicate, of: type, isPage: !sort.isEmpty && limit != nil)
+        var condition: PredicateSQL? = try translate(predicate, of: type, isPage: !sort.isEmpty && limit != nil)
         let order: [String] = try sort.map { (descriptor: SortDescriptor<T>) throws -> String in
-            guard let term: String = descriptor.sql(on: Database.Connection.document) else {
-                throw DatabaseError(code: SQLITE_MISUSE, message: "A SortDescriptor<\(T.self)> sorts by a value the database cannot order as Swift does, such as a computed property or an enum.")
+            if let term: String = descriptor.sql(on: Database.Connection.document) { return term }
+            // A sort through a relationship joins it, as a predicate does, so without one it is of one that selects every value.
+            var query: PredicateSQL = condition ?? PredicateSQL(condition: "1")
+            let types: [String: Database.Schema] = drafts.connection.withLock { (drafts: inout Database.Connection) -> [String: Database.Schema] in
+                _ = drafts.types[type]
+                return drafts.types
             }
+            guard let term: String = descriptor.sql(joining: &query, types: types) else {
+                throw DatabaseError(code: SQLITE_MISUSE, message: "A SortDescriptor<\(T.self)> sorts by a value the database cannot order as Swift does, such as a computed property, an enum, or one read through a @References.")
+            }
+            condition = query
             return term
         }
         return (query: Query(Database.tableName(for: type), as: List<T>.self, where: condition, sortedBy: order, limit: limit, including: properties, for: use), condition: condition, order: order)
@@ -384,14 +392,14 @@ extension Database.Context {
         // cannot sort alone.
         let sql: String = arms.isEmpty
             ? "SELECT \(selecting) " + saving + sorted + limited
-            : "SELECT \(selecting) FROM (" + (arms + ["SELECT * FROM (SELECT id, ours, theirs \(saving)\(limit == nil ? "" : sorted + limited))"]).joined(separator: " UNION ALL ") + ")" + sorted + limited
+            : "SELECT \(selecting) FROM (" + (arms + ["SELECT * FROM (SELECT id, ours, theirs \(saving)\(limit == nil ? "" : sorted + limited))"]).joined(separator: " UNION ALL ") + ") AS shown" + sorted + limited
         let related: String = try related(to: predicate, drafts: &drafts)
         let statement: OpaquePointer
         do { statement = try drafts.statement(listing: related + sql) }
         catch let error as DatabaseError where error.message.hasPrefix("no such table") {
             // The container's table is not made yet: the other sources alone.
             guard !arms.isEmpty else { return nil }
-            statement = try drafts.statement(listing: related + "SELECT \(selecting) FROM (" + arms.joined(separator: " UNION ALL ") + ")" + sorted + limited)
+            statement = try drafts.statement(listing: related + "SELECT \(selecting) FROM (" + arms.joined(separator: " UNION ALL ") + ") AS shown" + sorted + limited)
         }
 
         // Each constant once, in its numbered place, then the limit.
@@ -414,7 +422,8 @@ extension Database.Context {
     /// in order and stops at its limit, or without a sort the first value it orders. A page gets those of the sides of an `||` only when
     /// it proves far to walk.
     func requestIndexes(on table: String, for predicate: PredicateSQL?, sortedBy order: [String] = [], isPage: Bool = false) {
-        let first: [String] = (predicate?.equalities ?? []) + (order.isEmpty ? Array(predicate?.orderings.prefix(1) ?? []) : Database.indexColumns(sortedBy: order))
+        let sorted: [String] = Database.indexColumns(sortedBy: order)
+        let first: [String] = (predicate?.equalities ?? []) + (sorted.isEmpty ? Array(predicate?.orderings.prefix(1) ?? []) : sorted)
         for columns: [String] in [first] + (isPage ? [] : predicate?.alternatives ?? []) { container.index(columns, on: table) }
         for (related, columns): (String, [String]) in predicate?.related ?? [] { container.index(columns, on: related) }
     }
@@ -499,8 +508,7 @@ extension Database.Context {
 
         // The first few of a sort an index gives, or any few whose relationships are tested, which stop as soon as they are found.
         var isPage: Bool = false
-        if limit != nil, !order.isEmpty {
-            let first: String = Database.indexColumns(sortedBy: order)[0]
+        if limit != nil, let first: String = Database.indexColumns(sortedBy: order).first {
             isPage = try isIndexed((predicate?.equalities ?? []) + [first], of: table, drafts: &drafts) || isIndexed([first], of: table, drafts: &drafts)
         }
         if let limit, isPage || order.isEmpty && predicate?.choices.isEmpty == false {
@@ -531,7 +539,7 @@ extension Database.Context {
             }
         }
         // Everything, or all from one value on, in an index's order: sorting them instead is quicker only in a large table.
-        if limit == nil, let first: String = order.isEmpty ? nil : Database.indexColumns(sortedBy: order)[0], predicate?.orderings.contains(first) ?? true, try isIndexed([first], of: table, drafts: &drafts) { return indexed(predicate) }
+        if limit == nil, let first: String = Database.indexColumns(sortedBy: order).first, predicate?.orderings.contains(first) ?? true, try isIndexed([first], of: table, drafts: &drafts) { return indexed(predicate) }
         guard let predicate else { return Self.whole(table, where: nil) }
 
         // A search. An equality finds few, or finds them in the table's order.
