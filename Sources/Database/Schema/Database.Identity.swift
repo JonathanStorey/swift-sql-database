@@ -114,7 +114,7 @@ extension Database {
         /// accents and punctuation in text, and the sign and size of a number.
         private static func others(than scalar: JSONRepresentation?) -> [JSONRepresentation] {
             switch scalar {
-            case .string(let text): [.string(text + "~"), .string(" \(text) Dé-Jà_Vu, 2/3. ")]
+            case .string(let text): [.string(text + "a"), .string(" \(text) Dé-Jà_Vu, 2/3. ")]
             case .number(let text): Decimal(string: text).map { (number: Decimal) -> [JSONRepresentation] in [.number((number + 1).description), .number((-number - 1_234_567).description), .number((number + 1_234_567).description)] } ?? []
             case .bool(let flag): [.bool(!flag)]
             default: []

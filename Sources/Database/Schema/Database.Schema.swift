@@ -20,8 +20,8 @@ extension Database {
         let table: String
         /// Its properties.
         let json: JSONSchema
-        /// The id of `json`, kept beside it because `JSONSchema.id` writes and hashes the whole schema on every access.
-        let id: JSONSchema.ID
+        /// The checksum of `json`, kept beside it because each checksum writes and hashes the whole schema.
+        let id: UUID
         /// The merge its own rules make. It records the type's `Mergeable` values and `Identifiable` elements once, so each merge of
         /// its rows follows them at no extra cost.
         let merge: DefaultMerge<JSONRepresentation>
@@ -46,7 +46,7 @@ extension Database {
             relationships = scope.declared?.isEmpty ?? true ? [:] : try Relationship.properties(of: type)
             self.type = ObjectIdentifier(type)
             table = tableName(for: type)
-            id = json.id
+            id = json.checksum(using: Digester(encoding: .bytes)).uuid
             merge = DefaultMerge(favoring: .ours, for: type)
             assets = try Assets.properties(of: json)
             identity = Identity(for: type)

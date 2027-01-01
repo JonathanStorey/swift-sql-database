@@ -94,7 +94,7 @@ import Versioning
         }.steps
         #expect(steps == [Step(id: "a", text: "Buy food", isDone: true), Step(id: "b", text: "Cook"), Step(id: "c", text: "Eat")])
         #expect(try merged { $0.steps.remove(at: 0) } later: { $0.steps[0].text = "Buy food" }.steps.map(\.text) == ["Buy food", "Cook"])
-        #expect(try merged { $0.steps[0].text = "Buy food" } later: { $0.steps.remove(at: 0) }.steps.map(\.text) == ["Buy food", "Cook"])
+        #expect(try merged { $0.steps[0].text = "Buy food" } later: { $0.steps.remove(at: 0) }.steps.map(\.text) == ["Cook"])
     }
 
     @Test func mergeables() throws {

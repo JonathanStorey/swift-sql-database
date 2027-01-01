@@ -57,7 +57,7 @@ let package = Package(
         .library(name: "Database", targets: ["Database"]),
     ] + interfaceProducts,
     dependencies: [
-        .package(url: "https://github.com/JonathanStorey/swift-versioning", .upToNextMinor(from: "0.7.2")),
+        .package(url: "https://github.com/JonathanStorey/swift-versioning", .upToNextMinor(from: "0.8.0")),
     ],
     targets: [
         .target(
