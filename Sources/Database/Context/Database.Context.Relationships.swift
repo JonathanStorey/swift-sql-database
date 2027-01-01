@@ -369,8 +369,6 @@ extension Database.Context {
                 var changed: [Encoded] = []
                 var ended: Set<UUID> = []
                 var made: [(id: UUID, ours: Data)] = []
-                // Only `added` keeps the order, so no two may share it.
-                let now: Date = Date()
                 for (index, other): (Int, Database.Relationship.End) in others.enumerated() {
                     let value: Encoded = values[index]
                     let draft: Database.Row? = drafts.changed.contains(schema.table) ? try drafts.fetch(id: value.id, in: schema.table) : nil
@@ -384,7 +382,9 @@ extension Database.Context {
                     guard !found.isRelated else { continue }
                     ended.formUnion(found.ids)
                     // The source is the side without `from:`.
-                    let added: Date = now.addingTimeInterval(Double(index) / 1_000_000)
+                    // Only `added` keeps the order, so no two may share it. Each `Timestamp` is later than the one before, also where the
+                    // clock reads the same twice, as it can between two calls.
+                    let added: Date = Timestamp().date
                     let relationship: Database.Relationship = drafts.types[place.side.type]?.relationships[place.side.property]?.inverse.map { (property: String) -> Database.Relationship in Database.Relationship(source: other, property: property, target: holder, added: added) }
                         ?? Database.Relationship(source: holder, property: place.side.property, target: other, added: added)
                     made.append((id: relationship.id, ours: try JSONBEncoder().encode(relationship)))

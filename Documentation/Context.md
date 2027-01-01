@@ -94,6 +94,21 @@ fetch asked for in a launch gives way to a new one. An `||` gets one for each si
 
 A fetch never waits on a save running on another thread. It reads the last one that finished.
 
+### Keep values in the order they were made
+
+A `Timestamp` is a `UUID` that begins with the time. It makes an id that no other device makes, sorts in the order the values were made,
+and tells when that was, so a note needs no date beside it:
+
+```swift
+struct Entry: Codable, Identifiable {
+    var id: Timestamp = Timestamp()
+    var title: String
+}
+
+let newest: [Entry] = context.fetch(Entry.self, sortedBy: [SortDescriptor(\.id, order: .reverse)], limit: 20)
+let made: Date? = newest.first?.id.date
+```
+
 ## Search as the user types
 
 A predicate can test what it captures too, so one covers the empty search:
