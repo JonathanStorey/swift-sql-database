@@ -279,7 +279,7 @@ To use another animation, or none, wrap the edit in `withAnimation`:
 
 ```swift
 Button("Delete", role: .destructive) {
-    withAnimation(.snappy) { context.delete(Note.self, id: note.id) }
+    withAnimation(.snappy) { context.delete(note) }
 }
 
 Button("Add") {

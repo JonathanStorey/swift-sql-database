@@ -379,6 +379,31 @@ import Versioning
         #expect(try relationships() == 0)
     }
 
+    /// A value, or several at once, goes as one by its id does: by its rules, with no regard to what else the value given holds.
+    @Test(arguments: [false, true]) func deletingValuesRunsTheirRules(isSaved: Bool) throws {
+        let database: Database = try Database()
+        let context: Database.Context = Database.Context(database)
+        let authors: [Author] = (1...3).map { (id: Int) -> Author in Author(id: id) }
+        context.insert(authors)
+        for author: Author in authors { context.insert([Book(id: "\(author.id)a"), Book(id: "\(author.id)b")], into: author.books) }
+        if isSaved { try context.save() }
+        context.delete([Author]())
+        #expect(context.fetchCount(Author.self) == 3 && context.fetchCount(Book.self) == 6)
+        // The second goes with the first author, and is given again.
+        let book: Book = Book(id: "1a")
+        context.delete(Author(id: 1))
+        context.delete([book, book])
+        #expect(context.fetch(Author.self, sortedBy: [SortDescriptor(\.id)]).map(\.id) == [2, 3] && context.fetchCount(Book.self) == 4)
+        context.rollback()
+        #expect(context.fetchCount(Author.self) == (isSaved ? 3 : 0) && context.fetchCount(Book.self) == (isSaved ? 6 : 0))
+        guard isSaved else { return }
+        context.delete(Array(authors[1...]))
+        #expect(context.fetch(Author.self).map(\.id) == [1] && Set(context.fetch(Book.self).map(\.id)) == ["1a", "1b"])
+        try context.save()
+        let other: Database.Context = Database.Context(database)
+        #expect(other.fetch(Author.self).map(\.id) == [1] && other.fetchCount(Book.self) == 2)
+    }
+
     @Test func rollingBackDeletesNothing() throws {
         let author: Author = Author(id: 1)
         context.insert(author)

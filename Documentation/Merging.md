@@ -110,9 +110,7 @@ Between a device and a server:
 
 ## Customize how a type merges
 
-To choose your own behavior, define a type for the property and conform it to `Mergeable`. `Mergeable` is part of
-[swift-versioning](https://github.com/JonathanStorey/swift-versioning), so add that package's `Versioning` product to
-your target and import it.
+To choose your own behavior, define a type for the property and conform it to `Mergeable`.
 
 Implement `merging(with:from:)`. In it, `self` is the later version, `theirs` is the version saved first, and `base` is
 the version both started from.
@@ -122,7 +120,7 @@ the version both started from.
 By default, the later of two numbers wins, which would lose likes. To add up the changes from both sides, use `.sum()`:
 
 ```swift
-import Versioning
+import Database
 
 struct Likes: RawRepresentable, Codable, Mergeable {
     var rawValue: Int

@@ -13,7 +13,6 @@
 import Database
 import Foundation
 import Synchronization
-import Versioning
 
 //: ## What is stored
 //: Any `Codable` and `Identifiable` type, as it is.
@@ -223,7 +222,7 @@ try await step("Save") { try await context.save() }
 check(context.fetch(Book.self, id: emma.id)?.pages == 512, "The edit is saved")
 
 await step("Delete Emma, then change our mind with rollback()") {
-    context.delete(Book.self, id: emma.id)
+    context.delete(emma)
     context.rollback()
 }
 check(context.fetch(Book.self, id: emma.id) != nil, "Emma is still there")
@@ -283,7 +282,7 @@ try await step("Tag another book \"classic\"") {
     try await context.save()
 }
 try await step("Delete Jane, whose books go with her: .cascade") {
-    context.delete(Author.self, id: jane.id)
+    context.delete(jane)
     try await context.save()
 }
 check(context.fetch(Book.self, id: emma.id) == nil, "Emma went with Jane")
@@ -343,7 +342,7 @@ try await step("One changes the title, the other the pages") {
 let merged: Book? = context.fetch(Book.self, id: book.id)
 check(merged?.title == "Persuasion, a novel" && merged?.pages == 249, "Both changes are there")
 await step("One deletes it while the other edits it") {
-    other.delete(Book.self, id: book.id)
+    other.delete(book)
     book.pages = 300
     context.insert(book)
 }

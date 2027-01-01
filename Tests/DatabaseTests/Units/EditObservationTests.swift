@@ -310,6 +310,19 @@ import Testing
         #expect(context.fetch(Note.self, id: "n1")?.title == "Title")
     }
 
+    /// A count through another is told of a new value there, and of another one on the way.
+    @Test func aCountThroughAnotherIsToldOfBoth() throws {
+        let (book, jane): (Book, Author) = (Book(id: "Emma"), Author(id: 1))
+        context.insert(book)
+        context.insert(jane, into: book.author)
+        let added: Watch = try Watch { _ = context.fetchCount(book.author?.books) }
+        context.insert(Book(id: "Persuasion"), into: jane.books)
+        #expect(added.isTold && context.fetchCount(book.author?.books) == 2)
+        let moved: Watch = try Watch { _ = context.fetchCount(book.author?.books) }
+        context.insert(Author(id: 2), into: book.author)
+        #expect(moved.isTold && context.fetchCount(book.author?.books) == 1)
+    }
+
     /// A view is told of what changes once its `body` ends, so an edit another thread makes while it runs is told of again after it.
     @Test(arguments: [true, false]) func anEditOnAnotherThreadDuringAReadIsTold(isMain: Bool) async throws {
         let edits: [@Sendable (Database.Context) -> Void] = [

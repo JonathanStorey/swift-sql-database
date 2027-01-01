@@ -1,3 +1,5 @@
+public import Foundation
+
 extension Database {
     /// The reason that one value can't be saved or synced.
     ///
@@ -41,6 +43,22 @@ extension Database {
         case recordTooLarge
         /// The server refused the value for another reason.
         case serverRejected
+    }
+}
 
+extension Database.Failure: LocalizedError {
+    /// A message to show beside the value, in English, which `localizedDescription` returns.
+    public var errorDescription: String? {
+        switch self {
+        case .missingFile: "A file of this item is missing."
+        case .schemaMismatch: "This item can't be read after combining its changes."
+        case .invalidData: "The data of this item is damaged."
+        case .serverMergeConflict: "Your changes to this item couldn't be combined with those on the server."
+        case .deletedOnServer: "This item was deleted on the server after you changed it."
+        case .permissionDenied: "You don't have permission to change this item."
+        case .serverValidationFailed: "The server didn't accept the contents of this item."
+        case .recordTooLarge: "This item is too large for the server."
+        case .serverRejected: "The server refused this item."
+        }
     }
 }

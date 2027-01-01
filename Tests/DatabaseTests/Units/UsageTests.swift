@@ -12,6 +12,43 @@ import Testing
         var label: String { title.uppercased() }
     }
 
+    /// Merges by its own rule, with no import but that of the package.
+    struct Likes: RawRepresentable, Codable, Equatable, Mergeable {
+        var rawValue: Int
+
+        func merging(with theirs: Likes, from base: Likes) throws(MergeConflict) -> Likes {
+            try merging(with: theirs, from: base, using: .rawValue(.sum()))
+        }
+    }
+
+    struct Post: Codable, Equatable, Identifiable {
+        var id: Int
+        var likes: Likes
+    }
+
+    @Test func anAppMergesByItsOwnRule() async throws {
+        let database: Database = try Database()
+        let context: Database.Context = database.mainContext
+        let other: Database.Context = Database.Context(database)
+        context.insert(Post(id: 1, likes: Likes(rawValue: 10)))
+        try await context.save()
+        #expect(other.fetch(Post.self, id: 1)?.likes.rawValue == 10)
+        context.insert(Post(id: 1, likes: Likes(rawValue: 12)))
+        other.insert(Post(id: 1, likes: Likes(rawValue: 15)))
+        try await context.save()
+        try await other.save()
+        #expect(Database.Context(database).fetch(Post.self) == [Post(id: 1, likes: Likes(rawValue: 17))])
+    }
+
+    /// Each says what happened, and not the number of its case.
+    @Test func failuresDescribeThemselves() {
+        let failures: [Database.Failure] = [
+            .missingFile, .schemaMismatch, .invalidData, .serverMergeConflict, .deletedOnServer, .permissionDenied, .serverValidationFailed, .recordTooLarge, .serverRejected,
+        ]
+        let descriptions: Set<String> = Set(failures.map { (failure: any Error) -> String in failure.localizedDescription })
+        #expect(descriptions.count == failures.count && descriptions.allSatisfy { (description: String) -> Bool in description.contains("item") })
+    }
+
     /// As a sheet does, which has only the context of the view that opens it.
     @Test func aContextMadeFromAnothersContainerKeepsItsDraftsToItself() async throws {
         let database: Database = try Database()
@@ -43,7 +80,7 @@ import Testing
         #expect(context.failure(of: Task.self, id: task.id) == nil)
         #expect(context.failures(of: Task.self).isEmpty)
 
-        context.delete(Task.self, id: task.id)
+        context.delete(task)
         try await context.save()
         #expect(Database.Context(database).fetch(Task.self).isEmpty)
     }

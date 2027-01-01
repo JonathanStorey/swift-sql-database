@@ -85,7 +85,7 @@ One refused value doesn't stop the others from syncing. Your app can show the re
 
 ```swift
 for (id, failure): (Note.ID, Database.Failure) in context.failures(of: Note.self) {
-    // Show a message beside the note.
+    print(id, failure.localizedDescription)
 }
 ```
 

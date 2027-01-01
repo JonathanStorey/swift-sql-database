@@ -61,6 +61,7 @@ You can follow several relationships at once. The result is nil, or an empty arr
 ```swift
 let city: City? = context.fetch(note.author?.city)
 let books: [Book] = context.fetch(note.author?.books)
+let count: Int = context.fetchCount(note.author?.books)
 ```
 
 ## Tag a note
@@ -192,7 +193,7 @@ struct Note: Codable, Identifiable {
     @References(deleteRule: .deleteOrphans) var tags: [Tag]
 }
 
-context.delete(Author.self, id: ann.id)
+context.delete(ann)
 try await context.save()
 ```
 

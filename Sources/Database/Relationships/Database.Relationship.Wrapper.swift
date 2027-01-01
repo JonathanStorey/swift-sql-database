@@ -255,6 +255,13 @@ extension Database.Relationship {
             self.reader = reader
         }
 
+        /// For reading what each `@Reference` an autoclosure names refers to now, and naming a `@References` after them as if it referred to
+        /// `values`, which reads none of its own.
+        convenience init<Target>(reader: Database.Context, reading values: [Target]) {
+            self.init(reader: reader)
+            samples = values
+        }
+
         /// For naming one as if it referred to `values`.
         convenience init<Target>(reading values: [Target]) {
             self.init()
@@ -323,7 +330,7 @@ extension Database.Relationship {
         /// What `references` reads while it is named: only what its value was fetched with, unless there is a ``reader``.
         func read<Target>(_ references: References<Target>) -> [Target] {
             goOn(to: references)
-            var values: [Target] = reader?.values(of: references, areLive: false) ?? samples as? [Target] ?? references.included ?? []
+            var values: [Target] = samples as? [Target] ?? reader?.values(of: references, areLive: false) ?? references.included ?? []
             if values.isEmpty { values.reserveCapacity(1) }
             last = values
             storage = values.withUnsafeBufferPointer { (values: UnsafeBufferPointer<Target>) -> UnsafeRawPointer? in UnsafeRawPointer(values.baseAddress) }

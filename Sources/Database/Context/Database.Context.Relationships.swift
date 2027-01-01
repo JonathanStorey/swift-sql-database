@@ -218,11 +218,25 @@ extension Database.Context {
     /// Returns the number of values that a `@References` property refers to, without loading them.
     ///
     ///     let count: Int = context.fetchCount(book.tags)
-    public func fetchCount<Target: Codable & Identifiable>(_ references: @autoclosure () -> [Target]) -> Int where Target.ID: Codable {
+    ///
+    /// You can follow references to reach the property. The result is 0 if any of them is empty:
+    ///
+    ///     let count: Int = context.fetchCount(note.author?.books)
+    public func fetchCount<Target: Codable & Identifiable>(_ references: @autoclosure () -> [Target]?) -> Int where Target.ID: Codable {
         read { () throws -> Int in
             count
-            guard let place: Database.Relationship.Place = Database.Relationship.Scope.place(of: references, sample: nil)?.place else { return 0 }
-            assert(first(at: place).map { (sample: Target) -> Bool in Database.Relationship.Scope.isItself(references, of: sample) } ?? true, Database.Relationship.Scope.misuse(of: [Target].self))
+            // Reads each `@Reference` on the way, and only names the last.
+            let scope: Database.Relationship.Scope = Database.Relationship.Scope(reader: self, reading: [Target]())
+            let values: [Target]? = scope.name(references)
+            if scope.isStopped, values?.isEmpty != false { return 0 }
+            guard let values, scope.isLast(values) else { preconditionFailure(Database.Relationship.Scope.misuse(of: [Target].self)) }
+            let relationship: any Database.Relationship.Wrapper = scope.read[scope.read.count - 1]
+            guard let place: Database.Relationship.Place = relationship.owner.place(at: relationship.property, isToOne: false)?.place else { return 0 }
+            assert(first(at: place).map { (sample: Target) -> Bool in
+                // Of no values, a filtered copy can be the same array.
+                let scope: Database.Relationship.Scope = Database.Relationship.Scope(reader: self, reading: Array(repeating: sample, count: 1_000))
+                return scope.name(references).map { (values: [Target]) -> Bool in scope.isLast(values) } ?? false
+            } ?? true, Database.Relationship.Scope.misuse(of: [Target].self))
             return try drafts.connection.withLock { (drafts: inout Database.Connection) throws -> Int in
                 try drafts.snapshot { (drafts: inout Database.Connection) throws -> Int in
                     let schema: Database.Schema = try update(Target.self, hidesUnreadable: true, drafts: &drafts)

@@ -276,6 +276,14 @@ import Testing
             _ = context.fetchCount(Array(book.tags.prefix(2)))
         }
         Self.check(countedFew, says: "is not a relationship itself")
+        let countedFewThroughAnother: ExitTest.Result? = await #expect(processExitsWith: .failure, observing: [\.standardErrorContent]) {
+            let context: Database.Context = Database.Context(try Database())
+            let book: ReferencesTests.Book = ReferencesTests.Book(title: "Emma")
+            context.insert(book)
+            context.insert(ReferencesTests.Author(id: 1), into: book.author)
+            _ = context.fetchCount(book.author.map { (author: ReferencesTests.Author) -> [ReferencesTests.Book] in Array(author.books.prefix(2)) })
+        }
+        Self.check(countedFewThroughAnother, says: "is not a relationship itself")
         let insertedReversed: ExitTest.Result? = await #expect(processExitsWith: .failure, observing: [\.standardErrorContent]) {
             let (context, book): (Database.Context, Book) = try TrapTests.tagged(0)
             context.insert(Tag(id: "new"), into: book.tags.reversed())

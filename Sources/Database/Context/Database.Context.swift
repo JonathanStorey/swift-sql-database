@@ -410,6 +410,22 @@ extension Database.Context {
         }
     }
 
+    /// Deletes a value.
+    ///
+    ///     context.delete(note)
+    ///
+    /// Only the value's id matters, so you can pass an older copy. The value and its relationships disappear from this context right away,
+    /// and from the database when you save. Depending on the ``DeleteRule`` of its relationships, related values are deleted too. Until you
+    /// save, ``rollback()`` restores all of them.
+    public func delete<T: Codable & Identifiable>(_ value: T) where T.ID: Encodable { delete(T.self, ids: CollectionOfOne(value.id)) }
+
+    /// Deletes several values.
+    ///
+    ///     context.delete(notes)
+    ///
+    /// This is faster than deleting the values one at a time.
+    public func delete<T: Codable & Identifiable>(_ values: [T]) where T.ID: Encodable { delete(T.self, ids: values.lazy.map(\.id)) }
+
     /// Deletes the value with an id.
     ///
     ///     context.delete(Note.self, id: note.id)
@@ -418,14 +434,21 @@ extension Database.Context {
     /// ``DeleteRule`` of its relationships, related values are deleted too. Until you save, ``rollback()`` restores all of them.
     ///
     /// If there's no value with this id, this method does nothing.
-    public func delete<T: Codable & Identifiable>(_ type: T.Type, id: T.ID) where T.ID: Encodable {
+    public func delete<T: Codable & Identifiable>(_ type: T.Type, id: T.ID) where T.ID: Encodable { delete(type, ids: CollectionOfOne(id)) }
+
+    /// Drafts the deletion of the value of `type` with each of `ids`, all written together.
+    private func delete<T: Codable & Identifiable>(_ type: T.Type, ids: some Collection<T.ID>) where T.ID: Encodable {
         precondition(container.isOpen, "The database is closed.")
-        let key: Database.Row.ID = Database.Row.ID(key: id, of: type)
+        guard !ids.isEmpty else { return }
+        // Encoded first, as an id's own `encode(to:)` may use the context.
+        let keys: [Database.Row.ID] = ids.map { (id: T.ID) -> Database.Row.ID in Database.Row.ID(key: id, of: type) }
         let schema: Database.Schema = learn(type)
         edit { (drafts: inout Database.Connection) throws -> (values: [Database.Relationship.End], isCounted: Bool) in
             // One transaction, as in `insert(_:)` of several.
             let deleted: [Database.Relationship.End] = try drafts.snapshot { (drafts: inout Database.Connection) throws -> [Database.Relationship.End] in
-                try Self.delete(Database.Relationship.End(type: schema.table, id: key), drafts: &drafts)
+                try keys.flatMap { (key: Database.Row.ID) throws -> [Database.Relationship.End] in
+                    try Self.delete(Database.Relationship.End(type: schema.table, id: key), drafts: &drafts)
+                }
             }
             return (values: deleted, isCounted: true)
         }

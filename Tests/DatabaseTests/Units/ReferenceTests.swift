@@ -224,6 +224,32 @@ import Versioning
 
     // MARK: Through others
 
+    /// `context.fetchCount(note.author?.books)`, as `context.fetch(note.author?.books)` reads them.
+    @Test(arguments: [false, true]) func countingThroughOthers(isSaved: Bool) throws {
+        typealias Author = ReferencesTests.Author
+        typealias Book = ReferencesTests.Book
+        let context: Database.Context = Database.Context(try Database())
+        let (ann, emma): (Author, Book) = (Author(id: 1), Book(title: "Emma"))
+        context.insert(emma)
+        #expect(context.fetchCount(emma.author?.books) == 0 && context.fetchCount(emma.author?.books ?? []) == 0)
+        context.insert(ann, into: emma.author)
+        #expect(context.fetchCount(emma.author?.books) == 1)
+        context.insert([Book(title: "Persuasion"), Book(title: "Lady Susan")], into: ann.books)
+        if isSaved { try context.save() }
+        #expect(context.fetchCount(emma.author?.books) == 3 && context.fetchCount(emma.author!.books) == 3)
+        // From one that has its author, and from a live one, as a view has.
+        let included: Book = try #require(context.fetch(Book.self, id: emma.id, including: \.author))
+        let live: Book = try #require(context.fetch(Book.self, live: emma.id))
+        #expect(context.fetchCount(included.author?.books) == 3 && context.fetchCount(live.author?.books) == 3)
+        // Of an author with no books but this one, and then of none.
+        context.insert(Author(id: 2), into: emma.author)
+        #expect(context.fetchCount(emma.author?.books) == 1 && context.fetchCount(included.author?.books) == 1)
+        context.delete(Author(id: 2))
+        #expect(context.fetchCount(emma.author?.books) == 0)
+        // Not inserted yet.
+        #expect(context.fetchCount(Book(title: "New").author?.books) == 0)
+    }
+
     /// `context.fetch(note.author?.city)`: each step is a `@Reference`, of the same type as the last here, so nothing but the values tells
     /// where it ends.
     @Test(arguments: [false, true]) func fetchingThroughOthers(isSaved: Bool) throws {
