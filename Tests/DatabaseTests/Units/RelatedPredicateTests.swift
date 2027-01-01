@@ -240,7 +240,7 @@ import Versioning
         // Drafts are tested one by one, so only saved values are listed.
         try context.save()
         func relate(_ source: (type: String, id: String), _ property: String, _ target: (type: String, id: String), added: Double) {
-            context.insert(Database.Relationship(source: .init(type: source.type, id: source.id), property: property, target: .init(type: target.type, id: target.id), added: Date(timeIntervalSinceReferenceDate: added)))
+            context.insert(Database.Relationship(source: .init(type: source.type, id: source.id), property: property, target: .init(type: target.type, id: target.id), timestamp: try! Timestamp(Date(timeIntervalSinceReferenceDate: added))))
         }
         let (book, author, tag): (String, String, String) = (Database.tableName(for: Book.self), Database.tableName(for: Author.self), Database.tableName(for: Tag.self))
         // The missing author's id sorts before and after the other's, and is the older and the newer.

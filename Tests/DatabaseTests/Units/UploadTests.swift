@@ -175,7 +175,7 @@ import Versioning
         let book: Book = Book(title: "Emma")
         let tag: Data = Data("1".utf8)
         let relationship: Database.Relationship = Database.Relationship(source: .init(type: "UploadTests.Book", id: book.id.uuidString), property: "author", target: .init(type: "UploadTests.Author", id: "7"))
-        let again: Database.Relationship = Database.Relationship(source: relationship.source, property: "author", target: relationship.target, added: .distantPast)
+        let again: Database.Relationship = Database.Relationship(source: relationship.source, property: "author", target: relationship.target)
         #expect(relationship.id == again.id)
         try inbox.insert(json: JSONRepresentation(book).description, id: book.id.uuidString, tag: tag, type: "UploadTests.Book")
         inbox.insert(json: #"{"id":7,"name":"Jane"}"#, id: "7", tag: tag, type: "UploadTests.Author")

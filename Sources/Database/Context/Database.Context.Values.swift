@@ -612,7 +612,7 @@ extension Database.Context {
                 try related == table && !columns.isEmpty && isIndexed([columns[0]], of: table, drafts: &drafts)
             }
             // Only one with both ends, under a `UUID`, is a relationship.
-            let columns: String = isRelationship ? #"id, "source.type", "source.id", property, "target.type", "target.id", added"# : "id, ours, theirs"
+            let columns: String = isRelationship ? #"id, "source.type", "source.id", property, "target.type", "target.id", timestamp"# : "id, ours, theirs"
             let test: String = isRelationship ? #"typeof("source.id") = 'text' AND typeof("target.id") = 'text' AND typeof(id) = 'blob' AND length(id) = 16"# : PredicateSQL.isValue(isServed ? document : "+" + document)
             var hiding: [String] = []
             var arms: [String] = []

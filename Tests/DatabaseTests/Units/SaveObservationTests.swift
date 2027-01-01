@@ -292,7 +292,7 @@ import Testing
         func send(_ id: Int, isEnded: Bool = false) async throws {
             var batch: Database.Batch = Database.Batch()
             for (source, property, target): (String, String, String) in [(Database.tableName(for: Author.self), "books", Database.tableName(for: Book.self)), (Database.tableName(for: Person.self), "passport", Database.tableName(for: Passport.self))] {
-                let relationship: Database.Relationship = Database.Relationship(source: Database.Relationship.End(type: source, id: "\(id)"), property: property, target: Database.Relationship.End(type: target, id: "1"), added: Date(timeIntervalSinceReferenceDate: Double(id)))
+                let relationship: Database.Relationship = Database.Relationship(source: Database.Relationship.End(type: source, id: "\(id)"), property: property, target: Database.Relationship.End(type: target, id: "1"), timestamp: try! Timestamp(Date(timeIntervalSinceReferenceDate: Double(id))))
                 if isEnded { batch.delete(type: Database.Relationship.table, id: relationship.id.text, tag: Data([9])) } else { batch.insert(relationship, tag: Data([1])) }
             }
             // By a context that knows neither type, so both relationships stay.

@@ -174,8 +174,8 @@ extension Database {
                     try Self.validate(type)
                     try receive(version, id: id, in: type, tag: tag, assets: files)
 
-                case .replacement(let targets, let property, let source, let added, let tag):
-                    for (id, theirs): (Row.ID, Data?) in try connection.replacing(property, of: source, with: targets, added: added) {
+                case .replacement(let targets, let property, let source, let timestamp, let tag):
+                    for (id, theirs): (Row.ID, Data?) in try connection.replacing(property, of: source, with: targets, timestamp: timestamp) {
                         try receive(.success(theirs), id: id, in: Relationship.table, tag: tag)
                     }
 

@@ -171,7 +171,7 @@ import Testing
         for (id, name): (Int, String) in [(5, "Ann"), (6, "Zoë")] { context.insert(Author(id: id, name: name, age: 30)) }
         for (index, authors): (Int, [String]) in [["5", "6"], ["6", "5"], ["5", "404"], ["404", "6"]].enumerated() {
             for (added, author): (Int, String) in authors.enumerated() {
-                context.insert(Database.Relationship(source: .init(type: Database.tableName(for: Book.self), id: books[index].id.uuidString), property: "author", target: .init(type: Database.tableName(for: Author.self), id: author), added: Date(timeIntervalSinceReferenceDate: Double(added))))
+                context.insert(Database.Relationship(source: .init(type: Database.tableName(for: Book.self), id: books[index].id.uuidString), property: "author", target: .init(type: Database.tableName(for: Author.self), id: author), timestamp: try! Timestamp(Date(timeIntervalSinceReferenceDate: Double(added)))))
             }
         }
         for _: Int in 0..<2 {

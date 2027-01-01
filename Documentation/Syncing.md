@@ -64,7 +64,8 @@ download that is not JSON, `invalidData`, and the app reads it with `failures(of
 ## Keep a relationship as a column
 
 A [relationship](Relationships.md) is an upload of its own, `upload.relationship`. A server that keeps it as a column, such as `author_id`,
-gives the column back with `insert(_:replacing:of:added:tag:)`.
+keeps the relationship's `timestamp` beside it, and gives both back with `insert(_:replacing:of:timestamp:tag:)`. A `timestamp` is a
+`UUID` that begins with the time, so store it as one or as text. Values made one after another then keep their order, which a rounded date would lose.
 
 ## Send files
 

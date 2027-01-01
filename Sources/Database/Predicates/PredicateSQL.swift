@@ -554,12 +554,12 @@ extension PredicateSQL {
     }
 
     /// Whether SQLite orders values of `type` as Swift's `<` does: integers of up to 64 bits and floating-point numbers
-    /// by value, `Date`s by time, `UUID`s by their uppercase text, whose bytes order as their own, and text with the
-    /// `SWIFT` collation.
+    /// by value, `Date`s by time, `UUID`s and ``Timestamp``s by their uppercase text, whose bytes order as their own, and text
+    /// with the `SWIFT` collation.
     static func orders(_ type: Any.Type) -> Bool {
         let type: Any.Type = unwrapped(type)
         if let integer = type as? any FixedWidthInteger.Type { return integer.bitWidth <= 64 }
-        return type is any BinaryFloatingPoint.Type || type == Date.self || type == UUID.self || type == String.self
+        return type is any BinaryFloatingPoint.Type || type == Date.self || type == UUID.self || type == Timestamp.self || type == String.self
     }
 
     /// `lhs` against `rhs`, two `Decimal`s, as `-1`, `0` or `1`, or `NULL` when either is missing, which
@@ -647,7 +647,7 @@ extension SortDescriptor where Compared: Decodable {
     ///
     /// Text sorts with the collation of the descriptor's comparator: `SWIFT` for `String`'s own `<`, `LEXICAL`, and
     /// on Apple platforms, which alone have them, `LOCALIZED` and `LOCALIZED_STANDARD`, so `SortDescriptor(\.title)`
-    /// sorts as the Finder does there. A `Decimal` sorts by its exact text, numbers, `Date`s and `UUID`s by value,
+    /// sorts as the Finder does there. A `Decimal` sorts by its exact text, numbers, `Date`s, `UUID`s and ``Timestamp``s by value,
     /// and an enum by the place its own `<` gives each case.
     /// `nil` sorts first, as in Swift, and last in reverse.
     func sql(on document: String) -> String? {

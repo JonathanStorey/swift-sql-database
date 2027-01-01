@@ -630,14 +630,14 @@ extension PredicateExpressions.SequenceMaximum: SQLExpression {
 extension PredicateExpressions.CollectionContainsCollection: SQLExpression {
     func sql(in query: inout PredicateSQL) throws -> String {
         guard Base.Output.self == String.self, Other.Output.self == String.self else { throw query.unsupported(self) }
-        return "\(JSONFilter.StringMethod.contains.rawValue)(\(try query.sql(base)), \(try query.sql(other)))"
+        return "\(PredicateSQL.StringMethod.contains.rawValue)(\(try query.sql(base)), \(try query.sql(other)))"
     }
 }
 
 extension PredicateExpressions.SequenceStartsWith: SQLExpression {
     func sql(in query: inout PredicateSQL) throws -> String {
         guard Base.Output.self == String.self, Prefix.Output.self == String.self else { throw query.unsupported(self) }
-        return "\(JSONFilter.StringMethod.startsWith.rawValue)(\(try query.sql(base)), \(try query.sql(prefix)))"
+        return "\(PredicateSQL.StringMethod.startsWith.rawValue)(\(try query.sql(base)), \(try query.sql(prefix)))"
     }
 }
 
@@ -646,7 +646,7 @@ extension PredicateExpressions.SequenceStartsWith: SQLExpression {
 extension PredicateExpressions.StringLocalizedStandardContains: SQLExpression {
     func sql(in query: inout PredicateSQL) throws -> String {
         guard Root.Output.self == String.self, Other.Output.self == String.self else { throw query.unsupported(self) }
-        return "\(JSONFilter.StringMethod.localizedStandardContains.rawValue)(\(try query.sql(root)), \(try query.sql(other)))"
+        return "\(PredicateSQL.StringMethod.localizedStandardContains.rawValue)(\(try query.sql(root)), \(try query.sql(other)))"
     }
 }
 #endif

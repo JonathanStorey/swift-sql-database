@@ -222,13 +222,17 @@ extension Database.Connection {
         }
     }
 
+    /// The `UUID` whose 16 bytes `column` of the current result row holds, or nil for anything else.
+    static func uuid(_ statement: OpaquePointer?, _ column: Int32) -> UUID? {
+        guard sqlite3_column_type(statement, column) == SQLITE_BLOB, sqlite3_column_bytes(statement, column) == 16, let bytes: UnsafeRawPointer = sqlite3_column_blob(statement, column) else { return nil }
+        return UUID(uuid: bytes.loadUnaligned(as: uuid_t.self))
+    }
+
     /// The id in `column` of the current result row, read back as `bind(_:to:at:)` bound it.
     static func rowID(_ statement: OpaquePointer?, _ column: Int32) throws -> Database.Row.ID {
         if sqlite3_column_type(statement, column) == SQLITE_BLOB {
-            guard sqlite3_column_bytes(statement, column) == 16, let bytes: UnsafeRawPointer = sqlite3_column_blob(statement, column) else {
-                throw DatabaseError(code: SQLITE_CORRUPT, message: "Invalid stored key.")
-            }
-            return UUID(uuid: bytes.loadUnaligned(as: uuid_t.self)).text
+            guard let uuid: UUID = uuid(statement, column) else { throw DatabaseError(code: SQLITE_CORRUPT, message: "Invalid stored key.") }
+            return uuid.text
         }
         // SQLite spells an integer as Swift does.
         guard let text: UnsafePointer<UInt8> = sqlite3_column_text(statement, column) else {
