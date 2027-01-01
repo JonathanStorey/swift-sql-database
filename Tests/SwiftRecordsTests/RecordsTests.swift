@@ -1,7 +1,6 @@
 #if canImport(AppKit)
 import AppKit
-import Database
-import DatabaseUI
+import SwiftRecords
 import SwiftUI
 import Testing
 

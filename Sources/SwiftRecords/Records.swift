@@ -1,4 +1,5 @@
-public import Database
+// Exported, so that an app needs only `import SwiftRecords`.
+@_exported public import Database
 public import Foundation
 public import SwiftUI
 
@@ -17,9 +18,9 @@ public import SwiftUI
 ///         }
 ///     }
 ///
-///     NoteList().environment(database.mainContext)
+///     NoteList().environment(container.mainContext)
 ///
-/// The wrapper fetches from the `Database.Context` in the environment, including unsaved changes, and the view updates when the results
+/// The wrapper fetches from the ``RecordContext`` in the environment, including unsaved changes, and the view updates when the results
 /// change. Use `notes` as an array of values, and `$notes` to edit, insert and delete them. Related values, such as `note.author?.name`,
 /// are loaded when the view reads them.
 ///

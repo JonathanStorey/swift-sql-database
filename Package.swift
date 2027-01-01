@@ -12,7 +12,7 @@ let swiftSettings: [SwiftSetting] = [
     .enableUpcomingFeature("MemberImportVisibility"),
 ]
 
-/// An app's own settings, as Xcode makes one: every type is main-actor isolated by default, with nothing said of it. `DatabaseUI` has them too.
+/// An app's own settings, as Xcode makes one: every type is main-actor isolated by default, with nothing said of it. `SwiftRecords` has them too.
 let appSettings: [SwiftSetting] = swiftSettings + [
     .defaultIsolation(MainActor.self),
     .enableUpcomingFeature("InferIsolatedConformances"),
@@ -41,16 +41,16 @@ let systemLibraries: [Target] = []
 let interfaceProducts: [Product] = []
 let interfaceTargets: [Target] = []
 #else
-let interfaceProducts: [Product] = [.library(name: "DatabaseUI", targets: ["DatabaseUI"])]
+let interfaceProducts: [Product] = [.library(name: "SwiftRecords", targets: ["SwiftRecords"])]
 let interfaceTargets: [Target] = [
     // Views are on the main actor, and so is all that is made for them.
-    .target(name: "DatabaseUI", dependencies: ["Database"], swiftSettings: appSettings),
-    .testTarget(name: "DatabaseUITests", dependencies: ["Database", "DatabaseUI"], swiftSettings: appSettings),
+    .target(name: "SwiftRecords", dependencies: ["Database"], swiftSettings: appSettings),
+    .testTarget(name: "SwiftRecordsTests", dependencies: ["SwiftRecords"], swiftSettings: appSettings),
 ]
 #endif
 
 let package = Package(
-    name: "swift-sql-database",
+    name: "swift-records",
     // The 26 releases ship SQLite 3.51, which includes JSONB (3.45+); they also cover Synchronization.Mutex.
     platforms: [.macOS(.v26), .iOS(.v26), .tvOS(.v26), .watchOS(.v26), .visionOS(.v26)],
     products: [

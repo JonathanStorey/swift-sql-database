@@ -1,12 +1,12 @@
-# swift-sql-database
+# SwiftRecords
 
 Store, query, merge and sync plain Swift values.
 
-`Database` keeps any type that is `Codable` and `Identifiable`. You change values through a `Database.Context`, which
+SwiftRecords keeps any type that is `Codable` and `Identifiable`. You change values through a `RecordContext`, which
 holds your edits in memory until you save them, and SwiftUI views follow along.
 
 ```swift
-import Database
+import SwiftRecords
 
 struct Note: Codable, Identifiable {
     var id: UUID = UUID()
@@ -14,8 +14,8 @@ struct Note: Codable, Identifiable {
     var isDone: Bool = false
 }
 
-let database: Database = try Database("Notes")
-let context: Database.Context = database.mainContext
+let container: RecordContainer = try RecordContainer("Notes")
+let context: RecordContext = container.mainContext
 
 context.insert(Note(title: "Groceries"))
 try await context.save()
@@ -60,38 +60,51 @@ dependencies: [
 ],
 targets: [
     .target(name: "MyApp", dependencies: [
-        .product(name: "Database", package: "swift-sql-database"),
-        .product(name: "DatabaseUI", package: "swift-sql-database"),
+        .product(name: "SwiftRecords", package: "swift-sql-database"),
     ]),
 ]
 ```
 
-`Database` is the store itself. `DatabaseUI` adds the SwiftUI property wrappers and is available on Apple platforms only.
+Then `import SwiftRecords` wherever you use it.
 
-### Open a database
+### Use the database without SwiftUI
 
-Create one `Database` when your app launches, keep it for as long as the app runs, and share its main context with your
-views:
+On Linux, or in code that has no views, such as a command-line tool, a server or a sync service, add the `Database`
+product instead and `import Database`:
 
 ```swift
-import Database
-import DatabaseUI
+.product(name: "Database", package: "swift-sql-database"),
+```
+
+`Database` stores, queries, merges and syncs your values. `SwiftRecords` includes all of it, adds the SwiftUI property
+wrappers and is available on Apple platforms.
+
+`RecordContainer` and `RecordContext` come with `SwiftRecords`. In `Database`, the same types are named `Database` and
+`Database.Context`.
+
+### Create a container
+
+Create one `RecordContainer` when your app launches, keep it for as long as the app runs, and share its main context
+with your views:
+
+```swift
+import SwiftRecords
 import SwiftUI
 
 @main struct NotesApp: App {
-    private let database: Database = try! Database("Notes")
+    private let container: RecordContainer = try! RecordContainer("Notes")
 
     var body: some Scene {
         WindowGroup {
-            NoteList().environment(database.mainContext)
+            NoteList().environment(container.mainContext)
         }
     }
 }
 ```
 
-The file is in your app's folder in Application Support, and `database.url` tells you where. To choose another place, such
-as a folder that your app shares with a widget, use `Database(at: url)`. For previews and tests, `Database()` opens an
-empty database in memory.
+The file is in your app's folder in Application Support, and `container.url` tells you where. To choose another place,
+such as a folder that your app shares with a widget, use `RecordContainer(at: url)`. For previews and tests,
+`RecordContainer()` opens an empty database in memory.
 
 ### Change a value and save it
 
@@ -128,10 +141,12 @@ struct NoteList: View {
 If your app has its own type named `Asset` or `Reference`, put the module's name and two colons before ours:
 
 ```swift
-@Database::Asset var photo: URL?
+@Database::Asset<Data> var photo: URL?
 ```
 
 This requires Swift 6.3. A dot, as in `@Database.Asset`, looks inside the `Database` class instead.
+
+For a type of your own named `Record` or `Records`, a dot is enough, as in `@SwiftRecords.Record var note: Note`.
 
 ## Requirements
 
