@@ -194,6 +194,8 @@ extension Scenarios {
                 #expect(saved.scan == nil, "It had none before.")
                 #expect(try saved.$drawing.read() == Drawing(1))
                 context.insert(saved)
+                // As the main queue does, once it hears of the save above.
+                try context.refresh()
                 try context.save()
                 #expect(context.failure(of: Page.self, id: "p1") == nil)
                 #expect(try context.container.fetchPending().count == 1)
