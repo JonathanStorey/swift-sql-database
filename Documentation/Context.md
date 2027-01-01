@@ -85,8 +85,17 @@ let open: [Note] = context.fetch(
 ```
 
 Both run inside the database, and give the answer Swift's own `evaluate` and `sorted(using:)` would. Text compares as `String` compares it,
-and a `Decimal` compares exactly. Both can [read through relationships](Relationships.md#find-notes-by-author-or-tag) too. A predicate the database cannot run, such as a test of a computed property, stops the app with the
+a `Decimal` compares exactly, and an enum sorts by its own `<`. Both can [read through relationships](Relationships.md#find-notes-by-author-or-tag) too. A predicate the database cannot run, such as a test of a computed property, stops the app with the
 reason, so the first run shows it.
+
+A sort may be by anything. What the database cannot order, such as a computed property or a struct of your own, Swift sorts:
+
+```swift
+let notes: [Note] = context.fetch(Note.self, sortedBy: [SortDescriptor(\.title.count)], limit: 50)
+```
+
+That reads every note the predicate selects, whatever the `limit`, so it suits hundreds of values rather than many thousands. A debug build says so
+once for each such sort. Store the value, here the title's length, to have a long list sorted in the database.
 
 There are no indexes to declare. The second fetch of a shape in a launch asks for an index on what it filters and sorts by, and the next save
 builds it. From then on, in later launches too, the fetch reads through that index. A table keeps at most six, and one that no

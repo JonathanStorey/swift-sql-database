@@ -819,7 +819,6 @@ import Versioning
 
     @Test func whatSQLiteCannotRunIsRefused() throws {
         PredicateTests.refuses(#Predicate<Item> { $0.titleLength > 2 })
-        #expect(SortDescriptor(\Item.kind).sql(on: Database.Connection.document) == nil)
         #expect(SortDescriptor(\Item.titleLength).sql(on: Database.Connection.document) == nil)
     }
 

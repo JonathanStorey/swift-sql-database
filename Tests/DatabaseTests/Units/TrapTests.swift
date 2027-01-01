@@ -24,6 +24,9 @@ import Testing
         @References var readers: [Author]
 
         var length: Int { title.count }
+        var byline: String { "\(title) by \(author?.name ?? "nobody")" }
+        /// Which reads a relationship only of some values.
+        var credit: String { id > 1 ? editor?.name ?? "" : title }
     }
 
     struct Tag: Codable, Identifiable {
@@ -84,6 +87,41 @@ import Testing
         }
         Self.check(result, says: "which is not stored")
     }
+
+    @Test func aSortByARelationshipThatSwiftWouldDo() async throws {
+        let count: ExitTest.Result? = await #expect(processExitsWith: .failure, observing: [\.standardErrorContent]) {
+            _ = Database.Context(try Database()).fetch(Book.self, sortedBy: [SortDescriptor(\.readers.count)])
+        }
+        Self.check(count, says: "computes a value from a relationship")
+        let computed: ExitTest.Result? = await #expect(processExitsWith: .failure, observing: [\.standardErrorContent]) {
+            _ = Database.Context(try Database()).fetch(Book.self, sortedBy: [SortDescriptor(\.byline)])
+        }
+        Self.check(computed, says: "computes a value from a relationship")
+        let mixed: ExitTest.Result? = await #expect(processExitsWith: .failure, observing: [\.standardErrorContent]) {
+            _ = Database.Context(try Database()).fetch(Book.self, sortedBy: [SortDescriptor(\.author?.name), SortDescriptor(\.length)])
+        }
+        Self.check(mixed, says: "along with a value that only Swift can order")
+        // Found as it sorts, live too, where reading one would look it up.
+        let some: ExitTest.Result? = await #expect(processExitsWith: .failure, observing: [\.standardErrorContent]) {
+            let context: Database.Context = Database.Context(try Database())
+            context.insert([Book(id: 1), Book(id: 2), Book(id: 3)])
+            _ = context.fetch(live: Book.self, where: nil, sortedBy: [SortDescriptor(\.credit)], limit: nil)
+        }
+        Self.check(some, says: "computes a value from a relationship")
+    }
+
+    #if DEBUG
+    /// Said once for each sort, in debug builds.
+    @Test func aSortThatSwiftDoes() async throws {
+        let result: ExitTest.Result? = await #expect(processExitsWith: .success, observing: [\.standardErrorContent]) {
+            let context: Database.Context = Database.Context(try Database())
+            for _: Int in 0..<3 { _ = context.fetch(Book.self, sortedBy: [SortDescriptor(\.length)]) }
+            _ = context.fetch(Book.self, sortedBy: [SortDescriptor(\.title)])
+        }
+        let output: String = String(decoding: result?.standardErrorContent ?? [], as: UTF8.self)
+        #expect(output.components(separatedBy: "Book is sorted in Swift").count == 2, "\(output)")
+    }
+    #endif
 
     /// Whatever the first refers to: this one is nil, and the other a value.
     @Test func namingARelationshipThroughAnother() async throws {
@@ -294,14 +332,6 @@ import Testing
             _ = context.fetch(Book.self, id: 1, including: \.author?.name)
         }
         Self.check(result, says: "is not a @Reference or @References property")
-    }
-
-    @Test func aSortByAComputedProperty() async throws {
-        let result: ExitTest.Result? = await #expect(processExitsWith: .failure, observing: [\.standardErrorContent]) {
-            let context: Database.Context = Database.Context(try Database())
-            _ = context.fetch(Book.self, sortedBy: [SortDescriptor(\.length)])
-        }
-        Self.check(result, says: "sorts by a value the database cannot order")
     }
 
     @Test func aNegativeLimit() async throws {

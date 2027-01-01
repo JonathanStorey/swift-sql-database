@@ -253,6 +253,8 @@ extension Database.Row {
     func rebased(onto stored: Database.Row?, using entry: Database.Schema, in directory: URL?) throws -> Database.Row? {
         // A missing row merges as a deletion, as when saving.
         let current: Database.Row = stored ?? Database.Row(id: id, schema: nil, modified: modified)
+        // A draft of the value as it was is kept only as the app's answer to why that is stuck, which its save gives.
+        if current.failure != nil, value == base, value == current.value { return self }
         var draft: Database.Row = self
         do {
             guard let written: Database.Row = try current.merging(self, using: entry, in: directory) else { return nil }
