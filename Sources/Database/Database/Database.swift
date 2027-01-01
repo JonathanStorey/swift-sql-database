@@ -8,13 +8,19 @@ public import Foundation
 import Synchronization
 import Versioning
 
-/// A store of `Codable` values, in a file or in memory.
+/// A store of `Codable` and `Identifiable` values, in a file or in memory.
 ///
-/// Read and change its values through a ``Context``, such as ``mainContext``. It is safe to use from any thread, and
-/// closes its file once nothing holds it any longer: neither the app nor a context made with ``Context/init(_:)``.
+///     let database: Database = try Database(at: URL.documentsDirectory.appending(path: "Notes.db"))
+///     let context: Database.Context = database.mainContext
 ///
-///     let database: Database = try Database(at: URL.documentsDirectory.appending(path: "Store.db"))
-///     let scratch: Database = try Database()   // in memory
+/// Create one when your app launches, and keep a reference to it for as long as the app runs. Read and change its values through
+/// a ``Context``, such as the ``mainContext``.
+///
+/// You don't need to declare or register the types you store. Any type that conforms to `Codable` and `Identifiable` works, as
+/// long as its enums have raw values and conform to `CaseIterable`, and its dictionaries have `String` keys.
+///
+/// You can use a database from any thread. Its file closes when the database and every context created with ``Context/init(_:)``
+/// have been released.
 public final class Database: Sendable {
     /// How long a transaction waits for another process's.
     static let busyTimeoutMilliseconds: Int32 = 5_000
@@ -45,10 +51,15 @@ public final class Database: Sendable {
     /// Where a database in memory keeps its files, found once, as opening one takes little more than finding it.
     private static let temporaryPath: String = URL.temporaryDirectory.path(percentEncoded: false)
 
-    /// Opens the database file at `url`, creating it if it does not exist, to sync with `server`, if any, by ``Context/sync()``.
+    /// Opens the database at a file URL, and creates it if it doesn't exist.
     ///
-    /// Opened with another server than the last, by its ``SyncableServer/name``, it keeps its values and syncs them all with
-    /// the new one. Opened with none, it remembers the last.
+    /// If you open the database with a server whose ``SyncableServer/name`` differs from the previous one, every value is kept and
+    /// synced with the new server.
+    ///
+    /// - Parameters:
+    ///   - url: The location of the database file. Files of ``Asset`` properties are kept in a folder beside it.
+    ///   - server: The server to sync with when you call ``Context/sync()``, or nil if the database doesn't sync.
+    /// - Throws: A ``DatabaseError`` if the file can't be opened.
     public convenience init(at url: URL, server: (any SyncableServer)? = nil) throws {
         let path: String = url.path(percentEncoded: false)
         // A URI's path is percent-encoded, so a `?` or `#` in a file's name stays part of it.
@@ -59,9 +70,15 @@ public final class Database: Sendable {
         if let server { open(server) }
     }
 
-    /// Opens an empty database in memory, which lasts until it and every context made for it are gone.
+    /// Opens an empty database in memory.
     ///
-    /// Unlike a file's, its contexts wait to read while another saves. It syncs with `server`, if any, by ``Context/sync()``.
+    ///     let database: Database = try Database()
+    ///
+    /// Use it for previews and tests. Its contents last until the database and every context created with ``Context/init(_:)`` have
+    /// been released.
+    ///
+    /// - Parameter server: The server to sync with when you call ``Context/sync()``, or nil if the database doesn't sync.
+    /// - Throws: A ``DatabaseError`` if the database can't be opened.
     public convenience init(server: (any SyncableServer)? = nil) throws {
         // Shared under a name no other database has, through SQLite's `memdb`, which shares a database in memory
         // among the process's connections when its name begins with `/`: so a context attaches it as it attaches a
@@ -106,9 +123,7 @@ public final class Database: Sendable {
         // journal waits on the disk several times. A database in memory keeps its own journal and ignores both.
         //
         // A transaction's changed pages wait in memory until they pass `cache_spill` pages, then go to the log. Apple's
-        // SQLite waits for 20,000 pages, about 80 MB, so a save of a large download held 86 MB more than the same save
-        // on Linux, where SQLite's default spills past its 2 MB cache, about 500 pages. Both now spill there: a save
-        // streams its rows to the file, at a cost on Apple platforms of under 10% in time.
+        // SQLite waits for 20,000 pages, about 80 MB. At 500, a large save streams its rows to the file instead.
         //
         // SQLite does not wait where two connections switch a new file to its log at once, as an app and its extension that start together do.
         let deadline: ContinuousClock.Instant = .now + .milliseconds(Int(Self.busyTimeoutMilliseconds))
@@ -188,18 +203,20 @@ public final class Database: Sendable {
     }
 }
 
-/// An error of the database itself, such as a full disk, or a fetch it cannot run exactly as Swift would.
+/// An error that affects the whole database, such as a full disk.
+///
+/// An error that affects a single value is a ``Database/Failure`` instead.
 public struct DatabaseError: Error, CustomStringConvertible {
     /// The SQLite result code, extended where SQLite has a more specific one, such as `SQLITE_CANTOPEN` (14).
     let code: Int32
-    /// What went wrong, for a developer to read.
+    /// A description of what went wrong.
     public let message: String
 
     public var description: String { "Database error \(code): \(message)" }
 }
 
 extension DatabaseError: LocalizedError {
-    /// What an alert shows by `error.localizedDescription`: the ``message``.
+    /// The error's ``message``, which `localizedDescription` returns.
     public var errorDescription: String? { message }
 }
 

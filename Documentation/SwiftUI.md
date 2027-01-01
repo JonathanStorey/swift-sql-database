@@ -1,7 +1,9 @@
 # SwiftUI
 
-`import DatabaseUI` adds two property wrappers. `@Record` is one value a view shows and edits, and `@Records` is a list of them. Both read and write
-the context in the environment, so there is nothing to load, and nothing to pass back.
+Show and edit your values in views that stay up to date.
+
+`DatabaseUI` adds two property wrappers. Use `@Record` for one value, and `@Records` for a list. Both work with the
+context in the environment:
 
 ```swift
 import Database
@@ -16,18 +18,15 @@ struct Note: Codable, Identifiable {
     @References var tags: [Tag]
 }
 
-NoteList().environment(database.mainContext)                // Once, at the top. Keep the database too.
+NoteList().environment(database.mainContext)
 ```
 
-**In this guide:** [edit a note](#edit-a-note) · [list notes](#list-notes) · [search](#search-a-list) · [load more](#load-more) ·
-[show an author](#show-the-author-and-tags) · [edit an author](#edit-the-author) · [choose one](#choose-an-author-from-a-list) ·
-[edit tags](#edit-the-tags) · [create a note](#create-a-note) · [close an editor](#close-an-editor-whose-note-is-gone) · [save](#save) ·
-[animate a list](#animate-a-list) · [show what arrived](#show-what-another-device-changed) ·
-[without the wrappers](#read-without-the-wrappers) · [what makes a view update](#what-makes-a-view-update)
+Set the environment once, at the top of your view hierarchy, and keep a reference to the `Database` for as long as the
+app runs.
 
 ## Edit a note
 
-Give the view a plain `Note`. `note` reads it as it is now, and `$note` makes a binding to any of its properties:
+Declare the note with `@Record`, and pass a plain `Note` to the view. Use `$note` to get a binding to any property:
 
 ```swift
 struct NoteEditor: View {
@@ -42,22 +41,23 @@ struct NoteEditor: View {
 NoteEditor(note: note)
 ```
 
-Each keystroke is a draft in the context. Every view that shows this note follows it, before any save.
+Each change is a draft in the context. Every view that shows the note updates right away, and nothing is written to the
+database until you [save](#save-changes).
 
-What `$` gives depends on the property:
+`$` gives you what each kind of property needs:
 
 ```swift
-$note.title     // Binding<String>, as the note stores it
-$note.author    // Record<Author>?, a @Reference
-$note.tags      // Record<Tag>.Collection, a @References
+$note.title     // Binding<String>, for a stored property
+$note.author    // Record<Author>?, for a @Reference
+$note.tags      // Record<Tag>.Collection, for a @References
 ```
 
-Insert a note before a view edits it. A change to one the context does not have, or no longer has, is ignored, so a late keystroke never brings a deleted
-note back.
+Insert a new note into the context before you edit it in a view. Changes to a note that isn't in the context, or that
+has been deleted, are ignored.
 
-## List notes
+## Show a list of notes
 
-`@Records` takes what `context.fetch(_:where:sortedBy:limit:)` takes:
+`@Records` accepts a predicate, a sort order and a limit, the same as `context.fetch(_:where:sortedBy:limit:)`:
 
 ```swift
 struct NoteList: View {
@@ -66,44 +66,51 @@ struct NoteList: View {
     var body: some View {
         List {
             ForEach($notes) { $note in TextField("Title", text: $note.title) }
-                .onDelete { $notes.delete(atOffsets: $0) }              // Deletes the notes from the database.
+                .onDelete { $notes.delete(atOffsets: $0) }
         }
         Button("New") { $notes.insert(Note(title: "New")) }
     }
 }
 ```
 
-`notes` is a plain `[Note]`. `$notes` is a collection of records, one for each, to edit them where they are. A field writes to its note by id, so what is
-typed never lands in another as the list changes, and a keystroke runs its own row alone while the note keeps its place.
+Use `notes` as an ordinary array of values. Use `$notes` to edit notes in place, and to insert and delete them.
 
-The list always shows what its query would find now, with your unsaved edits. An edit can bring a note in, take it out or move it.
+The list includes unsaved edits. A note appears, disappears or moves as soon as an edit changes whether it matches or
+where it sorts.
 
 ## Search a list
 
-Declare the query as the view is made:
+Set the query when the view is created, so that it changes with the search text:
 
 ```swift
-struct FoundNotes: View {
+struct SearchResults: View {
     @Records private var notes: [Note]
 
     init(search: String) {
-        _notes = Records(where: #Predicate { search.isEmpty || $0.title.contains(search) }, sortedBy: [SortDescriptor(\.title)], limit: 50)
+        _notes = Records(
+            where: #Predicate { search.isEmpty || $0.title.contains(search) },
+            sortedBy: [SortDescriptor(\.title)],
+            limit: 50
+        )
     }
 
-    var body: some View { List(notes) { (note: Note) in Text(note.title) } }
+    var body: some View {
+        List(notes) { (note: Note) in Text(note.title) }
+    }
 }
 
 struct SearchableNotes: View {
     @State private var search: String = ""
 
-    var body: some View { FoundNotes(search: search).searchable(text: $search) }
+    var body: some View {
+        SearchResults(search: search).searchable(text: $search)
+    }
 }
 ```
 
-## Load more
+## Load more as the user scrolls
 
-`limit` is how many the list begins with, and `$notes.limit` how many it shows now, or nil for all. The view keeps it until it declares another query, as for a
-new search:
+Start with a limit, and raise it when more notes are needed:
 
 ```swift
 @Records(sortedBy: [SortDescriptor(\.title)], limit: 50) private var notes: [Note]
@@ -111,9 +118,12 @@ new search:
 Button("More") { $notes.limit? += 50 }
 ```
 
-## Show the author and tags
+Set `$notes.limit` to nil to show every note. The limit returns to its declared value when the query changes, such as
+for a new search.
 
-In a `@Record` or a `@Records`, relationships are live. Each is fetched when `body` reads it, at any depth, so a view loads only what it shows:
+## Show an author and tags
+
+Relationships of a `@Record` or `@Records` value are loaded as your view reads them, at any depth:
 
 ```swift
 struct NoteRow: View {
@@ -121,18 +131,21 @@ struct NoteRow: View {
 
     var body: some View {
         Text(note.title)
-        Text(note.author?.city?.name ?? "None")
+        Text(note.author?.city?.name ?? "No city")
         ForEach(note.tags) { (tag: Tag) in Text(tag.name) }
     }
 }
 ```
 
-Every reading fetches again, so keep `note.tags` in a constant to use it twice, and count with `context.fetchCount(note.tags)`. A note
-fetched any other way reads no author unless [asked for](Relationships.md#show-authors-in-a-list).
+Each read fetches the values again. To use `note.tags` more than once in a `body`, store it in a constant. To show only
+how many there are, use `context.fetchCount(note.tags)`.
 
-## Edit the author
+A note that you fetch from the context yourself has no related values unless you
+[include them](Relationships.md#show-authors-in-a-list).
 
-`$note.author` is a record too, or nil when there is none:
+## Edit an author
+
+Unwrap `$note.author` to edit the author in place. Set it to nil to remove the author from the note:
 
 ```swift
 struct NoteEditor: View {
@@ -142,38 +155,42 @@ struct NoteEditor: View {
         TextField("Title", text: $note.title)
         if let $author = $note.author {
             TextField("Author", text: $author.name)
-            Button("Remove") { $note.author = nil }                     // Deletes no author, unless by `.deleteOrphans`.
+            Button("Remove") { $note.author = nil }
         }
     }
 }
 ```
 
-A view that does not know the note takes an optional `@Record`, and is given the property itself. It can link an author as well:
+To put this in a reusable view that doesn't know about notes, declare an optional `@Record` and pass it the relationship:
 
 ```swift
 struct AuthorSection: View {
     @Record var author: Author?
 
     var body: some View {
-        if $author != nil {
+        if let $author = Record($author) {
             TextField("Name", text: $author.name)
             Button("Remove") { author = nil }
         } else {
-            Button("Add") { author = Author() }                         // Inserted, and linked to the note.
+            Button("Add") { author = Author() }
         }
     }
 }
 
-AuthorSection(author: note.author)                                      // `note` is a @Record.
+AuthorSection(author: note.author)
 ```
 
-`$author.name` stops the app when there is no author, so check first. `if let $author = Record($author)` has the compiler ask for that.
+Assigning a new author inserts it and relates it to the note.
 
-Nothing says whose author `nil` is, or one fetched before, or `note.author?.city`. Given one of these, the section stops the app as it is made.
+Pass the relationship itself, as in `note.author`, where `note` is a `@Record`. Passing nil, a separately fetched author
+or a longer path such as `note.author?.city` stops the app with an explanation.
+
+Removing an author from a note doesn't delete the author, unless the relationship uses the
+[delete rule](Relationships.md#delete-related-values) `.deleteOrphans`.
 
 ## Choose an author from a list
 
-A `Picker` takes `Binding($author)`. `Picker` and `NavigationLink(value:)` ask for an `Author` that is `Hashable` too, which Swift writes for you once its properties are:
+Create a binding for a `Picker` with `Binding($author)`:
 
 ```swift
 struct AuthorPicker: View {
@@ -189,28 +206,29 @@ struct AuthorPicker: View {
 }
 ```
 
-Tag with authors from `@Records`, as one from `context.fetch` never equals a live one.
+`Picker` requires `Author` to conform to `Hashable`. Use authors from `@Records` as the tags. Authors from
+`context.fetch` don't compare equal to the selection.
 
-## Edit the tags
-
-`$note.tags` is a collection of records, to edit each tag where it is, or to give the note tags and take them away:
+## Edit tags
 
 ```swift
 List {
     ForEach($note.tags) { $tag in TextField("Name", text: $tag.name) }
-        .onDelete { $note.tags.remove(atOffsets: $0) }                  // Deletes no tag, unless by `.deleteOrphans`.
+        .onDelete { $note.tags.remove(atOffsets: $0) }
     Button("Add") { $note.tags.insert(Tag(name: "New")) }
 }
 ```
 
-Beside `insert(_:)` there are `remove(_:)`, `remove(atOffsets:)` and `removeAll()`. The rest is Swift's. A record is not the tag itself, so a filter reads
-`$note.tags.filter { $0.wrappedValue.isPinned }`. It also makes a keystroke run the whole `body`, which reads every tag then.
+Use `remove` to take a tag off the note and keep the tag itself. `removeAll()` takes them all off. By contrast,
+`$notes.delete` on a `@Records` list deletes the notes from the database.
 
-Note the two words. `$notes.delete` deletes notes, and `$note.tags.remove` ends a relationship.
+Each element of `$note.tags` is a record. To filter the collection, read its value:
 
-## Create a note
+```swift
+$note.tags.filter { $0.wrappedValue.isPinned }
+```
 
-Insert it, then show it:
+## Create a note and open it
 
 ```swift
 @Environment(Database.Context.self) private var context
@@ -223,78 +241,70 @@ Button("New") {
 }
 ```
 
-It is a draft until a save, so `context.delete(Note.self, id: note.id)` leaves no trace of one the user gave up. To discard any edit as a whole, give the
-editor [a context of its own](Context.md#let-an-editor-be-cancelled).
+The note stays a draft until you save, so deleting it before then leaves nothing behind. To let the user cancel a whole
+set of changes, give the editor [its own context](Context.md#offer-a-cancel-button).
 
-## Close an editor whose note is gone
+## Close an editor when its note is deleted
 
-A note can be deleted while its editor is open, by another device too. The editor goes on showing what it last had, so have it close:
+A note can be deleted while it's open, such as on another device. The editor keeps showing the last version, so dismiss
+it when the note is gone:
 
 ```swift
 .onChange(of: context.fetch(Note.self, id: note.id) == nil) { dismiss() }
 ```
 
-## Save
+## Save changes
 
-Nothing saves by itself. Do it when an editor closes or the app goes to the background, and use `hasChanges` for a button:
+Save when it suits your app, such as when the user taps a button or leaves the app:
 
 ```swift
-Button("Save") { context.save() }.disabled(!context.hasChanges)
+Button("Save") { context.save() }
+    .disabled(!context.hasChanges)
 
 .onChange(of: scenePhase) { if scenePhase == .background { context.save() } }
 ```
 
-With no other save under way it is done before iOS suspends the app. Behind a large import it has to wait, and is lost if iOS ends the app meanwhile. An
-app that imports a lot saves [in batches](Context.md#import-in-the-background), and asks for more time with `UIApplication.beginBackgroundTask(expirationHandler:)`
-around this save.
+If another save is in progress, such as a large import, yours waits for it and iOS might suspend the app first. In an
+app that imports large amounts of data, import [in batches](Context.md#import-in-the-background) and request more time
+with `UIApplication.beginBackgroundTask(expirationHandler:)`.
 
-To say when it is done, or why it failed, give it a closure. Until then every draft waits, and `hasChanges` stays true:
-
-```swift
-context.save { result in
-    if case .failure(let error) = result { message = error.localizedDescription }
-}
-```
-
-A save changes nothing that is on screen, since views already show the drafts, except where another's edits were [merged](Merging.md) in.
+To respond when a save fails, see [Save from a button](Context.md#save-from-a-button).
 
 ## Animate a list
 
-There is nothing to write. The rows of `@Records` come, go and move with SwiftUI's default animation, whatever the reason: an edit, a `rollback()`, a new
-`limit`, or a save by another device, which no code of yours begins. Typing in a note animates nothing, unless its new title moves it.
+Rows in a `@Records` list animate automatically as they're inserted, deleted and moved, whether the change comes from an
+edit, a rollback or another device.
 
-For another animation, or none, use `withAnimation` around the edit, and not around the save after it:
+To use another animation, or none, wrap the edit in `withAnimation`:
 
 ```swift
 Button("Delete", role: .destructive) {
     withAnimation(.snappy) { context.delete(Note.self, id: note.id) }
 }
 
-Button("Add quietly") {
-    withAnimation(nil) { context.insert(Note()) }
+Button("Add") {
+    withAnimation(nil) { context.insert(Note(title: "New")) }
 }
 ```
 
-For a list that never animates, say so on the list:
+To turn animation off for a whole list, use a transaction:
 
 ```swift
 List($notes) { $note in NoteRow(note: note) }
     .transaction { $0.animation = nil }
 ```
 
-What else on the screen changes with the same edit animates along, such as a count of the notes.
+A few changes need your help to animate:
 
-Three changes do not animate by themselves:
+- **A new search.** Animate the binding: `TextField("Search", text: $search.animation())`.
+- **An edit made together with a `@State` change.** Put both in one `withAnimation`.
 
-- **A new search**, as rows would slide with each letter typed. `TextField("Search", text: $search.animation())` animates it.
-- **An edit right after a change to the view's own `@State`**, as in `isEditing = false; context.insert(note)`. Put both in one `withAnimation`.
-- **More than a thousand values saved at once elsewhere**, as when a new device downloads everything.
+A very large change, such as a first download of more than a thousand values, isn't animated.
 
-## Show what another device changed
+## Highlight changes from another device
 
-When another device's change arrives in a note that is being edited, only the fields that it changed take new values. The user's own stay, and so do the text,
-the cursor and the focus of a field they typed in. SwiftUI animates a value only when it differs, so the same modifiers on every
-field light up those that changed, and leave the others still:
+When a change arrives for a note that's being edited, only the fields that changed are updated. The user's own edits,
+cursor and keyboard focus stay as they were. To draw attention to the fields that changed, animate on their value:
 
 ```swift
 struct Field: View {
@@ -304,51 +314,40 @@ struct Field: View {
     var body: some View {
         LabeledContent(title, value: value)
             .animation(.default, value: value)
-            .phaseAnimator([false, true], trigger: value) { (field, isLit: Bool) in
-                field.background(.yellow.opacity(isLit ? 0.45 : 0))
-            } animation: { (isLit: Bool) in
-                isLit ? .easeOut(duration: 0.15) : .easeIn(duration: 1)
+            .phaseAnimator([false, true], trigger: value) { (field, isHighlighted: Bool) in
+                field.background(.yellow.opacity(isHighlighted ? 0.45 : 0))
+            } animation: { (isHighlighted: Bool) in
+                isHighlighted ? .easeOut(duration: 0.15) : .easeIn(duration: 1)
             }
     }
 }
 ```
 
-## Read without the wrappers
+## Read from the context directly
 
-A context is `Observable`, so a view that reads through it in its `body` follows what it read:
+A view that fetches through a context in its `body` also updates automatically:
 
 ```swift
 struct NoteTitle: View {
     @Environment(Database.Context.self) private var context
     let id: Note.ID
 
-    var body: some View { Text(context.fetch(Note.self, id: id)?.title ?? "") }
+    var body: some View {
+        Text(context.fetch(Note.self, id: id)?.title ?? "")
+    }
 }
 ```
 
-A property wrapper of your own that conforms to `DynamicProperty` and reads the context from the environment does the same.
+Keep the context in the environment or in `@State`, rather than creating one in `body`.
 
-Keep a context that a view reads, in the environment or in `@State`. One made anew in each `body` is gone before it can tell the view anything.
+A view updates only when something it read has changed:
 
-## What makes a view update
+- **One note,** with `fetch(_:id:)`, updates the view when that note changes.
+- **A list,** with `fetch(_:where:sortedBy:limit:)`, updates it when a note in the list is edited, or one is added,
+  removed or moved.
+- **A related value,** such as `fetch(note.author)`, updates it when the author is edited or replaced.
+- **A count,** with `fetchCount(_:where:)`, updates it when the number of matching notes changes.
+- **The state of the context,** with `hasChanges`, `failure(of:id:)` and `failures(of:)`, updates it when that state
+  changes.
 
-Only the views that read what changed update, whether by an edit, a save in any context, another device or a `rollback()`. On Apple's platforms a save by
-another process, such as an app extension, updates them too.
-
-Before any save, a view also updates with the drafts it shows:
-
-| A view that reads | Updates before a save as |
-|---|---|
-| `fetch(Note.self, id: id)` | that note is inserted or deleted |
-| `fetch(Note.self, id: id, including: \.author)`, `fetch(note.author)`, `fetch(note.tags)` | the note or a value it comes with is, or the note gets another |
-| a list, such as `fetch(Note.self, where: …, sortedBy: …)` | a note it shows is edited, or one enters, leaves or moves |
-| `fetchCount(Note.self, where: …)` | a note starts or stops matching |
-| `fetchCount(Note.self)`, `fetchCount(note.tags)` | there are more or fewer values, or relationships, of any type |
-| `hasChanges` | it turns true or false, also as a value is typed back to what was saved |
-| `failure(of: Note.self, id: id)`, `failures(of: Note.self)` | an edit answers a failure |
-
-The context keeps what a list shows, and puts an edited value in its place there, so a keystroke rarely runs the query. It does run again when:
-
-- a value leaves or enters a list with a `limit`, and only the database knows which comes next,
-- a value moves to where another sorts the same, or enters a list without a sort,
-- the list's predicate or sort reads through a relationship, or an edited value is one the list's own come with.
+On Apple platforms, this includes changes saved by another process, such as an app extension.

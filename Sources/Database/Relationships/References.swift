@@ -1,4 +1,4 @@
-/// A relationship to any number of other values, read and changed through a context.
+/// A relationship to any number of other values.
 ///
 ///     struct Book: Codable, Identifiable {
 ///         var id: UUID = UUID()
@@ -6,23 +6,26 @@
 ///         @References var tags: [Tag]
 ///     }
 ///
+/// Use a context to add, read and remove the related values. Insert or fetch the book first:
+///
 ///     context.insert(book)
 ///     context.insert(fiction, into: book.tags)
 ///     let tags: [Tag] = context.fetch(book.tags)
 ///     context.remove(fiction, from: book.tags)
 ///     context.removeAll(from: book.tags)
 ///
-/// As a ``Reference`` does, the property only names the relationship. It reads an empty array, unless the value was fetched with
-/// what it refers to: see ``Database/Context/fetch(_:id:including:)``. The value's JSON never holds it:
-/// each one is saved and synced as a relationship, an object of its own. So what two devices add to one book's tags is all there on
-/// both, and neither changes the book. The values come in the order they were added, each once.
+/// Values keep the order in which you add them, and each appears once.
 ///
-/// It is read-only, as `book.tags.append(fiction)` could not reach the database. It takes no default, and a value cannot be
-/// made with others: insert the value, then the others into its property.
+/// The property is read-only and isn't part of the memberwise initializer. It's empty unless you include it when you fetch the
+/// value, as in `Context.fetch(_:id:including:)`, or read it from a `@Record` in a view.
 ///
-/// When the other type refers back, one of the two properties names the other with `from:`, and both are then the same
-/// relationship. The other side is a ``Reference`` when each value has one owner, and another `@References` when it may have
-/// many:
+/// Each relationship is saved and synced separately from the values it connects. When two devices add different tags to a book,
+/// the book has them all.
+///
+/// ## Refer to a value from both sides
+///
+/// To reach the same relationship from the other type, declare a property there that names this one with `from:`. Use
+/// ``Reference`` if each value has one owner, and `@References` if it can have many:
 ///
 ///     struct Author: Codable, Identifiable {
 ///         var id: UUID = UUID()
@@ -40,9 +43,9 @@
 ///         @References(from: \Book.tags) var books: [Book]
 ///     }
 ///
-/// It belongs on the stored value itself, not on a struct nested in one. `Target` must be `Codable` too, as any stored type. The
-/// wrapper cannot ask for it: two types that refer to each other would each wait for Swift to synthesize the other's conformance,
-/// a circular reference when they are main-actor isolated. Every function of a context that takes the property does ask.
+/// `Target` must also conform to `Codable`. Declare the property on the stored type itself, not on a type nested inside it.
+// `Target` is not required to be `Codable` here. Two types that refer to each other would each wait for Swift to synthesize the
+// other's conformance, which is a circular reference when they are main-actor isolated. Each function of a context requires it.
 @propertyWrapper
 public struct References<Target: Identifiable> where Target.ID: Codable {
     /// The value this belongs to, once a context has inserted or fetched it. A fetched value's relationships share one.
@@ -50,46 +53,47 @@ public struct References<Target: Identifiable> where Target.ID: Codable {
     /// The property's name in the value's JSON, or nil in a value made in code, whose `owner` learns it.
     var property: String?
 
-    /// A relationship to no value yet, which Swift gives a property on its own.
+    /// Creates a relationship that keeps the related values when this one is deleted.
     public init() {
         // Swift finds it only here, not in an extension.
         owner = Self.declare()
     }
 
-    /// A relationship whose values `deleteRule` may delete when the value holding it is deleted.
+    /// Creates a relationship with a delete rule.
     ///
     ///     @References(deleteRule: .cascade) var books: [Book]
     ///
-    /// Of two sides that name each other, the one without `from:` has the rule.
+    /// - Parameter deleteRule: What happens to the related values when this one is deleted. When two properties describe one
+    ///   relationship, set the rule on the one without `from:`.
     public init(deleteRule: DeleteRule) {
         owner = Self.declare(deleteRule: deleteRule)
     }
 
-    /// The other side of `inverse`, the property of `Target` that refers to one of the type this is in.
+    /// Creates the other side of a relationship that refers to one value.
     ///
     ///     @References(from: \Book.author) var books: [Book]
     ///
-    /// Only one of the two sides names the other. The first use of the type traps when `inverse` is not a relationship, refers
-    /// to another type, names another side itself, or is named twice.
-    ///
-    /// Nothing is asked of `Owner` here, the type this is in: asking for its conformances while Swift still infers them is a
-    /// circular reference when it is main-actor isolated.
+    /// - Parameter inverse: The property of the related type that refers to this type. Only one of the two properties can name the
+    ///   other. If they don't match, the app stops the first time the type is used.
     public init<Owner>(from inverse: KeyPath<Target, Owner?>) {
+        // `Owner` has no constraint, as Swift may still be inferring its conformances, which would be a circular reference.
         owner = Self.declare(from: inverse)
     }
 
-    /// The other side of `inverse`, the property of `Target` that refers to many of the type this is in.
+    /// Creates the other side of a relationship that refers to many values.
     ///
     ///     @References(from: \Book.tags) var books: [Book]
     ///
-    /// Otherwise as ``init(from:)`` with a property that refers to one.
+    /// - Parameter inverse: The property of the related type that refers to this type. Only one of the two properties can name the
+    ///   other. If they don't match, the app stops the first time the type is used.
     public init<Owner>(from inverse: KeyPath<Target, [Owner]>) {
         owner = Self.declare(from: inverse)
     }
 
-    /// The values this refers to, in the order they were added, when its value was fetched `including:` this property, and otherwise
-    /// empty: ``Database/Context/fetch(_:including:)`` reads them. In a view's `@Record`, the values this refers to now, each fetched as
-    /// this is read.
+    /// The related values, in the order they were added, if they were included when this value was fetched.
+    ///
+    /// In a view's `@Record`, these are always the current related values, and each read fetches them again. Elsewhere, use
+    /// `Context.fetch(_:including:)` to read them.
     public var wrappedValue: [Target] {
         Database.Relationship.Scope.current?.read(self) ?? included ?? live ?? []
     }
@@ -97,7 +101,7 @@ public struct References<Target: Identifiable> where Target.ID: Codable {
 
 extension References: Sendable where Target: Sendable {}
 
-/// Two are equal when both were fetched with the same values, or both with none, or neither was fetched `including:` them.
+/// Two are equal if both were included in a fetch and have the same values, or if neither was included.
 extension References: Hashable {
     public static func == (left: Self, right: Self) -> Bool { left.reads(sameAs: right) }
     public func hash(into hasher: inout Hasher) {}

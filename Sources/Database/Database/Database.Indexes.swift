@@ -62,8 +62,7 @@ extension Database {
     }
 
     /// Builds the indexes fetches asked for twice, after a commit on `connection`, the writer, whose lock the caller
-    /// holds: an index costs about as much as a page scan per thousand rows, 13–156 ms on 10,000, and a save already
-    /// writes. An index changes no row, so no context's value moves. One that fails, such as on a read-only file, or
+    /// holds, because a save already writes. An index changes no row, so no context's value moves. One that fails, such as on a read-only file, or
     /// while another process writes, is wanted again by the next commit; one on a table not written yet waits for
     /// the next fetch to ask again.
     func buildWantedIndexes(_ connection: inout Connection) {

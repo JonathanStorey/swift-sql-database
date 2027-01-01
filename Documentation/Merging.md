@@ -1,62 +1,58 @@
 # Merging changes
 
-Two people, two devices or two contexts can edit the same note at the same time. The database keeps the version each edit was made from, so it can
-tell what each side changed, and puts both changes into one note. You write no code for this, and nobody is asked.
+Keep everyone's work when the same note is edited in two places.
 
-Changes merge at three moments: when a context saves over another's save, when the main context hears of a save made elsewhere, and
-when a change arrives from a server.
+Two devices, two people or two contexts can edit one note at the same time. The database keeps the version each edit
+started from, works out what each side changed, and combines the changes. This is automatic, and happens when you save,
+when another context saves, and when changes arrive from a server.
 
-**In this guide:** [two different fields](#two-people-edit-different-fields) · [the same field](#two-people-edit-the-same-field) ·
-[every default](#what-each-type-does-by-default) · [a checklist](#merge-a-checklist) · [lines](#merge-a-list-of-plain-values) ·
-[a counter](#count-without-losing-any) · [text](#merge-text-word-by-word) · [a drawing](#merge-a-drawing) ·
-[deletions](#delete-what-another-edits) · [what cannot merge](#when-a-merge-is-not-possible)
+Each scenario below begins with a saved note and two edits. One is saved first, and the other later. When a device
+merges changes from a server, its own changes count as the later ones.
 
-## Two people edit different fields
+## Edit different properties
 
-Both edits stay. Here the main context saves first:
+Both edits are kept:
 
 ```swift
-var mine: Note = context.fetch(Note.self, id: id)!
-var theirs: Note = other.fetch(Note.self, id: id)!          // `other` is a second context.
+// Two contexts start from the same note.
+var first: Note = context.fetch(Note.self, id: id)!
+var later: Note = otherContext.fetch(Note.self, id: id)!
 
-mine.title = "Shopping"
-theirs.isPinned = true
-context.insert(mine)
-other.insert(theirs)
-
+first.title = "Shopping"
+context.insert(first)
 try await context.save()
-try await other.save()
 
-context.fetch(Note.self, id: id)                            // "Shopping", and pinned.
+later.isPinned = true
+otherContext.insert(later)
+try await otherContext.save()
+
+// The note is titled "Shopping", and it's pinned.
 ```
 
-## Two people edit the same field
+## Edit the same property
 
-One has to win, and it is the later save. When both give the note a title, it has the second one. Between a device and a server, the device that
-is merging counts as the later one.
+The later save wins. If the title "Groceries" becomes "Groceries today" and then "My groceries", the note is titled "My
+groceries". Other properties still keep the changes from both sides.
 
-Only what conflicts is decided so. The rest of the note still has both sides' changes.
+This applies to text, numbers, dates, Boolean values, enums and optionals.
 
-## What each type does by default
+## Edit a nested value
 
-| Property | Before | First saves | Later saves | Result |
-|---|---|---|---|---|
-| `String`, `Int`, `Bool`, `Date`, an enum, an optional | `"Groceries"` | `"Groceries today"` | `"My groceries"` | `"My groceries"`, the later one |
-| `Set<String>` | home | adds food | replaces home with work | food, work |
-| `[String]` | Milk, Eggs, Bread | adds Tea at the end | adds Jam at the start | Jam, Milk, Eggs, Bread, Tea |
-| `[String: Int]` | milk 2 | adds eggs 3 | changes milk to 1 | milk 1, eggs 3 |
-| `[Step]`, where `Step` is `Identifiable` | Buy, Cook | ticks Buy | renames Buy to Buy food | Buy food, ticked |
-| a nested struct | Oslo, First Street | changes the city | changes the street | both changed |
-| `@Reference` | Jane | Ann | Bob | Bob, the one given last |
-| `@References` | fiction | adds classic | adds short | all three |
-| `@Asset` | a photo | another photo | leaves it | the first's photo |
+Structs merge property by property, at any depth. If one person changes the city of an address and another changes its
+street, the address has both changes.
 
-So a set and a dictionary merge by what each side added and took away, and a struct merges property by property, at any depth. Relationships
-never conflict with an edit of the note, as each is saved on its own.
+## Edit a set or dictionary
 
-## Merge a checklist
+Additions and removals from both sides are kept.
 
-Give the elements an id. Then each merges with its own other version, property by property, whatever is added around it:
+- **A set.** From "home", one person adds "food" and the other replaces "home" with "work". The set has "food" and
+  "work".
+- **A dictionary.** From milk 2, one person adds eggs 3 and the other changes milk to 1. The dictionary has milk 1 and
+  eggs 3.
+
+## Edit a checklist
+
+Give the items an id by conforming them to `Identifiable`. Each item then merges on its own, property by property:
 
 ```swift
 struct Step: Codable, Identifiable {
@@ -71,28 +67,59 @@ struct Note: Codable, Identifiable {
 }
 ```
 
-One person ticks "Buy" while another renames it to "Buy food" and adds "Eat". The note has "Buy food", ticked, then "Eat".
+One person checks off "Buy". Another renames it to "Buy food" and adds "Eat". The note has "Buy food", checked off,
+followed by "Eat".
 
 When one side deletes a step that the other edits, the later save decides, as for a whole note: a step it deletes is gone, and one it edits stays.
 
-If the steps are worth finding on their own, or many people edit them, make them values of their own and hold them with
-[`@References`](Relationships.md) instead.
+If you also want to find steps on their own, or expect many people to edit them, store them as separate values with
+[`@References`](Relationships.md).
 
-## Merge a list of plain values
+## Edit a list of text or numbers
 
-Elements without an id merge as the lines of a file do in Git. What each side adds is kept, and what either removes is gone,
-unless the other changed that very element:
+Elements without an id merge the way lines of a file do in Git. Starting from Milk, Eggs, Bread:
 
-| Milk, Eggs, Bread | First saves | Later saves | Result |
-|---|---|---|---|
-| Both add at the end | adds Tea | adds Jam | Milk, Eggs, Bread, Jam, Tea |
-| One removes, one changes another | removes Milk | Bread becomes Rye | Eggs, Rye |
-| Both change the same one | Eggs becomes 6 eggs | Eggs becomes 12 eggs | Milk, 12 eggs, Bread |
+- **Both add an item at the end.** One adds Tea and the other, later, adds Jam. The list is Milk, Eggs, Bread, Jam, Tea.
+- **They add at different places.** One adds Tea at the end and the other adds Jam at the start. The list is Jam, Milk,
+  Eggs, Bread, Tea.
+- **One removes an item and the other changes another.** One removes Milk and the other changes Bread to Rye. The list
+  is Eggs, Rye.
+- **Both change the same item.** One changes Eggs to 6 eggs and the other, later, to 12 eggs. The list is Milk, 12 eggs,
+  Bread.
 
-## Count without losing any
+## Change a relationship or a file
 
-By default the later number wins, which is wrong for a counter: two likes on two devices should make two. Make the number a type of
-its own, and say how it merges with `Mergeable`, from [swift-versioning](https://github.com/JonathanStorey/swift-versioning):
+A relationship merges separately from the note, so it never conflicts with an edit. See
+[Understand changes from two devices](Relationships.md#understand-changes-from-two-devices).
+
+An `@Asset` keeps the file from the side that changed it, or from the later save if both did. To combine the contents of
+two files, see [Merge a drawing](#merge-a-drawing).
+
+## Delete a note that someone else edits
+
+Between two contexts on one device, the later save decides:
+
+- **Edited, then deleted.** The note is deleted.
+- **Deleted, then edited.** The note is restored with the edit.
+
+Between a device and a server:
+
+- **Deleted here and edited on the server.** The note is deleted.
+- **Edited here and deleted on the server.** The note has the failure `deletedOnServer`, so that your app can ask the
+  user. Insert the note again to keep it, or delete it.
+
+## Customize how a type merges
+
+To choose your own behavior, define a type for the property and conform it to `Mergeable`. `Mergeable` is part of
+[swift-versioning](https://github.com/JonathanStorey/swift-versioning), so add that package's `Versioning` product to
+your target and import it.
+
+Implement `merging(with:from:)`. In it, `self` is the later version, `theirs` is the version saved first, and `base` is
+the version both started from.
+
+### Count likes from every device
+
+By default, the later of two numbers wins, which would lose likes. To add up the changes from both sides, use `.sum()`:
 
 ```swift
 import Versioning
@@ -111,13 +138,11 @@ struct Note: Codable, Identifiable {
 }
 ```
 
-From 10, one side adds 2 and the other 5, and the note has 17. It is stored as a plain number.
+Starting from 10, one side adds 2 and the other adds 5. The note has 17 likes.
 
-`self` is the version being saved, `theirs` the one already there, and `base` the one both were made from.
+### Merge text word by word
 
-## Merge text word by word
-
-The same way, two edits of one paragraph can both stay:
+To keep two people's edits to the same paragraph, use `.byWord(favoring:)`:
 
 ```swift
 struct Prose: RawRepresentable, Codable, Mergeable {
@@ -129,72 +154,52 @@ struct Prose: RawRepresentable, Codable, Mergeable {
 }
 ```
 
-| | |
-|---|---|
-| Before | Buy milk and eggs today |
-| First saves | Buy **oat** milk and eggs today |
-| Later saves | Buy milk and eggs **tomorrow** |
-| Result | Buy oat milk and eggs tomorrow |
+The text is "Buy milk and eggs today". One person changes it to "Buy **oat** milk and eggs today" and the other to "Buy
+milk and eggs **tomorrow**". The result is "Buy oat milk and eggs tomorrow".
 
-`favoring: .ours` has the later save win where both change the same word. It is no default, because a sentence made from two people's words can say what neither
-meant. Use it for long notes, and leave titles alone.
+With `favoring: .ours`, the later save wins when both change the same word. Word-by-word merging suits long text, where
+people tend to edit different parts. For a title, keep the default.
 
-Other strategies to give to `using:`
+### Merge a drawing
 
-| Strategy | Keeps |
-|---|---|
-| `.maximum()` | the larger, such as a high score or the last date something was read |
-| `.sum()` | both changes to a number, added |
-| `.trueWins()` | `true` if either is, such as "has been seen" |
-| `.union()` | every element of two sets that either side still has |
-| `.byWord()`, `.byElement()` | both sides' words, or elements |
-| `.default(favoring: .theirs)` | what this guide describes, with the earlier save winning instead |
-
-`.rawValue(_:)` puts any of them inside a `RawRepresentable` type. swift-versioning's README has them all. Nothing here is limited to them: the
-function is yours, and can compare the three versions as it likes.
-
-## Merge a drawing
-
-The file of an [`@Asset`](Context.md#keep-a-photo-with-a-note) merges as any property does: the side that changed it wins, and the later save if both did.
-A `Mergeable` type merges its content instead, from the files of all three versions:
+The contents of an [`@Asset`](Files.md) file merge too, when its type is `Mergeable`:
 
 ```swift
 struct Drawing: RawRepresentable, Codable, Mergeable {
     var rawValue: Data
 
     func merging(with theirs: Drawing, from base: Drawing) throws(MergeConflict) -> Drawing {
-        Drawing(rawValue: rawValue + theirs.rawValue.dropFirst(base.rawValue.count))        // Both sides' new strokes.
+        // Strokes are appended, so add the other side's new strokes to these.
+        Drawing(rawValue: rawValue + theirs.rawValue.dropFirst(base.rawValue.count))
     }
 }
 
 struct Note: Codable, Identifiable {
     var id: UUID = UUID()
     @Asset<Drawing> var drawing: URL?
-    @Asset<Prose> var story: URL?
 }
 ```
 
-`Prose` from [above](#merge-text-word-by-word) merges in a file as it does in a property. A plain `@Asset<String>` is replaced as a whole.
+If the other device's file hasn't arrived yet, the merge waits for it. To stop waiting, set `note.$drawing.url` to nil,
+then insert and save the note.
 
-A drawing changed on both devices waits for the other's file before it merges and uploads, so that no stroke is lost. Setting
-`note.$drawing.url` to nil ends the wait.
+### Choose another strategy
 
-## Delete what another edits
+These are the most useful strategies. Pass one to `merging(with:from:using:)`, inside `.rawValue(_:)` for a
+`RawRepresentable` type:
 
-Between two contexts, the later save decides here too:
+- **`.maximum()`** keeps the larger value, such as a high score or the date something was last read.
+- **`.sum()`** adds the changes from both sides.
+- **`.trueWins()`** is `true` if either side is, such as for "has been seen".
+- **`.union()`** keeps the additions of both sides of a set.
+- **`.byWord()`** and **`.byElement()`** merge text by words, and arrays by elements.
+- **`.default(favoring: .theirs)`** merges as described in this guide, except that the earlier save wins.
 
-- One edits the note and saves, then the other deletes it and saves. The note is gone.
-- One deletes the note and saves, then the other saves its edit. The note is back, so that no work is lost to a deletion its author never saw.
+You can also compare the three versions yourself and return any result. If your method throws `MergeConflict`, the later
+version is kept.
 
-With a server:
+## Handle a merge that isn't possible
 
-- Deleted here and edited there, it stays deleted.
-- Edited here and deleted there, the app is asked, by the failure `deletedOnServer`. Insert the note again to keep it, or delete it.
-
-## When a merge is not possible
-
-The rules above settle nearly everything, but two sides can each be right and make a value the type cannot read, such as when its `init(from:)` refuses the
-two together. Nothing is written over then. The row keeps both versions and a `Database.Failure` that says why, for the app to show and settle: see
+Occasionally, combining two valid changes gives a value that your type refuses to decode. Nothing is overwritten. Both
+versions are kept, and the note has a failure that your app can show and resolve. See
 [Handle a save that fails](Context.md#handle-a-save-that-fails).
-
-A `merging(with:from:)` that throws `MergeConflict` does not stop a save. The value being saved wins.

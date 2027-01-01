@@ -8,10 +8,10 @@ import Synchronization
 import Versioning
 
 extension Database {
-    /// What a ``SyncableServer`` works with: what to upload, where the last download ended, and a way to save what arrives.
+    /// A connection between a ``SyncableServer`` and its database.
     ///
-    /// Its work is done in the background, also for a server on the main actor. It does not keep the database alive, and throws
-    /// once that is gone.
+    /// Use it to get the changes to upload, and to save downloads and answers. It doesn't keep the database open, and its methods throw
+    /// once the database has been released.
     public actor Session {
         private weak var database: Database?
         /// The values whose last upload met a conflict, by type, each with the tag it had, as it is not handed out before another
@@ -45,18 +45,20 @@ extension Database {
 
         // MARK: What a server calls
 
-        /// The token saved last, where the next fetch starts, or nil to start from the beginning.
+        /// The token saved with the last download, or nil to download from the beginning.
         public var token: Data? {
             get throws { try open().fetchToken() }
         }
 
-        /// The changes to send, at most `limit` of them.
+        /// Returns the changes that are waiting to be uploaded.
         ///
-        /// Any sent before without an answer come first, as they were. The others come in an order that a server with foreign keys
-        /// can save them in: new and edited values, relationships, deleted relationships, then deleted values.
+        /// Save an answer to each one with ``transaction(_:)``. A change without an answer is returned again the next time, with the same
+        /// ``Upload/key``.
         ///
-        /// Answer each through ``transaction(_:)``. Until then it is handed out again. One that met a conflict waits for the next
-        /// fetch.
+        /// Inserted and edited values come first, followed by relationships, and then deletions, so a server with foreign keys can save them
+        /// in order. Uploads that were sent before without an answer come ahead of the others.
+        ///
+        /// - Parameter limit: The maximum number of changes to return, or nil for all of them.
         public func uploads(limit: Int? = nil) throws -> [Upload] {
             let database: Database = try open()
             return try database.fetchPending(limit: limit, excluding: conflicts).compactMap { (pending: (type: String, row: Row)) throws -> Upload? in
@@ -64,18 +66,27 @@ extension Database {
             }
         }
 
-        /// Whether the file a value's JSON names, `"<value>/<checksum>.asset.jpg"`, is here already, for a server that downloads files one at a time.
+        /// Returns whether the device already has a file.
         ///
-        ///     if try await !session.hasAsset(name) { files["scan"] = try await api.download(name) }
+        ///     if try await !session.hasAsset(name) { files["photo"] = try await api.download(name) }
+        ///
+        /// - Parameter name: The name of the file in the value's JSON, such as `"<value>/<checksum>.asset.jpg"`.
         public func hasAsset(_ name: String) throws -> Bool {
             guard let directory: URL = try open().assetsDirectory, name.isAssetPath else { return false }
             return FileManager.default.fileExists(atPath: directory.appending(path: name).path(percentEncoded: false))
         }
 
-        /// Saves what `body` gives the batch, in one transaction, or none of it when anything throws.
+        /// Saves downloads, answers and a token together.
         ///
-        /// It throws only what `body` does, a database error, such as a full disk, or for a type that no value can have, such as an
-        /// empty one. A record that is wrong in itself is saved as a ``Failure`` on its row.
+        ///     try await session.transaction { (batch: inout Database.Batch) throws -> Void in
+        ///         batch.insert(json: json, type: "Book", id: id, tag: etag)
+        ///         batch.insert(token: token)
+        ///     }
+        ///
+        /// If the closure throws, or the database can't be written, nothing is saved. A problem with a single record doesn't throw. It's kept
+        /// as a ``Failure`` of that value.
+        ///
+        /// - Parameter body: A closure that adds changes to the batch.
         public func transaction(_ body: @Sendable (inout Batch) throws -> Void) throws {
             var batch: Batch = Batch()
             try body(&batch)
@@ -189,16 +200,19 @@ extension Database {
 }
 
 extension Database.Context {
-    /// Syncs the database with the server it was opened with: downloads what changed there, merges, and uploads what changed here.
+    /// Syncs the database with its server.
     ///
+    ///     try await context.save()
     ///     try await context.sync()
     ///
-    /// Only what was saved is uploaded, so save this context first. A call made while another runs waits for it, then syncs again
-    /// for whatever was saved since, once for all who wait.
+    /// This downloads changes, merges them and uploads what changed on this device. Only saved changes are uploaded. If a sync is already
+    /// in progress, this method waits for it and then syncs again.
     ///
-    /// A value changed both here and there is merged by the rules of its type, so it uploads once a context that has used the type
-    /// syncs or saves. Until then it waits, and is read merged all the same.
-    /// - Throws: The server's error, such as one of the network, or a database error. Nothing is lost, and the next call continues.
+    /// Sync from a context that uses your app's types, such as the ``Database/mainContext``, so that values changed on both sides can be
+    /// merged and uploaded.
+    ///
+    /// - Throws: The server's error, such as when there's no network connection, or a ``DatabaseError``. Nothing is lost, and the next sync
+    ///   continues from there.
     public func sync() async throws {
         // The session keeps neither the database nor its main context alive.
         let database: Database = container

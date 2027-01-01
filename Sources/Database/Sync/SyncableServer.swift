@@ -1,4 +1,4 @@
-/// A service that keeps a ``Database``'s values in sync across devices, such as CloudKit or a REST API.
+/// A type that syncs a database with a backend, such as CloudKit or a REST service.
 ///
 ///     struct BookServer: SyncableServer {
 ///         func fetchChanges(_ session: Database.Session) async throws {
@@ -14,37 +14,40 @@
 ///         func sendChanges(_ session: Database.Session) async throws {
 ///             for upload: Database.Upload in try await session.uploads(limit: 50) {
 ///                 let answer: Database.Upload.Answer = try await api.send(upload)
-///                 try await session.transaction { (batch: inout Database.Batch) throws -> Void in
-///                     batch.insert(answer, for: upload)
-///                 }
+///                 try await session.transaction { $0.insert(answer, for: upload) }
 ///             }
 ///         }
 ///     }
 ///
+/// Open the database with your server, then sync from a context:
+///
 ///     let database: Database = try Database(at: url, server: BookServer())
 ///     try await database.mainContext.sync()
 ///
-/// The server only moves values over the network. The database merges them, decides what to send and when to send it again,
-/// and calls one function here at a time. An error any of them throws ends that ``Database/Context/sync()``, which throws it, and
-/// loses nothing: whatever was not answered is sent again by the next one.
+/// Your server only transfers data. The database decides what to send, merges what arrives and keeps track of what the server has.
+/// It calls one of these methods at a time.
+///
+/// If a method throws, ``Database/Context/sync()`` stops and throws the same error. Nothing is lost, and the next sync sends
+/// whatever wasn't answered.
 public protocol SyncableServer: Sendable {
-    /// What tells this server from any other, which the database keeps with its token. Opened with a server of another name, it
-    /// forgets every tag and token, so all its values sync with the new one from the start.
+    /// A name that identifies the server.
     ///
-    /// The name of the type by default, so renaming the type makes it another server. Give one that serves several places a
-    /// name for each, such as `"BookServer staging"`.
+    /// If you open a database with a server of another name, every value is synced with the new server from the beginning. The default
+    /// is the name of the type. If one type connects to several places, give each its own name, such as `"BookServer staging"`.
     var name: String { get }
 
-    /// Called once, when the database opens, and again by the next ``Database/Context/sync()`` if it threw. Does nothing by default.
+    /// Prepares the server when the database opens.
     ///
-    /// A server that syncs by itself, such as one with a `CKSyncEngine`, keeps `session` and uses it at any time.
+    /// Implement this method if your server syncs on its own, for example with `CKSyncEngine`, and keep the session for later use. If it
+    /// throws, the next ``Database/Context/sync()`` calls it again. The default implementation does nothing.
     func start(_ session: Database.Session) async throws
 
-    /// Downloads every change since `session.token`, with the token that follows them.
+    /// Downloads the changes made since `session.token`, and saves them with the new token.
     func fetchChanges(_ session: Database.Session) async throws
 
-    /// Sends what `session.uploads(limit:)` returns, and gives the answers back. The database calls it again while more waits, so
-    /// one page is enough.
+    /// Uploads changes from `session.uploads(limit:)`, and saves the server's answers.
+    ///
+    /// You can send a limited number at a time. The database calls this method again until nothing is left.
     func sendChanges(_ session: Database.Session) async throws
 }
 

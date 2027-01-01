@@ -9,51 +9,50 @@ import Synchronization
 import Versioning
 
 extension Database {
-    /// A scratchpad of uncommitted changes to a database, as SwiftData's `ModelContext` is to its container.
+    /// An in-memory workspace where you read and change the values of a database.
     ///
     ///     let context: Database.Context = database.mainContext
     ///     context.insert(note)
-    ///     let read: Note? = context.fetch(Note.self, id: note.id)
+    ///     let notes: [Note] = context.fetch(Note.self, sortedBy: [SortDescriptor(\.title)])
     ///     try await context.save()
     ///
-    /// A context keeps its changes as drafts, rows of the same shape as the database's, one table per type, in a
-    /// private database in memory, until ``save(isolation:)`` merges them all into the container in one transaction. The
-    /// container's last commit is read under them through its file, attached read-only to the drafts, so a context
-    /// never writes the container before it saves and never waits on its writer to read, and one query reads both.
+    /// Changes are kept in memory as drafts until you save, and everything you fetch from the context includes them. A save writes all
+    /// of the drafts, or none if something fails. To discard them, call ``rollback()``.
     ///
-    /// An app's draft holds its value in `ours`, or ``Database/Row/tombstone`` for a deletion, and in `base` the
-    /// container's value it was made from, read when the app first inserted or deleted that id here; nil when the
-    /// container had none. A server's changes need no context: they are saved as they arrive, by ``Database/Session/transaction(_:)``.
+    /// ## Use a context in views
     ///
-    /// A context learns each type the app uses in it, as only a call that names a type can tell of it. Its save lends the
-    /// database what it learned.
-    ///
-    /// Like `ModelContext`, a context made with ``init(_:)`` keeps its database alive, while the
-    /// ``Database/mainContext`` does not: keep the database itself for as long as its main context is used.
-    ///
-    /// The context is `Observable`, so a SwiftUI view that reads through it in its `body` shows the latest saved data with the app's own
-    /// edits on top. A save tells what it changed, from any context, a server's included, and only what read that is told, in every context, on
-    /// the main thread. In the main context its drafts first merge with what was saved, as ``save(isolation:)`` would merge them. Before a save, an edit tells only what read that value by its id, as ``fetch(_:id:)`` does, through a
-    /// relationship, or in a list, which takes the edited value in without running its query again wherever it can. A value or relationship
-    /// more or less tells counts too. Another process's save, such as an app extension's, tells as one here does, on Apple's platforms.
+    /// Put the ``Database/mainContext`` in the environment of your views. A context is `Observable`, so a view that reads through it in
+    /// its `body` updates when something it read changes, including unsaved edits and changes from other contexts or a server:
     ///
     ///     @Environment(Database.Context.self) private var context
     ///
     ///     var body: some View {
-    ///         let notes: [Note] = context.fetch(Note.self)
-    ///         List(notes) { (note: Note) in Text(note.title) }
+    ///         List(context.fetch(Note.self)) { (note: Note) in Text(note.title) }
     ///     }
     ///
-    /// Any other context's drafts hold still until it saves, which merges them, so background work is never changed midway.
+    /// When another context saves, the main context merges what was saved into its own drafts.
+    ///
+    /// ## Use a context for separate work
+    ///
+    /// Create another context for work with its own set of changes, such as a background import or a sheet that the user can cancel:
+    ///
+    ///     let background: Database.Context = Database.Context(database)
+    ///
+    /// Its drafts are private until it saves. A context that you create keeps its database open. The main context doesn't, so keep a
+    /// reference to the ``Database`` itself.
+    ///
+    /// ## Handle errors
+    ///
+    /// Only ``save(isolation:)`` and ``sync()`` can throw. A mistake in code, such as a predicate that the database can't run, stops
+    /// the app with an explanation.
     public final class Context: Observable, Sendable {
-        /// The database the context commits to, as SwiftData's `ModelContext.container`. It makes another context where only this one is at hand,
-        /// as in a view, whose drafts are then its own until they are saved:
+        /// The database that the context belongs to.
+        ///
+        /// Use it to create another context where you only have this one, such as in a view:
         ///
         ///     .sheet(isPresented: $isAdding) { NoteSheet(database: context.container) }
-        ///
-        /// Unowned: a database owns its main context, so a strong reference back would be a cycle. A context made
-        /// with ``init(_:)`` keeps its container alive through `owner` instead.
         public var container: Database {
+            // Unowned, as a database owns its main context. A context made with `init(_:)` keeps it alive through `owner`.
             precondition(!isOutliving.load(ordering: .acquiring), "The database of this mainContext is gone. Keep the Database for as long as its mainContext is used, such as in a property of the app.")
             return unowned
         }
@@ -92,10 +91,13 @@ extension Database {
         /// As ``saved``, what a count of all track: how many values and relationships there are, whatever an edit makes of one.
         var count: Void { registrar.access(self, keyPath: \.count) }
 
-        /// A new, empty context for `container`, separate from its ``Database/mainContext``, as
-        /// `ModelContext(container)` is: it keeps `container` alive for as long as the context lives.
+        /// Creates a context with its own drafts.
         ///
         ///     let background: Database.Context = Database.Context(database)
+        ///
+        /// The context keeps the database open for as long as the context exists.
+        ///
+        /// - Parameter container: The database to read from and save to.
         public convenience init(_ container: Database) {
             self.init(container, owner: container)
         }
@@ -136,14 +138,12 @@ extension Database {
         }
     }
 
-    /// The database's own context: the same context on every access, as `ModelContainer.mainContext` is.
+    /// The context for your app's views.
     ///
-    ///     let context: Database.Context = database.mainContext
+    ///     NoteList().environment(database.mainContext)
     ///
-    /// The database owns it, and it does not keep the database alive, so `try Database().mainContext` is a context
-    /// whose database is already gone, and using it traps. Keep the database, as an app does for its whole launch;
-    /// for a context that keeps its own database alive, such as in a test or background work, use
-    /// ``Context/init(_:)``.
+    /// This is the same context each time. It doesn't keep the database open, so keep a reference to the database for as long as you
+    /// use its main context. For background work or tests, create a context with ``Context/init(_:)``.
     public var mainContext: Context {
         main.withLock { (main: inout Context?) -> Context in
             if let main { return main }
@@ -175,37 +175,32 @@ extension Database.Context {
 
     // MARK: Saving
 
-    /// Whether anything waits in the context for ``save(isolation:)``, as `ModelContext.hasChanges` is.
+    /// Whether the context has unsaved changes.
     ///
-    ///     if context.hasChanges { try await context.save() }
+    ///     Button("Save") { context.save() }.disabled(!context.hasChanges)
     ///
-    /// An insert that leaves the value as it was saved does not count, nor does one that puts it back. A save that throws keeps all that
-    /// waits. A view that reads it updates as it turns true or false. While another thread saves this context, this waits for it.
+    /// An edit that restores the saved value doesn't count as a change.
     public var hasChanges: Bool {
         saved
         registrar.access(self, keyPath: \.hasChanges)
         return drafts.connection.withLock { (drafts: inout Database.Connection) -> Bool in !drafts.changed.isEmpty }
     }
 
-    /// Merges every draft waiting in the context into its container in one transaction, then clears them.
-    /// Saving a context with nothing waiting does nothing.
+    /// Saves every draft in the context.
     ///
     ///     try await context.save()
     ///
-    /// An app's draft is merged over the container's row from its `base`, the draft winning each conflict, so an edit
-    /// made here and a change that reached the container since, such as a download, both survive; a draft that
-    /// changes nothing writes nothing. A merge that a server's change left waiting for a type this context has used is written too.
-    /// What was written then merges into the main context's drafts, and what reads it updates in every context.
+    /// Each draft is merged with what was saved since you started editing, so changes made elsewhere are kept. Where both changed the
+    /// same property, this context's change wins. If nothing needs saving, this method does nothing.
     ///
-    /// The save is all or nothing: if any draft fails, nothing is written, the error is thrown, and every draft still
-    /// waits, with its ``failure(of:id:)`` updated to say why, so the caller can retry or drop the context. An app's draft whose merge fails, such as one the
-    /// app could not read back, is stamped with the ``Database/Failure``, for the app to resolve by inserting or
-    /// deleting again.
+    /// If another save is in progress, this method waits for it without blocking the thread. The save itself runs on the current actor,
+    /// so give a large import its own context away from the main actor.
     ///
-    /// While another save is under way, in this process or another, this waits for as long as that takes, and lets the thread go on: views stay
-    /// alive, and what the user types meanwhile is a draft that is saved too. The save itself runs where it is called, so a large import belongs in a
-    /// context of its own, off the main actor. ``save(onCompletion:)`` does the same from code that is not `async`.
-    /// - Throws: `CancellationError` once its task is cancelled while it waits. Every draft then still waits.
+    /// If the save fails, nothing is written and every draft is kept, so you can try again.
+    ///
+    /// - Throws: A ``Database/Failure`` if a value can't be saved. Find the value with ``failures(of:)``, then insert or delete it to
+    ///   resolve the failure. A ``DatabaseError`` if the database can't be written. `CancellationError` if the task is canceled while it
+    ///   waits.
     public func save(isolation: isolated (any Actor)? = #isolation) async throws {
         while true {
             do { return try save(timeout: 0) } catch let error as DatabaseError where error.code & 0xFF == SQLITE_BUSY {
@@ -214,16 +209,18 @@ extension Database.Context {
         }
     }
 
-    /// Saves as `try await save()` does, from code that is not `async`, such as a button's action, and calls `onCompletion` once it is done.
+    /// Saves every draft in the context, from code that isn't `async`.
     ///
     ///     Button("Save") { context.save() }
     ///
     ///     context.save { (result: Result<Void, any Error>) in
-    ///         if case .failure(let error) = result { message = error.localizedDescription }
+    ///         if case .failure = result { isShowingError = true }
     ///     }
     ///
-    /// With no other save under way, it has saved, and called `onCompletion`, by the time it returns. After a failure every draft still waits,
-    /// and ``hasChanges`` stays true.
+    /// If no other save is in progress, the save is complete when this method returns. Otherwise, it finishes later. If it fails, every
+    /// draft is kept and ``hasChanges`` stays `true`.
+    ///
+    /// - Parameter onCompletion: A closure that receives the result of the save.
     @MainActor public func save(onCompletion: (@MainActor (Result<Void, any Error>) -> Void)? = nil) {
         Task.immediate {
             do {
@@ -249,9 +246,7 @@ extension Database.Context {
         try container.save(self, timeout: timeout, changing: &changed)
     }
 
-    /// Drops every draft waiting in the context, as `ModelContext.rollback()` does, and what showed one updates.
-    ///
-    /// The drafts are in memory, so this never reads the file.
+    /// Discards every unsaved change, including deletions.
     public func rollback() {
         let (changed, hadChanges): (Database.Changes, Bool) = drafts.connection.withLock { (drafts: inout Database.Connection) -> (Database.Changes, Bool) in
             var changed: Database.Changes = Database.Changes()
@@ -352,25 +347,15 @@ extension Database.Context {
 
     // MARK: The app's changes
 
-    /// Keeps `value` as a draft, to merge into the container on ``save(isolation:)``, replacing any draft with its id.
+    /// Inserts a value, or replaces the value that has the same id.
     ///
     ///     context.insert(note)
     ///
-    /// The first insert or delete of an id here reads the container's value for it and keeps it as the draft's
-    /// `base`, so saving knows what the app changed. That read only reads, from the container's last commit through
-    /// its file attached read-only, so it never writes and never waits on a sync's transaction on another thread; a
-    /// merge the server left waiting there is settled in memory first, so the draft starts from what ``fetch(_:id:)``
-    /// shows. Later inserts change only the draft's value. Over a failure a save stamped on the draft, an insert is
-    /// the app's answer to it: the draft is made from the container's value again, so the app's choice saves.
+    /// The value is a draft until you save. Inserting replaces every property, so fetch the latest version before you edit a value
+    /// you've kept for a while.
     ///
-    /// Inserting a value deleted here makes it anew, as if the deletion had been saved first: it has only the relationships made
-    /// since. To take a deletion back instead, use ``rollback()``.
-    ///
-    /// A value fetched before the first insert carries no revision. Inserting it replaces all its
-    /// encoded fields, including changes another context committed between that fetch and insert.
-    ///
-    /// It never throws, as SwiftData's does not: it writes only the drafts, in memory. A value or id that cannot
-    /// encode, a type with no schema, or a failing container is a programmer error and traps.
+    /// Inserting a value that you deleted creates it again, without its previous relationships. To undo the deletion instead, call
+    /// ``rollback()``.
     public func insert<T: Codable & Identifiable>(_ value: T) where T.ID: Encodable {
         precondition(container.isOpen, "The database is closed.")
         let (id, ours): Encoded = encode(value, using: learn(T.self))
@@ -380,9 +365,11 @@ extension Database.Context {
         }
     }
 
-    /// Keeps each of `values` as a draft, in order, as ``insert(_:)`` keeps one, but faster: they are written together.
+    /// Inserts several values, or replaces those that have the same ids.
     ///
     ///     context.insert(notes)
+    ///
+    /// This is faster than inserting the values one at a time.
     public func insert<T: Codable & Identifiable>(_ values: [T]) where T.ID: Encodable {
         precondition(container.isOpen, "The database is closed.")
         guard !values.isEmpty else { return }
@@ -423,18 +410,14 @@ extension Database.Context {
         }
     }
 
-    /// Keeps the deletion of the value of `type` with `id` as a draft, a ``Database/Row/tombstone``, to merge into the
-    /// container on ``save(isolation:)``, as ``insert(_:)`` keeps a value.
+    /// Deletes the value with an id.
     ///
     ///     context.delete(Note.self, id: note.id)
     ///
-    /// The value's relationships end with it, and each value a ``DeleteRule/cascade`` property refers to is deleted too, as ``fetch(_:id:)``
-    /// shows from then on. A ``DeleteRule/deleteOrphans`` property waits for the save.
+    /// The value and its relationships disappear from this context right away, and from the database when you save. Depending on the
+    /// ``DeleteRule`` of its relationships, related values are deleted too. Until you save, ``rollback()`` restores all of them.
     ///
-    /// A deletion stays one, whatever another context or a sync saves meanwhile. ``rollback()`` takes it back.
-    ///
-    /// Deleting what the container does not have saves as nothing, as does deleting a value inserted here and never
-    /// saved. It never throws, as ``insert(_:)`` does not, and traps as it does.
+    /// If there's no value with this id, this method does nothing.
     public func delete<T: Codable & Identifiable>(_ type: T.Type, id: T.ID) where T.ID: Encodable {
         precondition(container.isOpen, "The database is closed.")
         let key: Database.Row.ID = Database.Row.ID(key: id, of: type)
@@ -448,22 +431,11 @@ extension Database.Context {
         }
     }
 
-    /// The value of `type` with `id` as the app sees it through this context: its draft when it has one, otherwise
-    /// the container's, or nil when absent, deleted, undecodable, or decoded with a different ID.
+    /// Returns the value with an id, or nil if there isn't one.
     ///
     ///     let note: Note? = context.fetch(Note.self, id: id)
     ///
-    /// The container's row is read as ``insert(_:)`` reads it, from its last commit without waiting or writing, and
-    /// settled as `type` in memory.
-    ///
-    /// Fetching never checks out a record. Once inserted or deleted, that ID shows only its draft
-    /// until save or rollback. Other IDs continue to follow the container's latest commit.
-    ///
-    /// A view that calls it in its `body` updates as the value is inserted or deleted here, before any save, even one that
-    /// was nil.
-    ///
-    /// A type with no schema, or an id that cannot encode, is a programmer error and traps. So does a file
-    /// that cannot be read, as it does for ``insert(_:)``.
+    /// The result includes unsaved changes made in this context. It's also nil if the value was deleted or can't be decoded as `type`.
     public func fetch<T: Codable & Identifiable>(_ type: T.Type, id: T.ID) -> T? where T.ID: Encodable {
         read { () throws -> T? in
             let key: Database.Row.ID = Database.Row.ID(key: id, of: type)
@@ -495,19 +467,14 @@ extension Database.Context {
         return value
     }
 
-    /// Why the value of `type` with `id` is stuck, as the app sees it through this context, or nil when it is not: the
-    /// failure a save stamped on its draft, or for one with no draft the container's, such as ``Database/Failure/deletedOnServer``
-    /// after the server deleted a value edited here, or a refusal of its upload.
+    /// Returns the reason that a value can't be saved or synced, or nil if there's no problem.
     ///
-    ///     if let failure: Database.Failure = context.failure(of: Note.self, id: note.id) { /* show it beside the note */ }
+    ///     if let failure: Database.Failure = context.failure(of: Note.self, id: note.id) {
+    ///         // Show a message beside the note.
+    ///     }
     ///
-    /// The app resolves one by inserting or deleting the value again, changed or as it is, which saves its choice, and it is stuck no longer
-    /// from then on: a refused value is sent again, and stuck again only if the server refuses it once more. The container's row is
-    /// read as ``fetch(_:id:)`` reads it, from its last commit, with a merge the server left waiting settled in
-    /// memory, so a merge that would fail shows its failure before anything saves it.
-    ///
-    /// A type with no schema, or an id that cannot encode, is a programmer error and traps. So does a file
-    /// that cannot be read, as it does for ``insert(_:)``.
+    /// To resolve a failure, insert the value again, changed or as it is, or delete it. If a server refused the value, it's sent again
+    /// after you save.
     public func failure<T: Codable & Identifiable>(of type: T.Type, id: T.ID) -> Database.Failure? where T.ID: Encodable {
         read { () throws -> Database.Failure? in
             let key: Database.Row.ID = Database.Row.ID(key: id, of: type)
@@ -523,18 +490,13 @@ extension Database.Context {
         return try drafts.fetch(id: key, in: schema.table, of: "container")?.resolve(as: type, using: schema, in: drafts.assetsDirectory).row.failure
     }
 
-    /// Why each stuck value of `type` is stuck, keyed by its id, as ``failure(of:id:)`` tells of one: empty when none is.
+    /// Returns the values of a type that can't be saved or synced, with the reason for each.
     ///
-    ///     for (id, failure): (Note.ID, Database.Failure) in context.failures(of: Note.self) { /* list it */ }
+    ///     for (id, failure): (Note.ID, Database.Failure) in context.failures(of: Note.self) {
+    ///         // List the note with its failure.
+    ///     }
     ///
-    /// After ``save(isolation:)`` throws a ``Database/Failure``, this names the draft that failed. It also holds what is stuck in
-    /// the container, such as a refused upload. A value with an id that is not a `T.ID`, as only a server can send, is
-    /// left out, since no fetch could name it.
-    ///
-    /// It reads the container's last commit, without waiting on a save, and decodes every value of `type`, as only the type
-    /// tells what its own `init(from:)` refuses. So call it to show what is stuck rather than beside every value.
-    ///
-    /// It traps as ``failure(of:id:)`` does.
+    /// This method checks every value of the type. To show the failure of a single value, use ``failure(of:id:)``.
     public func failures<T: Codable & Identifiable>(of type: T.Type) -> [T.ID: Database.Failure] where T.ID: Codable {
         read { () throws -> [T.ID: Database.Failure] in
             let found: [Database.Row.ID: Database.Failure] = try drafts.connection.withLock { (drafts: inout Database.Connection) throws -> [Database.Row.ID: Database.Failure] in

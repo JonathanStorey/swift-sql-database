@@ -1,4 +1,4 @@
-/// What deleting a value does to the values a ``Reference`` or ``References`` property of it refers to.
+/// What happens to related values when the value that refers to them is deleted.
 ///
 ///     struct Author: Codable, Identifiable {
 ///         var id: UUID = UUID()
@@ -11,26 +11,24 @@
 ///         @References(deleteRule: .deleteOrphans) var tags: [Tag]
 ///     }
 ///
-///     context.delete(Author.self, id: ann.id)
-///     context.fetch(Book.self)                    // Her books are gone.
-///     try await context.save()                    // So is each tag that only they had.
+///     context.delete(Author.self, id: ann.id)     // Deletes her books too.
+///     try await context.save()                    // Deletes the tags that only her books used.
 ///
-/// Whatever the rule, every relationship of a deleted value ends with it, at once. ``Database/Context/rollback()`` brings all of it
-/// back until ``Database/Context/save(isolation:)``, which saves all of it or nothing.
+/// The deleted value's relationships always end with it, whatever the rule. Until you save, ``Database/Context/rollback()``
+/// restores everything.
 ///
-/// Only the device that deletes a value runs its rules, and what they delete syncs as any deletion does. A deletion that arrives from
-/// a server runs none, so a book another device gave the author meanwhile stays, without an author.
+/// A rule runs only on the device where the value is deleted. The deletions it makes sync like any other.
 public enum DeleteRule: String, Sendable {
-    /// The values stay, and no longer refer to the deleted one.
+    /// Keep the related values.
     case nullify
-    /// The values are deleted too, at once, each by its own rules.
+    /// Delete the related values too, and apply their own delete rules.
     ///
-    /// Only for values that belong to one other: the type referred to has a `@Reference(from:)` that names the property. The
-    /// first use of the type traps when it has none. Taking a value out of the property deletes nothing.
+    /// The related type needs a `@Reference(from:)` property that names this one, because each value must belong to a single owner.
+    /// Removing a value from the property doesn't delete it.
     case cascade
-    /// Each value that nothing else refers to is deleted as the context saves, by its own rules.
+    /// Delete each related value that nothing else refers to, and apply its own delete rules.
     ///
-    /// Taking a value out of the property, or putting another in its place, does the same. What a save leaves is what counts, so a
-    /// tag moved from one book to another in one save stays. A value's own one-sided relationships do not keep it.
+    /// This also applies when you remove or replace a value in the property. Orphans are found when the context saves, so a value
+    /// that you move from one owner to another is kept.
     case deleteOrphans
 }

@@ -19,8 +19,8 @@ BENCHMARK_MEMORY=1 swift test -c release -Xswiftc -enable-testing --filter strea
 
 CI runs all four on Linux, the last three on one release build.
 
-An app that Xcode builds for release can crash where no other build does, as its linker merges functions that are the same. Run the tests
-so on a Mac before a release. The two skipped read the messages of traps, which an optimized build leaves out:
+Before a release, also run the tests on a Mac with the linker settings Xcode uses for a release build, which merge identical functions.
+The two skipped tests read the messages of traps, which an optimized build leaves out:
 
 ```sh
 swift test -c release -Xswiftc -enable-testing -Xlinker -deduplicate --skip TrapTests --skip twoTypesOfOneNameCannotBeStored
@@ -36,9 +36,8 @@ swift test -c release -Xswiftc -enable-testing -Xlinker -deduplicate --skip Trap
 
 ## Benchmarks and the comparison with the base branch
 
-CI gives each run a different machine. Two runs of one commit differed by up to 2.7× on single-row file saves and 2× on
-merges, so no time is comparable with a time from another run, and no baseline is committed. Instead, CI measures the
-base branch and this branch one after the other on one machine:
+CI gives each run a different machine, so a time can't be compared with one from another run, and no baseline is
+committed. Instead, CI measures the base branch and this branch one after the other on one machine:
 
 1. The base branch's library is built with this branch's `Tests` folder.
 2. The base and this branch run in turn, twice each: base, this branch, base, this branch. Each run records into its
@@ -56,12 +55,10 @@ measurements print without a comparison.
 BENCHMARK Person JSONBDecoder: 1917 ns, 0.39× reference, baseline 0.38× reference, +3%
 ```
 
-In a release build a measurement worse than the base by more than its tolerance records an issue, so the run fails. A
-debug build prints and passes. Unchanged code compared this way on a shared machine still moved single measurements
-by up to 63%, so tolerances catch large regressions only: 50% unless the code names another, file writes 80%, the
-second fetch that builds an index 100%. A change of a few percent,
-such as an encoder 20% slower, needs a quiet machine and the printed numbers. On CI's shared runners identical code moved
-by up to 110%, so CI only prints the comparison and never fails on it; speed is judged on a quiet machine.
+In a release build, a measurement that is worse than the base by more than its tolerance records an issue, so the run
+fails. A debug build prints and passes. The tolerance is 50% unless the code names another. It catches large regressions
+only, because times vary widely on a shared machine. To judge a change of a few percent, compare the printed numbers on a
+quiet machine. CI prints the comparison and never fails on it.
 
 The save memory benchmark has its own absolute limit and runs on this branch only.
 

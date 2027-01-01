@@ -1,7 +1,7 @@
 import Database
 public import SwiftUI
 
-/// A value in a view, read and written through the ``Database/Context`` in the environment.
+/// A property wrapper that shows and edits a value in a view.
 ///
 ///     struct NoteEditor: View {
 ///         @Record var note: Note
@@ -14,19 +14,23 @@ public import SwiftUI
 ///
 ///     NoteEditor(note: note).environment(database.mainContext)
 ///
-/// The view is given a plain value, and shows what the context has for its id now, however old the copy it was given is. It updates as
-/// that value changes, whether by an edit here, a save in another context, another device or a rollback. A change is a draft, as one
-/// made by `context.insert(_:)` is, until the context saves.
+/// Pass a plain value to the view. The wrapper reads the current version from the `Database.Context` in the environment, and the view
+/// updates when it changes. Each edit is a draft until the context saves.
 ///
-/// Its relationships are live as well, at any depth, and each is fetched when it is read, so a view loads only what it shows:
+/// Insert a new value into the context before you edit it. Changes to a value that isn't in the context are ignored.
 ///
-///     if let author: Author = note.author { AuthorEditor(author: author) }
-///     ForEach(note.tags) { (tag: Tag) in Text(tag.name) }
+/// ## Get bindings and records
 ///
-/// Each reading of `note.tags` fetches them, so keep them in a constant to use them twice, and count them by
-/// `context.fetchCount(note.tags)`, which decodes none. They stay read-only, and `$` is what edits them. `$note.author` is a record too, or nil
-/// when there is no author, and setting it to nil unlinks the one there is. `$note.tags` is a ``Collection`` of records, to edit each tag,
-/// or to add and remove some:
+/// The projected value gives you what each kind of property needs:
+///
+///     $note.title     // Binding<String>, for a stored property
+///     $note.author    // Record<Author>?, for a @Reference
+///     $note.tags      // Record<Tag>.Collection, for a @References
+///
+/// ## Show and edit related values
+///
+/// Related values are loaded when `body` reads them, at any depth, so you don't need to include them in a fetch. Each read fetches them
+/// again, so store them in a constant to use them more than once.
 ///
 ///     if let $author = $note.author {
 ///         TextField("Name", text: $author.name)
@@ -34,22 +38,16 @@ public import SwiftUI
 ///     }
 ///     ForEach($note.tags) { $tag in TextField("Tag", text: $tag.name) }
 ///
-/// What `$` gives depends on the property:
+/// ## Accept a relationship
 ///
-///     $note.title     // Binding<String>, as the note stores it
-///     $note.author    // Record<Author>?, a @Reference
-///     $note.tags      // Record<Tag>.Collection, a @References
-///
-/// A view that does not know the note takes an optional, and is given the `@Reference`. It is what that refers to now, and setting it links
-/// another or none:
+/// For a view that edits a related value without knowing its owner, declare an optional and pass it the `@Reference` property:
 ///
 ///     struct AuthorSection: View {
 ///         @Record var author: Author?
 ///
 ///         var body: some View {
-///             if $author != nil {
+///             if let $author = Record($author) {
 ///                 TextField("Name", text: $author.name)
-///                 Button("Remove") { author = nil }
 ///             } else {
 ///                 Button("Add") { author = Author() }
 ///             }
@@ -58,13 +56,8 @@ public import SwiftUI
 ///
 ///     AuthorSection(author: note.author)
 ///
-/// `$author.name` traps when there is no author, so check first, or have the compiler ask for it: `if let $author = Record($author)`.
-///
-/// Give it the property itself, as `context.fetch(_:)` takes one. With anything else, such as nil, an author fetched before or
-/// `note.author?.city`, it traps, as nothing says whose author it is.
-///
-/// Insert a value before a view edits it. A change to one the context does not have, never inserted or deleted since, is ignored, so a
-/// last keystroke cannot bring a deleted value back. The view then shows the copy it was given.
+/// Setting the property relates another value, or none. Pass the property itself. Any other value, such as nil or an author that you
+/// fetched separately, stops the app with an explanation.
 @propertyWrapper @dynamicMemberLookup
 public struct Record<Value>: DynamicProperty {
     @Environment(Database.Context.self) private var environment
@@ -79,18 +72,22 @@ public struct Record<Value>: DynamicProperty {
     /// How it is read and written: a type, and no closure, for the same reason.
     private let source: any Source<Value>.Type
 
-    /// The value with the id of `wrappedValue`. Swift's own initializer of a view calls it: `NoteEditor(note: note)`.
+    /// Creates a record of a value that's in the context.
+    ///
+    /// The view's memberwise initializer calls this for you, as in `NoteEditor(note: note)`.
     public init(wrappedValue: Value) where Value: Codable & Identifiable, Value.ID: Codable { self.init(wrappedValue, in: nil) }
 
-    /// What `reference` refers to, a `@Reference` such as `note.author`. Swift's own initializer of a view calls it:
-    /// `AuthorSection(author: note.author)`. It traps when given anything else.
+    /// Creates a record of whatever a `@Reference` property refers to.
     ///
-    /// Nothing keeps `reference`. It is `@escaping` only because Swift 6.2 crashes as it compiles a view with one that is not.
+    /// The view's memberwise initializer calls this for you, as in `AuthorSection(author: note.author)`.
     public init<Target: Codable & Identifiable>(wrappedValue reference: @autoclosure @escaping () -> Target?) where Value == Target?, Target.ID: Codable {
+        // Nothing keeps `reference`. Swift 6.2 crashes as it compiles a view unless it is `@escaping`.
         self.init(reference, in: nil)
     }
 
-    /// `record` itself. Swift calls it for a closure's `$tag`, as in `ForEach($note.tags) { $tag in … }`.
+    /// Creates a record from another record.
+    ///
+    /// Swift calls this for a closure such as `ForEach($note.tags) { $tag in … }`.
     public init(projectedValue record: Record<Value>) { self = record }
 
     init(_ value: Value, in context: Database.Context?) where Value: Codable & Identifiable, Value.ID: Codable {
@@ -107,13 +104,13 @@ public struct Record<Value>: DynamicProperty {
         source = Referred<Target>.self
     }
 
-    /// The value as the context has it now.
+    /// The current value. Setting it inserts the new value into the context.
     public var wrappedValue: Value {
         get { source.value(of: self) }
         nonmutating set { source.set(newValue, of: self) }
     }
 
-    /// This, whose members are bindings: `$note.title` is a `Binding<String>`, as it is of a `Bindable`.
+    /// The record itself, whose members are bindings and records.
     public var projectedValue: Record<Value> { self }
 }
 
@@ -146,7 +143,7 @@ private enum Referred<Target: Codable & Identifiable>: Source where Target.ID: C
 }
 
 extension Record: Identifiable where Value: Codable & Identifiable, Value.ID: Codable {
-    /// The record of the value `record` refers to now, or nil when it refers to none, as `Binding` has one of an optional:
+    /// Creates a record by unwrapping a record of an optional value, or returns nil if there's no value.
     ///
     ///     if let $author = Record($author) { TextField("Name", text: $author.name) }
     public init?(_ record: Record<Value?>) {
@@ -155,20 +152,20 @@ extension Record: Identifiable where Value: Codable & Identifiable, Value.ID: Co
         self.init(value, in: record.context)
     }
 
+    /// The id of the value.
     public var id: Value.ID { given.id }
 
-    /// A binding to the property of the value that `keyPath` names.
+    /// A binding to a property of the value.
     public subscript<Member>(dynamicMember keyPath: WritableKeyPath<Value, Member>) -> Binding<Member> {
         Binding(get: { wrappedValue[keyPath: keyPath] }, set: { (member: Member) -> Void in wrappedValue[keyPath: keyPath] = member })
     }
 
-    /// The record of what the `@Reference` property `keyPath` names refers to now, or nil when it refers to none:
+    /// The record of the value that a `@Reference` property refers to, or nil if there isn't one.
     ///
     ///     if let $author = $note.author { TextField("Name", text: $author.name) }
     ///     Button("Remove") { $note.author = nil }
     ///
-    /// Set to nil, it refers to none from then on, as by `context.remove(_:from:)`, and set to a record, to the value of that. An optional the
-    /// value stores itself is a `Binding`, as any other property of it.
+    /// Set it to nil to remove the related value from the property, or to another record to replace it.
     @_disfavoredOverload
     public subscript<Target: Codable & Identifiable>(dynamicMember keyPath: KeyPath<Value, Target?>) -> Record<Target>? where Target.ID: Codable {
         get { Record<Target>(reference(keyPath)) }
@@ -187,18 +184,20 @@ extension Record: Identifiable where Value: Codable & Identifiable, Value.ID: Co
 // MARK: - Optional
 
 extension Record {
-    /// Whether it refers to nothing: `$author == nil`. The record itself is always there, to link one.
+    /// Returns whether there's no value, as in `$author == nil`.
     public static func == <Target: Codable & Identifiable>(record: Record, none: _OptionalNilComparisonType) -> Bool where Value == Target?, Target.ID: Codable {
         Record<Target>(record) == nil
     }
 
-    /// Whether it refers to a value: `if $author != nil { TextField("Name", text: $author.name) }`.
+    /// Returns whether there's a value, as in `$author != nil`.
     public static func != <Target: Codable & Identifiable>(record: Record, none: _OptionalNilComparisonType) -> Bool where Value == Target?, Target.ID: Codable {
         Record<Target>(record) != nil
     }
 
-    /// A binding to the property that `keyPath` names of the value it refers to now, and to that value alone, whatever it refers to later.
-    /// Traps when it refers to none, so check that it is not nil first.
+    /// A binding to a property of the value.
+    ///
+    /// Check that the record isn't nil first. Without a value, this stops the app. To have the compiler require the check, unwrap the
+    /// record with `if let $author = Record($author)`.
     public subscript<Target: Codable & Identifiable, Member>(dynamicMember keyPath: WritableKeyPath<Target, Member>) -> Binding<Member> where Value == Target?, Target.ID: Codable {
         guard let record: Record<Target> = Record<Target>(self) else { preconditionFailure("There is no \(Target.self). Check that it is not nil first.") }
         return record[dynamicMember: keyPath]
@@ -206,16 +205,16 @@ extension Record {
 }
 
 extension Binding {
-    /// A binding to what `record` refers to, as a `Picker` takes one, which links another or none:
+    /// Creates a binding to the value that a record refers to, for controls such as `Picker`.
     ///
     ///     Picker("Author", selection: Binding($author)) {
     ///         Text("None").tag(nil as Author?)
     ///         ForEach(authors) { (author: Author) in Text(author.name).tag(author) }
     ///     }
     ///
-    /// It reads that once, as the view's `body` makes it, because a `Picker` of 200 reads its selection some 800 times. So it reads what it
-    /// is set to only once the `body` runs again.
+    /// Create it in the view's `body`, so that it has the current value each time the view updates.
     public init<Target: Codable & Identifiable>(_ record: Record<Target?>) where Value == Target?, Target.ID: Codable {
+        // Read once, because a `Picker` reads its selection several times for each of its rows.
         let value: Target? = record.wrappedValue
         self.init(get: { value }, set: { (new: Target?) -> Void in record.wrappedValue = new })
     }

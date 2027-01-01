@@ -238,9 +238,8 @@ final class JSONBEncoding: Encoder, SingleValueEncodingContainer {
             let text: String = decimal.description
             writeHeader(text.utf8.contains(UInt8(ascii: ".")) ? ElementType.float : ElementType.int, size: text.utf8.count)
             bytes.append(contentsOf: text.utf8)
-        // Every arm above is a comparison each value of any other type pays before `default`: twelve arms for every
-        // integer array cost the coders 20–30% on nested values. The two arrays apps store most keep a fast path;
-        // the rest encode element by element, as `JSONEncoder` does.
+        // Every arm above is a comparison that each value of any other type pays before `default`, so only the two integer arrays
+        // that apps store most have a fast path. The rest encode element by element, as `JSONEncoder` does.
         case ObjectIdentifier([Int].self): writeIntegers(value as! [Int])
         case ObjectIdentifier([Int64].self): writeIntegers(value as! [Int64])
         default:

@@ -2,14 +2,13 @@ public import Foundation
 import Synchronization
 import Versioning
 
-/// A value of `Value` as a predicate reads it: the `$0` of ``Predicate(_:)``, with the same properties as `Value`.
+/// The properties of a value, as a predicate reads them.
 ///
-/// You name it only to keep a predicate in a variable or to pass one to a function:
+/// You use this type only to name the type of a predicate, such as to keep one in a variable or pass it to a function:
 ///
-///     let long: Predicate<Fields<Book>> = #Predicate { $0.pages > 500 }
+///     let isLong: Predicate<Fields<Book>> = #Predicate { $0.pages > 500 }
 ///
-/// Foundation's own `Predicate<Book>` takes each key path from `Book` itself and asks that it be `Sendable`, which it is not for a
-/// type isolated to the main actor, as every plain `struct` of an app is by default. A key path from `Fields<Book>` is.
+/// Inside the predicate, `$0` has the same properties as `Value`.
 @dynamicMemberLookup
 public struct Fields<Value> {
     private let value: Value
@@ -21,44 +20,43 @@ public struct Fields<Value> {
         self.onRead = onRead
     }
 
-    /// A property, such as `$0.title`.
+    /// Accesses a property, such as `$0.title`.
     public subscript<Property>(dynamicMember keyPath: KeyPath<Value, Property>) -> Property {
         onRead(keyPath)
         return value[keyPath: keyPath]
     }
 
-    /// A property whose own properties are read next, such as the `size` of `$0.size.width`.
+    /// Accesses a property that has properties of its own, such as `size` in `$0.size.width`.
     public subscript<Property: Decodable>(dynamicMember keyPath: KeyPath<Value, Property>) -> Fields<Property> {
         onRead(keyPath)
         return Fields<Property>(value[keyPath: keyPath])
     }
 
-    /// An optional property whose own properties are read next, such as the `author` of `$0.author?.name`.
+    /// Accesses an optional property that has properties of its own, such as `author` in `$0.author?.name`.
     public subscript<Property: Decodable>(dynamicMember keyPath: KeyPath<Value, Property?>) -> Fields<Property>? {
         onRead(keyPath)
         return value[keyPath: keyPath].map { (property: Property) -> Fields<Property> in Fields<Property>(property) }
     }
 
-    /// An array whose elements' properties are read next, such as the `tags` of `$0.tags.contains { $0.name == "Fiction" }`.
+    /// Accesses an array whose elements have properties of their own, such as `tags` in
+    /// `$0.tags.contains { $0.name == "Fiction" }`.
     public subscript<Element: Decodable>(dynamicMember keyPath: KeyPath<Value, [Element]>) -> [Fields<Element>] {
         onRead(keyPath)
         return value[keyPath: keyPath].map { (element: Element) -> Fields<Element> in Fields<Element>(element) }
     }
 }
 
-/// A condition on values of a type the database stores, written and spelled as Foundation's `#Predicate` is:
+/// Creates a predicate that selects stored values.
 ///
 ///     context.fetch(Book.self, where: #Predicate { $0.pages > 500 && $0.author?.name == "Ann" })
 ///
-/// Swift picks this one over Foundation's wherever a fetch asks for it. The same Foundation code expands both, into a Foundation
-/// `Predicate`, and this one reads the value through ``Fields``, so a type isolated to the main actor works as any other does.
-///
-/// `#Predicate<Book>`, with the type written out, is always Foundation's, and `#Predicate<Fields<Book>>` this one.
+/// Write the condition as you would for Foundation's `#Predicate`. This version also works with types that are isolated to the main
+/// actor, and Swift chooses it when you pass a predicate to a fetch. To name its type, write `Predicate<Fields<Book>>`.
 @freestanding(expression)
 public macro Predicate<Input: FieldsProtocol>(_ body: (Input.Value) -> Bool) -> Predicate<Input>
     = #externalMacro(module: "FoundationMacros", type: "PredicateMacro") where Input.Value: Codable & Identifiable
 
-/// ``Fields`` of any value, which lets ``Predicate(_:)`` name the value from the predicate's type. Nothing else needs to conform.
+/// A type that stands for the properties of a value in a predicate. Only ``Fields`` conforms to it.
 public protocol FieldsProtocol<Value> {
     associatedtype Value
 }

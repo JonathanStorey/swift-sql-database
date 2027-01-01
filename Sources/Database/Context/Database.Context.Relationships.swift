@@ -5,26 +5,25 @@ import Versioning
 extension Database.Context {
     // MARK: Relationships
 
-    /// The value `reference` refers to, as the app sees it through this context, or nil when it refers to none, and with it the values
-    /// each of `properties` of that value refers to.
+    /// Returns the value that a `@Reference` property refers to, or nil if there isn't one.
     ///
     ///     let author: Author? = context.fetch(book.author)
     ///     let writer: Author? = context.fetch(book.author, including: \.books)
     ///
-    /// The property is named, not read, to learn which property of which value it is. A value not yet inserted or
-    /// fetched refers to none. What `properties` include reads as ``fetch(_:id:including:)`` tells.
-    ///
-    /// It can go through others, each a `@Reference`, and none needs to be fetched first. It is nil when one of them refers to none:
+    /// You can follow several references at once. The result is nil if any of them is empty:
     ///
     ///     let city: City? = context.fetch(note.author?.city)
     ///
-    /// It takes the property itself, and traps when given anything made of it, or no `@Reference`. It also traps as that does, or when a copy of its
-    /// value was inserted under another id: until each is fetched again, nothing tells the two apart.
+    /// Pass the property itself, not a value you fetched from it. The value it belongs to must have been inserted or fetched first.
+    ///
+    /// - Parameters:
+    ///   - reference: The `@Reference` property to read.
+    ///   - properties: Relationships of the result to load with it.
     public func fetch<Target: Codable & Identifiable>(_ reference: @autoclosure () -> Target?, including properties: PartialKeyPath<Target>...) -> Target? where Target.ID: Codable {
         fetch(reference(), including: properties)
     }
 
-    /// As ``fetch(_:including:)`` with the properties one by one, for a list of them kept elsewhere.
+    /// Returns the value that a `@Reference` property refers to, with an array of relationships to include.
     public func fetch<Target: Codable & Identifiable>(_ reference: @autoclosure () -> Target?, including properties: [PartialKeyPath<Target>]) -> Target? where Target.ID: Codable {
         // Two at once, such as `book.author ?? book.editor`, are both read when only named, whatever the first refers to.
         assert({ () -> Bool in
@@ -52,26 +51,27 @@ extension Database.Context {
         }
     }
 
-    /// The values `references` refers to, as the app sees them through this context, in the order they were added, and with each the
-    /// values each of `properties` of it refers to.
+    /// Returns the values that a `@References` property refers to, in the order they were added.
     ///
     ///     let tags: [Tag] = context.fetch(book.tags)
     ///     let shared: [Tag] = context.fetch(book.tags, including: \.books)
     ///
-    /// It can go through a `@Reference`, or several, as that of one value can, and is empty when one of them refers to none:
+    /// You can follow references to reach the property. The result is empty if any of them is:
     ///
     ///     let books: [Book] = context.fetch(note.author?.books)
     ///
-    /// It takes the property itself, so filter or sort what it returns, or fetch the type with a predicate:
+    /// Pass the property itself, and filter or sort the result:
     ///
     ///     let short: [Tag] = context.fetch(book.tags).filter { $0.name.count < 5 }
     ///
-    /// Given `book.tags.filter { … }` it traps, as do all that take a relationship. It also traps as ``fetch(_:including:)`` of one value does.
+    /// - Parameters:
+    ///   - references: The `@References` property to read.
+    ///   - properties: Relationships of the results to load with them.
     public func fetch<Target: Codable & Identifiable>(_ references: @autoclosure () -> [Target]?, including properties: PartialKeyPath<Target>...) -> [Target] where Target.ID: Codable {
         fetch(references(), including: properties)
     }
 
-    /// As ``fetch(_:including:)`` with the properties one by one, for a list of them kept elsewhere.
+    /// Returns the values that a `@References` property refers to, with an array of relationships to include.
     public func fetch<Target: Codable & Identifiable>(_ references: @autoclosure () -> [Target]?, including properties: [PartialKeyPath<Target>]) -> [Target] where Target.ID: Codable {
         let values: [Target] = self.values(of: references)
         include(properties, in: values)
@@ -87,31 +87,26 @@ extension Database.Context {
         return values
     }
 
-    /// The value of `type` with `id`, as ``fetch(_:id:)`` finds it, and with it the values each of `properties` refers to.
+    /// Returns the value with an id, along with the values it refers to.
     ///
     ///     let book: Book? = context.fetch(Book.self, id: id, including: \.author, \.tags)
     ///     let name: String? = book?.author?.name
     ///
-    /// `book.author` and `book.tags` then read what ``fetch(_:including:)`` of each would return, decoded, all from one snapshot. A property left
-    /// out still reads nil or empty, which does not mean that it refers to nothing.
+    /// Relationships that you don't include read as nil or empty, whether or not they have values. Included values are copies, so fetch
+    /// again to see later changes. Their own relationships aren't loaded.
     ///
-    /// They are values, as `book` is: relating or editing one later does not change `book`, so fetch it again. They come without the
-    /// values they refer to themselves: `book.author?.books` is empty, and `context.fetch(author.books)` reads those. Inserting `book`
-    /// never inserts them.
-    ///
-    /// A view that calls it in its `body` updates, before any save, as the value or any it comes with is inserted or deleted here, and as
-    /// one of `properties` comes to refer to others.
-    ///
-    /// It traps as ``fetch(_:id:)`` does. It also traps when one of `properties` is not a `@Reference` or `@References` property of
-    /// `type`, such as `\.title` or `\.author?.name`.
+    /// - Parameters:
+    ///   - type: The type of the value.
+    ///   - id: The id of the value.
+    ///   - properties: The `@Reference` and `@References` properties to load.
     public func fetch<T: Codable & Identifiable>(_ type: T.Type, id: T.ID, including properties: PartialKeyPath<T>...) -> T? where T.ID: Encodable {
         fetch(type, id: id, including: properties)
     }
 
-    /// As ``fetch(_:id:including:)`` with the properties one by one, for a list of them kept elsewhere.
+    /// Returns the value with an id, with an array of relationships to include.
     ///
-    ///     let shown: [PartialKeyPath<Book>] = [\.author, \.tags]
-    ///     let book: Book? = context.fetch(Book.self, id: id, including: shown)
+    ///     let properties: [PartialKeyPath<Book>] = [\.author, \.tags]
+    ///     let book: Book? = context.fetch(Book.self, id: id, including: properties)
     public func fetch<T: Codable & Identifiable>(_ type: T.Type, id: T.ID, including properties: [PartialKeyPath<T>]) -> T? where T.ID: Encodable {
         read { () throws -> T? in
             let key: Database.Row.ID = Database.Row.ID(key: id, of: type)
@@ -220,11 +215,9 @@ extension Database.Context {
         }
     }
 
-    /// How many values `references` refers to, without decoding them.
+    /// Returns the number of values that a `@References` property refers to, without loading them.
     ///
     ///     let count: Int = context.fetchCount(book.tags)
-    ///
-    /// It traps as ``fetch(_:including:)`` does.
     public func fetchCount<Target: Codable & Identifiable>(_ references: @autoclosure () -> [Target]) -> Int where Target.ID: Codable {
         read { () throws -> Int in
             count
@@ -253,70 +246,79 @@ extension Database.Context {
         }
     }
 
-    /// Makes `reference` refer to `target`, in place of any value it refers to now, as a draft until ``save(isolation:)``.
+    /// Relates a value to a `@Reference` property, in place of any value it refers to now.
     ///
     ///     context.insert(ann, into: book.author)
     ///
-    /// When `target` has a property that is the other side, it refers back from then on, and when that is a `@Reference`, no
-    /// longer to any other value.
+    /// This also inserts `target` itself, as `insert(_:)` does, so pass its latest version. If `target` has a property for the other
+    /// side of the relationship, that property changes too.
     ///
-    /// `target` is inserted too, as ``insert(_:)`` inserts it: the last version given is the one kept, and an older copy undoes
-    /// a later edit. One the context already shows as it is given makes no draft. The value `reference` belongs to never changes.
+    /// Insert or fetch the value that the property belongs to first. The relationship is a draft until you save.
     ///
-    /// It traps as ``insert(_:)`` and ``fetch(_:including:)`` do, and when the value `reference` belongs to was not inserted or fetched first.
+    /// - Parameters:
+    ///   - target: The value to refer to.
+    ///   - reference: The `@Reference` property to change.
     public func insert<Target: Codable & Identifiable>(_ target: Target, into reference: @autoclosure () -> Target?) where Target.ID: Codable {
         relate([target], at: Database.Relationship.Scope.place(of: reference, sample: target))
     }
 
-    /// Adds `target` to the values `references` refers to, after the others, as a draft until ``save(isolation:)``. One it refers to
-    /// already keeps its place.
+    /// Adds a value to the end of a `@References` property.
     ///
     ///     context.insert(fiction, into: book.tags)
     ///
-    /// Otherwise as ``insert(_:into:)`` into a `@Reference`: `target` refers back, and is inserted as given.
+    /// This also inserts `target` itself, as `insert(_:)` does, so pass its latest version. A value that's already in the property
+    /// keeps its place.
+    ///
+    /// Insert or fetch the value that the property belongs to first. The relationship is a draft until you save.
+    ///
+    /// - Parameters:
+    ///   - target: The value to add.
+    ///   - references: The `@References` property to change.
     public func insert<Target: Codable & Identifiable>(_ target: Target, into references: @autoclosure () -> [Target]) where Target.ID: Codable {
         relate([target], at: Database.Relationship.Scope.place(of: references, sample: target))
     }
 
-    /// Adds each of `targets` to the values `references` refers to, in order and after the others, as a draft until ``save(isolation:)``.
+    /// Adds several values to the end of a `@References` property, in order.
     ///
     ///     context.insert([fiction, classic], into: book.tags)
     ///
-    /// Otherwise as ``insert(_:into:)`` of each, but all are written together. Of several with one id, the first
-    /// gives the place and the last the value.
+    /// This is faster than adding the values one at a time.
     public func insert<Target: Codable & Identifiable>(_ targets: [Target], into references: @autoclosure () -> [Target]) where Target.ID: Codable {
         relate(targets, at: Database.Relationship.Scope.place(of: references, sample: targets.first))
     }
 
-    /// Makes `reference` refer to nothing, as a draft until ``save(isolation:)``, if it refers to `target` now. Neither value is
-    /// deleted, unless a ``DeleteRule/deleteOrphans`` finds one that nothing refers to any more.
+    /// Removes a value from a `@Reference` property, if the property refers to it.
     ///
     ///     context.remove(ann, from: book.author)
+    ///
+    /// Both values are kept, unless the relationship's delete rule is ``DeleteRule/deleteOrphans`` and nothing else refers to `target`.
     public func remove<Target: Codable & Identifiable>(_ target: Target, from reference: @autoclosure () -> Target?) where Target.ID: Codable {
         unrelate([target], at: Database.Relationship.Scope.place(of: reference, sample: target))
     }
 
-    /// Takes `target` out of the values `references` refers to, as a draft until ``save(isolation:)``, if it is one now. Neither value
-    /// is deleted, unless a ``DeleteRule/deleteOrphans`` finds one that nothing refers to any more.
+    /// Removes a value from a `@References` property.
     ///
     ///     context.remove(fiction, from: book.tags)
+    ///
+    /// Both values are kept, unless the relationship's delete rule is ``DeleteRule/deleteOrphans`` and nothing else refers to `target`.
     public func remove<Target: Codable & Identifiable>(_ target: Target, from references: @autoclosure () -> [Target]) where Target.ID: Codable {
         unrelate([target], at: Database.Relationship.Scope.place(of: references, sample: target))
     }
 
-    /// Takes each of `targets` out of the values `references` refers to, as a draft until ``save(isolation:)``, if it is one now.
+    /// Removes several values from a `@References` property.
     ///
     ///     context.remove([fiction, classic], from: book.tags)
     ///
-    /// Otherwise as ``remove(_:from:)`` of each, but all are written together.
+    /// This is faster than removing the values one at a time.
     public func remove<Target: Codable & Identifiable>(_ targets: [Target], from references: @autoclosure () -> [Target]) where Target.ID: Codable {
         unrelate(targets, at: Database.Relationship.Scope.place(of: references, sample: targets.first))
     }
 
-    /// Makes `references` refer to no values, as a draft until ``save(isolation:)``. None of them is deleted, unless
-    /// a ``DeleteRule/deleteOrphans`` finds one that nothing refers to any more.
+    /// Removes every value from a `@References` property.
     ///
     ///     context.removeAll(from: book.tags)
+    ///
+    /// The values are kept, unless the relationship's delete rule is ``DeleteRule/deleteOrphans`` and nothing else refers to them.
     public func removeAll<Target: Codable & Identifiable>(from references: @autoclosure () -> [Target]) where Target.ID: Codable {
         // Only named, `Array(book.tags.prefix(1))` is the same as all of them, and would remove them all.
         let sample: Target? = values(of: references).first

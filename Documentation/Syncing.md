@@ -1,26 +1,28 @@
 # Syncing
 
-A database syncs with one `SyncableServer`, such as CloudKit or a REST service. The server only moves values over the network, in two functions. The database
-decides what to send, [merges](Merging.md) what arrives, and sends again what was not answered.
+Keep values up to date across devices with CloudKit, a REST service or any other backend.
 
-**In this guide:** [start a sync](#start-a-sync) · [write a server](#write-a-server) · [answer an upload](#answer-an-upload) ·
-[relationships as columns](#keep-a-relationship-as-a-column) · [files](#send-files) · [start over](#start-over)
+You describe your backend with a type that conforms to `SyncableServer`. It has two jobs: download changes and upload
+changes. The database decides what to send, [merges](Merging.md) what arrives, and tries again when something isn't
+confirmed.
 
-## Start a sync
+## Sync a database
 
-Open the database with the server, and ask a context to sync:
+Open the database with your server, then sync from a context:
 
 ```swift
 let database: Database = try Database(at: url, server: NoteServer())
 try await database.mainContext.sync()
 ```
 
-`sync()` throws only when the server cannot be reached, so an app that is offline keeps working, and syncs later.
+Save before you sync, because only saved changes are uploaded.
 
-A context syncs because it knows the app's types: a value changed on two devices merges by the rules of its type, then uploads.
-One of a type this context has not used yet waits, and a fetch shows it merged all the same.
+`sync()` throws if the server can't be reached. Your app keeps working offline, and the next sync continues where this
+one stopped.
 
-## Write a server
+## Connect your server
+
+Implement `fetchChanges(_:)` to download and `sendChanges(_:)` to upload:
 
 ```swift
 struct NoteServer: SyncableServer {
@@ -43,41 +45,93 @@ struct NoteServer: SyncableServer {
 }
 ```
 
-`api` and `Page` are yours: whatever talks to your server, and what it answers with.
+In this example, `api` and `Page` are your own networking code. The server gives you two kinds of marker, and the
+database stores both for you:
 
-**A tag** is the server's own mark of a version, such as an ETag, and **the token** marks where its changes end. The database keeps both, and gives them back.
+- **A tag** identifies one version of a value, such as an ETag.
+- **A token** marks a position in the server's list of changes, so that the next download starts from there.
 
-## Answer an upload
+## Upload a change
 
-An upload says what to do: `.insert(json:)`, `.update(json:tag:)` or `.delete(tag:)`. Its `key` is for the server to keep with
-the value, so that one sent again after a lost answer is not saved twice.
+Each `Database.Upload` describes one change:
 
-| Answer | What the database does |
-|---|---|
-| `.saved(tag:)` | It is in sync. |
-| `.conflict` | It fetches, merges and sends again. |
-| a refusal, such as `.recordTooLarge` | It keeps the failure on the row, for the app to show. |
+```swift
+switch upload.change {
+case .insert(let json):             // The server doesn't have this value yet.
+case .update(let json, let tag):    // Change the version that `tag` identifies.
+case .delete(let tag):              // Delete the version that `tag` identifies.
+}
+```
 
-A failure of one record never throws. It is kept on the record's row as plain text, such as `recordTooLarge` or, for a
-download that is not JSON, `invalidData`, and the app reads it with `failures(of:)`: see [Handle a save that fails](Context.md#handle-a-save-that-fails).
+`upload.type` and `upload.id` identify the value. The JSON is in the format `JSONEncoder` writes by default, with dates
+as seconds since 2001, and downloads use the same format. Keep each id exactly as it was uploaded. If your server writes
+UUIDs in lowercase, pass their `uuidString` instead.
 
-## Keep a relationship as a column
+Store `upload.key` with the value. If a response is lost, the same upload is sent again with the same key, and your
+server can recognize it instead of saving it twice.
 
-A [relationship](Relationships.md) is an upload of its own, `upload.relationship`. A server that keeps it as a column, such as `author_id`,
-keeps the relationship's `timestamp` beside it, and gives both back with `insert(_:replacing:of:timestamp:tag:)`. A `timestamp` is a
-`UUID` that begins with the time, so store it as one or as text. Values made one after another then keep their order, which a rounded date would lose.
+Answer every upload with what happened:
 
-## Send files
+- **`.saved(tag:)`.** The server saved the change as a new version.
+- **`.conflict`.** The server has a newer version. The database downloads it, merges and uploads the result.
+- **`.permissionDenied`, `.serverValidationFailed`, `.recordTooLarge` or `.serverRejected`.** The server refused the
+  change. The value is kept on the device with the matching failure.
 
-A file of an [`@Asset`](Context.md#keep-a-photo-with-a-note) is in `upload.assets`, by property, only when the server does not have it yet. Give it back with
-`insert(json:type:id:tag:assets:)`.
+If the server can't be reached, throw the error instead of answering.
 
-The name in the JSON, such as `"4F…/9C….asset.jpg"`, has the file's extension. The file you give back needs none.
+## Show a change the server refused
 
-A server that downloads files one at a time asks `session.hasAsset(_:)` with the name in the JSON first. A value whose file is neither given nor here is
-saved with the failure `missingFile`, until the file arrives.
+One refused value doesn't stop the others from syncing. Your app can show the reason beside it:
 
-## Start over
+```swift
+for (id, failure): (Note.ID, Database.Failure) in context.failures(of: Note.self) {
+    // Show a message beside the note.
+}
+```
 
-Tags and the token are kept with the server's `name`. Opened with a server of another name, the database forgets them, keeps every value and
-syncs them all. `removeTag(type:id:)`, `removeTags()` and `removeToken()` do the same for a server that lost its data.
+The value is sent again after your app changes or inserts it again. See
+[Handle a save that fails](Context.md#handle-a-save-that-fails).
+
+## Store relationships on the server
+
+Each [relationship](Relationships.md) is an upload of its own. You have two ways to store it:
+
+- **As a record,** like any other value. This needs no extra code.
+- **As a column,** such as `author_id`. Read the details from `upload.relationship`, and store its `timestamp` beside the
+  column, as a UUID or as text.
+
+If you use a column, pass the current values back when you download the note:
+
+```swift
+let note: Database.Relationship.End = .init(type: "Note", id: row.id)
+batch.insert(
+    [.init(type: "Author", id: row.authorID)],
+    replacing: "author", of: note, timestamp: row.timestamp, tag: row.etag
+)
+```
+
+## Sync files
+
+The files of [`@Asset`](Files.md) properties are in `upload.assets`, by property name. Only files that the server doesn't
+have yet are listed. Pass them back when you download the value:
+
+```swift
+batch.insert(json: note.json, type: "Note", id: note.id, tag: note.etag, assets: ["photo": photoURL])
+```
+
+To avoid downloading a file the device already has, check `session.hasAsset(_:)` with the file's name from the JSON. If
+you leave out a file that the device doesn't have, the value is saved with the failure `missingFile` until the file
+arrives.
+
+## Recover when the server loses data
+
+- **The token expired.** Call `batch.removeToken()` to download everything again.
+- **All data was erased.** Call `batch.removeTags()` to upload everything again.
+- **One value is missing.** Call `batch.removeTag(type:id:)` to upload it again.
+
+## Switch to another server
+
+Open the database with the new server. Its `name`, which is the name of the type by default, tells the database that it's
+a different one. Every value is kept and synced with the new server.
+
+If one type connects to several places, give each its own name, such as `"NoteServer staging"`.

@@ -2,7 +2,7 @@ public import Database
 public import Foundation
 public import SwiftUI
 
-/// The values of a type in a view, those a predicate selects or all, fetched through the ``Database/Context`` in the environment.
+/// A property wrapper that shows a list of values in a view.
 ///
 ///     struct NoteList: View {
 ///         @Records(where: #Predicate { !$0.isDone }, sortedBy: [SortDescriptor(\.title)], limit: 50) private var notes: [Note]
@@ -19,22 +19,24 @@ public import SwiftUI
 ///
 ///     NoteList().environment(database.mainContext)
 ///
-/// It fetches as `context.fetch(_:where:sortedBy:limit:)` does, drafts included, and the view updates as a value it shows is edited, and as
-/// one enters, leaves or moves, which its row does with an animation. The relationships of each value are live, as those of a ``Record``
-/// are: `note.author?.name` needs no `including:`.
+/// The wrapper fetches from the `Database.Context` in the environment, including unsaved changes, and the view updates when the results
+/// change. Use `notes` as an array of values, and `$notes` to edit, insert and delete them. Related values, such as `note.author?.name`,
+/// are loaded when the view reads them.
 ///
-/// Another animation is that of a `withAnimation` around the edit, none with `withAnimation(nil)`. A list that never animates has
-/// `.transaction { $0.animation = nil }`.
+/// ## Change the query
 ///
-/// `$notes` is a ``Collection`` of records, to edit each note where it is, to insert and delete some, and to change how many there are.
+/// To filter by something the view receives, set the query in the view's initializer:
 ///
-/// A filter that depends on what the view is given is set as the view is made:
-///
-///     @Records private var found: [Note]
+///     @Records private var notes: [Note]
 ///
 ///     init(search: String) {
-///         _found = Records(where: #Predicate { $0.title.contains(search) }, sortedBy: [SortDescriptor(\.title)], limit: 50)
+///         _notes = Records(where: #Predicate { $0.title.contains(search) }, sortedBy: [SortDescriptor(\.title)], limit: 50)
 ///     }
+///
+/// ## Animate changes
+///
+/// Rows animate as they're inserted, deleted and moved. To use another animation, or none, wrap the edit in `withAnimation`. To turn
+/// animation off for a list, apply `.transaction { $0.animation = nil }`.
 @propertyWrapper
 public struct Records<Value: Codable & Identifiable>: DynamicProperty where Value.ID: Codable {
     @Environment(Database.Context.self) private var context
@@ -48,7 +50,12 @@ public struct Records<Value: Codable & Identifiable>: DynamicProperty where Valu
     /// Has the context follow what the view shows for as long as the view is there.
     @State private var reader: Database.Context.Reader = Database.Context.Reader()
 
-    /// The values `predicate` selects, or all, sorted by `sort`. `limit` is how many it begins with, at most, and ``Collection/limit`` changes it.
+    /// Creates a list of the values of a type, optionally filtered, sorted and limited.
+    ///
+    /// - Parameters:
+    ///   - predicate: The condition that values must meet, or nil for all values.
+    ///   - sort: The order of the values. If it's empty, the order is unspecified.
+    ///   - limit: The number of values to show at first, or nil for all. Change it later with ``Collection/limit``.
     public init(where predicate: Predicate<Fields<Value>>? = nil, sortedBy sort: [SortDescriptor<Value>] = [], limit: Int? = nil) {
         animates
         self.predicate = predicate
@@ -68,19 +75,18 @@ public struct Records<Value: Codable & Identifiable>: DynamicProperty where Valu
         nonmutating set { $changed.animation(.default).wrappedValue = (query: query, limit: newValue) }
     }
 
-    /// The values as the context has them now.
+    /// The current values.
     public var wrappedValue: [Value] { context.fetch(live: Value.self, where: predicate, sortedBy: sort, limit: current, reader: reader) }
 
-    /// The same values as records, `$notes`. A view that reads it alone does not update as a value is edited where it is: that value's row does.
+    /// The current values as records, which you use to edit, insert and delete them.
     public var projectedValue: Collection { Collection(self) }
 }
 
 extension Records {
-    /// The records of a list, each read and written by its id, and the list's own ``limit``.
+    /// The records of a `@Records` list, which you use to edit, insert and delete values.
     ///
-    /// They are as of when it was read, in order, and each record then follows its own value. It is read-only as a collection, so `filter` and
-    /// `prefix` are Swift's own, on the records. What it changes is the database: ``insert(_:)`` and ``delete(_:)`` are drafts, as
-    /// those of the context are, until it saves.
+    /// Changes are drafts until the context saves. To filter the collection, read the value of each record, as in
+    /// `$notes.filter { $0.wrappedValue.isPinned }`.
     public struct Collection: @MainActor RandomAccessCollection {
         private let source: Records
         private let records: [Record<Value>]
@@ -96,30 +102,30 @@ extension Records {
         public var endIndex: Int { records.endIndex }
         public subscript(position: Int) -> Record<Value> { records[position] }
 
-        /// How many values the list shows, at most, or nil for all. It begins as declared, and the view keeps it from then on:
+        /// The maximum number of values that the list shows, or nil for all of them.
         ///
         ///     Button("More") { $notes.limit? += 50 }
         ///     Button("All") { $notes.limit = nil }
         ///
-        /// It is as declared again once the view declares another filter, sort or limit, as for a new search.
+        /// It returns to the declared limit when the query changes, such as for a new search.
         public var limit: Int? {
             get { source.current }
             nonmutating set { source.current = newValue }
         }
 
-        /// Inserts `value`, as `context.insert(_:)` does. The list shows it where its sort puts it, if its filter and limit do.
+        /// Inserts a value into the context. It appears in the list if it matches the query.
         public func insert(_ value: Value) { source.context.insert(value) }
 
-        /// As ``insert(_:)`` of each of `values`.
+        /// Inserts several values into the context.
         public func insert(_ values: [Value]) { source.context.insert(values) }
 
-        /// Deletes `value` from the database, as `context.delete(_:id:)` does.
+        /// Deletes a value from the context.
         public func delete(_ value: Value) { source.context.delete(Value.self, id: value.id) }
 
-        /// As ``delete(_:)`` of each of `values`.
+        /// Deletes several values from the context.
         public func delete(_ values: [Value]) { for value: Value in values { delete(value) } }
 
-        /// As ``delete(_:)`` of each at `offsets`, as `onDelete` gives them.
+        /// Deletes the values at a set of offsets, such as those that `onDelete(perform:)` provides.
         public func delete(atOffsets offsets: IndexSet) { for offset: Int in offsets { source.context.delete(Value.self, id: records[offset].id) } }
     }
 }
