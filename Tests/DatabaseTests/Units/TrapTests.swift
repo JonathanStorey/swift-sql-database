@@ -62,6 +62,13 @@ import Testing
         #expect(!(line.components(separatedBy: "Fatal error: ").last ?? "").localizedCaseInsensitiveContains("sql"), "\(line)", sourceLocation: location)
     }
 
+    // MARK: Opening
+
+    @Test func aNameWithAFolder() async throws {
+        let result: ExitTest.Result? = await #expect(processExitsWith: .failure, observing: [\.standardErrorContent]) { _ = try Database("Work/Notes") }
+        Self.check(result, says: "can't be the name of a database file")
+    }
+
     // MARK: Fetching
 
     @Test func aPredicateOfAComputedProperty() async throws {

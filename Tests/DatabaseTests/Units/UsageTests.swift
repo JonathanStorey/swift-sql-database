@@ -85,6 +85,23 @@ import Testing
         #expect(Database.Context(database).fetch(Task.self).isEmpty)
     }
 
+    /// It is kept between launches, in a folder of this app's own, and `url` tells where.
+    @Test func aDatabaseOpensByName() async throws {
+        let name: String = "Usage \(UUID().uuidString)?#%20"
+        var database: Database? = try Database(name)
+        let url: URL = try #require(database?.url)
+        defer { for path: String in ["", "-wal", "-shm", ".assets"] { try? FileManager.default.removeItem(atPath: url.path(percentEncoded: false) + path) } }
+        #expect(url.lastPathComponent == name + ".database" && FileManager.default.fileExists(atPath: url.path(percentEncoded: false)))
+        #expect(url.deletingLastPathComponent().lastPathComponent == Bundle.main.bundleIdentifier ?? ProcessInfo.processInfo.processName)
+        let task: Task = Task(title: "Groceries")
+        database?.mainContext.insert(task)
+        try await database?.mainContext.save()
+        database = nil
+        let again: Database = try Database(name)
+        #expect(again.mainContext.fetch(Task.self) == [task])
+        #expect(try Database(at: url).url == url && Database().url == nil)
+    }
+
     /// An app closes a file by letting go of its database: a context of its own keeps the file open until it goes too.
     @Test func aDatabaseThatNothingHoldsCloses() async throws {
         let folder: URL = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString, directoryHint: .isDirectory)

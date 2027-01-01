@@ -14,7 +14,7 @@ struct Note: Codable, Identifiable {
     var isDone: Bool = false
 }
 
-let database: Database = try Database(at: URL.documentsDirectory.appending(path: "Notes.db"))
+let database: Database = try Database("Notes")
 let context: Database.Context = database.mainContext
 
 context.insert(Note(title: "Groceries"))
@@ -79,7 +79,7 @@ import DatabaseUI
 import SwiftUI
 
 @main struct NotesApp: App {
-    private let database: Database = try! Database(at: URL.documentsDirectory.appending(path: "Notes.db"))
+    private let database: Database = try! Database("Notes")
 
     var body: some Scene {
         WindowGroup {
@@ -89,7 +89,9 @@ import SwiftUI
 }
 ```
 
-For previews and tests, `Database()` opens an empty database in memory.
+The file is in your app's folder in Application Support, and `database.url` tells you where. To choose another place, such
+as a folder that your app shares with a widget, use `Database(at: url)`. For previews and tests, `Database()` opens an
+empty database in memory.
 
 ### Change a value and save it
 

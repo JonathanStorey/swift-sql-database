@@ -11,7 +11,7 @@ confirmed.
 Open the database with your server, then sync from a context:
 
 ```swift
-let database: Database = try Database(at: url, server: NoteServer())
+let database: Database = try Database("Notes", server: NoteServer())
 try await database.mainContext.sync()
 ```
 
