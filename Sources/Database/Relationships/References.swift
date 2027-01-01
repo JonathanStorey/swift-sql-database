@@ -17,7 +17,7 @@
 /// Values keep the order in which you add them, and each appears once.
 ///
 /// The property is read-only and isn't part of the memberwise initializer. It's empty unless you include it when you fetch the
-/// value, as in ``Database/Context/fetch(_:id:including:)``, or read it from a `@Record` in a view.
+/// value, as in `Context.fetch(_:id:including:)`, or read it from a `@Record` in a view.
 ///
 /// Each relationship is saved and synced separately from the values it connects. When two devices add different tags to a book,
 /// the book has them all.
@@ -93,7 +93,7 @@ public struct References<Target: Identifiable> where Target.ID: Codable {
     /// The related values, in the order they were added, if they were included when this value was fetched.
     ///
     /// In a view's `@Record`, these are always the current related values, and each read fetches them again. Elsewhere, use
-    /// ``Database/Context/fetch(_:including:)`` to read them.
+    /// `Context.fetch(_:including:)` to read them.
     public var wrappedValue: [Target] {
         Database.Relationship.Scope.current?.read(self) ?? included ?? live ?? []
     }

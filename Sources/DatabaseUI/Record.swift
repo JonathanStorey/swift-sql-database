@@ -14,7 +14,7 @@ public import SwiftUI
 ///
 ///     NoteEditor(note: note).environment(database.mainContext)
 ///
-/// Pass a plain value to the view. The wrapper reads the current version from the ``Database/Context`` in the environment, and the view
+/// Pass a plain value to the view. The wrapper reads the current version from the `Database.Context` in the environment, and the view
 /// updates when it changes. Each edit is a draft until the context saves.
 ///
 /// Insert a new value into the context before you edit it. Changes to a value that isn't in the context are ignored.

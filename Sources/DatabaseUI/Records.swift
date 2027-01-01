@@ -19,7 +19,7 @@ public import SwiftUI
 ///
 ///     NoteList().environment(database.mainContext)
 ///
-/// The wrapper fetches from the ``Database/Context`` in the environment, including unsaved changes, and the view updates when the results
+/// The wrapper fetches from the `Database.Context` in the environment, including unsaved changes, and the view updates when the results
 /// change. Use `notes` as an array of values, and `$notes` to edit, insert and delete them. Related values, such as `note.author?.name`,
 /// are loaded when the view reads them.
 ///

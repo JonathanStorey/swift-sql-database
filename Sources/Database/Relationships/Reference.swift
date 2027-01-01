@@ -14,7 +14,7 @@
 ///     context.remove(ann, from: book.author)
 ///
 /// The property is read-only and isn't part of the memberwise initializer. It's nil unless you include it when you fetch the
-/// value, as in ``Database/Context/fetch(_:id:including:)``, or read it from a `@Record` in a view.
+/// value, as in `Context.fetch(_:id:including:)`, or read it from a `@Record` in a view.
 ///
 /// A relationship is saved and synced separately from the values it connects, so changing it never conflicts with an edit of
 /// either one.
@@ -85,7 +85,7 @@ public struct Reference<Target: Identifiable> where Target.ID: Codable {
 
     /// The related value, if it was included when this value was fetched.
     ///
-    /// In a view's `@Record`, this is always the current related value. Elsewhere, use ``Database/Context/fetch(_:including:)`` to
+    /// In a view's `@Record`, this is always the current related value. Elsewhere, use `Context.fetch(_:including:)` to
     /// read it.
     public var wrappedValue: Target? {
         guard let scope: Database.Relationship.Scope = Database.Relationship.Scope.current else { return (included ?? live)?.first }

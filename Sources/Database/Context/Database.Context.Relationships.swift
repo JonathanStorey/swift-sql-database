@@ -250,7 +250,7 @@ extension Database.Context {
     ///
     ///     context.insert(ann, into: book.author)
     ///
-    /// This also inserts `target` itself, as ``insert(_:)`` does, so pass its latest version. If `target` has a property for the other
+    /// This also inserts `target` itself, as `insert(_:)` does, so pass its latest version. If `target` has a property for the other
     /// side of the relationship, that property changes too.
     ///
     /// Insert or fetch the value that the property belongs to first. The relationship is a draft until you save.
@@ -266,7 +266,7 @@ extension Database.Context {
     ///
     ///     context.insert(fiction, into: book.tags)
     ///
-    /// This also inserts `target` itself, as ``insert(_:)`` does, so pass its latest version. A value that's already in the property
+    /// This also inserts `target` itself, as `insert(_:)` does, so pass its latest version. A value that's already in the property
     /// keeps its place.
     ///
     /// Insert or fetch the value that the property belongs to first. The relationship is a draft until you save.
