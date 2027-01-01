@@ -25,7 +25,7 @@ extension Database {
         /// value and its id; changing one field at a time, and reading the value again, finds the fields each id is made
         /// of. A `Bool` or enum, which may not take any other value, is flipped as the placeholder's own copies flip it.
         init<T: Codable>(for type: T.Type) {
-            // Decoded as a known type is, so its relationships make nothing.
+            // Decoded as a known type is, so its references make nothing.
             let scope: Database.Reference.Scope = Database.Reference.Scope(isDecoding: true)
             Database.Reference.Scope.$current.withValue(scope) { () -> Void in
                 guard let recorded = try? JSONSchema.placeholder(for: type),

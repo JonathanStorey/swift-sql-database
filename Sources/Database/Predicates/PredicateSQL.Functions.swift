@@ -155,7 +155,7 @@ extension PredicateSQL {
         }, nil)
         guard order == SQLITE_OK else { return order }
 
-        // The key of the row whose id is the text a relationship holds, as `Database.Connection.bind(_:to:at:)` binds it.
+        // The key of the row whose id is the text a reference holds, as `Database.Connection.bind(_:to:at:)` binds it.
         let key: Int32 = sqlite3_create_function_v2(handle, "row_key", 1, SQLITE_UTF8 | SQLITE_DETERMINISTIC, nil, { context, _, arguments in
             guard let arguments else { return sqlite3_result_null(context) }
             if sqlite3_value_type(arguments[0]) == SQLITE_INTEGER { return sqlite3_result_value(context, arguments[0]) }
@@ -171,7 +171,7 @@ extension PredicateSQL {
         }, nil, nil, nil)
         guard key == SQLITE_OK else { return key }
 
-        // The other way: a row's key as the text a relationship holds.
+        // The other way: a row's key as the text a reference holds.
         let text: Int32 = sqlite3_create_function_v2(handle, "row_text", 1, SQLITE_UTF8 | SQLITE_DETERMINISTIC, nil, { context, _, arguments in
             guard let arguments else { return sqlite3_result_null(context) }
             if sqlite3_value_type(arguments[0]) == SQLITE_BLOB {

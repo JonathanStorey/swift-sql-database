@@ -19,7 +19,7 @@ extension Database {
         private var conflicts: [String: [Row.ID: Data?]] = [:]
         /// How many uploads were answered, and how many of those met no conflict.
         private var answered: (all: Int, settled: Int) = (all: 0, settled: 0)
-        /// The relationships that arrived since the last reconcile, for the contexts that sync to settle.
+        /// The references that arrived since the last reconcile, for the contexts that sync to settle.
         private var arrived: [Row.ID] = []
         /// The start under way or done, nil when none was made or it threw.
         private var starting: Task<Void, any Error>?
@@ -55,7 +55,7 @@ extension Database {
         /// Save an answer to each one with ``transaction(_:)``. A change without an answer is returned again the next time, with the same
         /// ``Upload/key``.
         ///
-        /// Inserted and edited values come first, followed by relationships, and then deletions, so a server with foreign keys can save them
+        /// Inserted and edited values come first, followed by references, and then deletions, so a server with foreign keys can save them
         /// in order. Uploads that were sent before without an answer come ahead of the others.
         ///
         /// - Parameter limit: The maximum number of changes to return, or nil for all of them.
@@ -223,7 +223,7 @@ extension Database.Context {
         try await session.sync(with: server, for: self)
     }
 
-    /// Writes the merges that wait for a type this context has used, so that they can upload, and deletes each relationship
+    /// Writes the merges that wait for a type this context has used, so that they can upload, and deletes each reference
     /// that lost to one of those that `arrived`. Its drafts stay as they are.
     func reconcile(arrived: [Database.Row.ID] = []) throws {
         let types: [String: Database.Schema] = drafts.connection.withLock { (drafts: inout Database.Connection) -> [String: Database.Schema] in drafts.types }
@@ -232,25 +232,25 @@ extension Database.Context {
             while try container.transaction({ (connection: inout Database.Connection) throws -> Bool in try connection.reconcile(schema) }) {}
         }
         try container.transaction { (connection: inout Database.Connection) throws -> Void in
-            if !arrived.isEmpty { try connection.settleRelationships(arrived: arrived, using: types) }
+            if !arrived.isEmpty { try connection.settleReferences(arrived: arrived, using: types) }
         }
     }
 }
 
 extension Database.Connection {
-    /// What changes when `targets` are all the server lists for `property` of `source`: the id of each relationship to insert, with
+    /// What changes when `targets` are all the server lists for `property` of `source`: the id of each reference to insert, with
     /// its JSONB, or to delete, with none. Those made here that it never had are not among them.
     mutating func replacing(_ property: String, of source: Database.Reference.End, with targets: [Database.Reference.End], timestamp: Timestamp) throws -> [(id: Database.Row.ID, theirs: Data?)] {
         var changes: [(id: Database.Row.ID, theirs: Data?)] = []
         for (index, target): (Int, Database.Reference.End) in targets.enumerated() {
             // Each a little later than the one before, and the same on every device, as a `@References` is in the order they were made.
-            let relationship: Database.Reference = Database.Reference(source: source, property: property, target: target, timestamp: timestamp.advanced(by: index))
-            let id: Database.Row.ID = relationship.id.text
+            let reference: Database.Reference = Database.Reference(source: source, property: property, target: target, timestamp: timestamp.advanced(by: index))
+            let id: Database.Row.ID = reference.id.text
             // One it had stays as it is, but for the tag, which is now that of this version.
-            changes.append((id: id, theirs: try fetch(id: id, in: Database.Reference.table)?.theirs ?? JSONBEncoder().encode(relationship)))
+            changes.append((id: id, theirs: try fetch(id: id, in: Database.Reference.table)?.theirs ?? JSONBEncoder().encode(reference)))
         }
-        for relationship: Database.Reference.Undated in try relationships(of: source, property: property) where !targets.contains(relationship.target) {
-            let id: Database.Row.ID = Database.Reference(source: source, property: property, target: relationship.target).id.text
+        for reference: Database.Reference.Undated in try references(of: source, property: property) where !targets.contains(reference.target) {
+            let id: Database.Row.ID = Database.Reference(source: source, property: property, target: reference.target).id.text
             if try fetch(id: id, in: Database.Reference.table)?.theirs != nil { changes.append((id: id, theirs: nil)) }
         }
         return changes
@@ -346,8 +346,8 @@ extension Database {
     /// `limit` caps the rows read from each table, and the whole result; nil, or a negative limit, reads
     /// them all. Rows in `excluded`, by type and id, are left out and get no upload while they have the tag it gives.
     ///
-    /// Values made or edited come first, then relationships, deleted relationships and deleted values, each oldest change
-    /// first, so a relationship never comes before a value it needs, nor a value's deletion before those of its relationships.
+    /// Values made or edited come first, then references, deleted references and deleted values, each oldest change
+    /// first, so a reference never comes before a value it needs, nor a value's deletion before those of its references.
     ///
     /// This skips failures, and merges that wait for a context that knows their type.
     /// - Throws: A database error.
@@ -356,10 +356,10 @@ extension Database {
             // Unanswered uploads, then rows with a change and none in flight, those made or edited apart from those deleted, so
             // a limit never leaves out one that goes before another: each through its partial index on `modified`.
             // Each group is filled in the order the server needs it: unanswered uploads, then new ones, each as values made or
-            // edited, relationships, deleted relationships and deleted values. So only the dates within a group are compared.
+            // edited, references, deleted references and deleted values. So only the dates within a group are compared.
             var groups: [[(type: String, row: Database.Row)]] = Array(repeating: [], count: 8)
             for table: String in try connection.tables() {
-                let isRelationship: Bool = table == Database.Reference.table
+                let isReference: Bool = table == Database.Reference.table
                 let excluded: [Database.Row.ID: Data?] = excluded[table] ?? [:]
                 for condition: String in ["upload IS NOT NULL", "\(Database.Connection.isReady) AND ours <> x'00'", "\(Database.Connection.isReady) AND ours = x'00'"] {
                     guard let statement: OpaquePointer = try connection.statement(ifTablesExist: #"SELECT schema, modified, failure, ours, theirs, base, tag, upload, id FROM main."\#(table)" WHERE \#(condition) ORDER BY modified LIMIT ?1"#) else { break }
@@ -370,7 +370,7 @@ extension Database {
                         let row: Database.Row = Database.Connection.row(try Database.Connection.rowID(statement, 8), from: statement)
                         if excluded.isEmpty || excluded[row.id] != .some(row.tag) {
                             let isDeletion: Bool = (row.upload?.sent ?? row.ours) == Database.Row.tombstone
-                            let group: Int = isDeletion ? (isRelationship ? 2 : 3) : (isRelationship ? 1 : 0)
+                            let group: Int = isDeletion ? (isReference ? 2 : 3) : (isReference ? 1 : 0)
                             groups[row.upload == nil ? group + 4 : group].append((type: table, row: row))
                         }
                     }

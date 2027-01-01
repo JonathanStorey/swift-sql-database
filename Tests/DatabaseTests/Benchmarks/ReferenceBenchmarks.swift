@@ -4,7 +4,7 @@ import Testing
 
 /// What a `@Reference` costs: on a type that has one, and on the one lookup behind each read, as links grow.
 extension Benchmarks {
-    @Suite struct Relationships {
+    @Suite struct ReferenceBenchmarks {
         struct Author: Codable, Equatable, Identifiable, Sendable {
             var id: UUID = UUID()
             var name: String
@@ -47,7 +47,7 @@ extension Benchmarks {
             @Reference(from: \First.second) var first: First?
         }
 
-        /// Inserting, saving and fetching a value with `name`, against the same value with fewer relationships, none linked.
+        /// Inserting, saving and fetching a value with `name`, against the same value with fewer references, none linked.
         static func values<T: Codable & Identifiable & Sendable>(_ name: String, _ make: (Int) -> T) throws where T.ID == UUID {
             let values: [T] = (0..<1_000).map(make)
             let count: Double = Double(values.count)

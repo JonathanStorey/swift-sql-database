@@ -13,7 +13,7 @@ import Testing
         var cover: Cover = Cover()
         /// Named as what `Record` has inside, which must not hide it.
         var context: String = ""
-        /// Stored in the note, and so no relationship.
+        /// Stored in the note, and so no reference.
         var photos: [Photo] = []
         @Reference var author: Author?
         @References var tags: [Tag]
@@ -459,7 +459,7 @@ import Testing
         try await shows("One", "Ann", "None")
         #expect(log.isNone == false)
 
-        // Typed, which runs the author's view alone, edited elsewhere, and with a relationship of its own.
+        // Typed, which runs the author's view alone, edited elsewhere, and with a reference of its own.
         log.pages = 0
         log.name?.wrappedValue = "Ann B"
         try await shows("One", "Ann B", "None")

@@ -244,7 +244,7 @@ import Testing
         #expect(try context.fetch(Page.self, id: page.id)?.$scan.read() == Data([1, 2]))
     }
 
-    /// What a server's own package does with an upload and a relationship, with no more than an app sees.
+    /// What a server's own package does with an upload and a reference, with no more than an app sees.
     @Test func aServerReadsUploads() {
         func request(for upload: Database.Upload) -> String {
             switch upload.change {
@@ -255,7 +255,7 @@ import Testing
         }
         // Only the database makes an upload, so that this compiles is the test.
         _ = request(for:)
-        let relationship: Database.Reference = Database.Reference(source: .init(type: "Errand", id: "E1"), property: "assignee", target: .init(type: "Person", id: "P1"))
-        #expect(relationship.target.id == "P1")
+        let reference: Database.Reference = Database.Reference(source: .init(type: "Errand", id: "E1"), property: "assignee", target: .init(type: "Person", id: "P1"))
+        #expect(reference.target.id == "P1")
     }
 }

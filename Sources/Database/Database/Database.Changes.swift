@@ -4,9 +4,9 @@ import Versioning
 extension Database {
     /// What a save, a sync or a rollback changed, which tells whose readers to tell. A file that several processes save to keeps the last ones.
     struct Changes: Codable, Sendable {
-        /// The values changed, and both ends of each relationship changed. Nil when they are too many to name, so anything may have.
+        /// The values changed, and both ends of each reference changed. Nil when they are too many to name, so anything may have.
         private(set) var values: Set<Reference.End>? = []
-        /// Whether there are more or fewer values or relationships, or more or fewer that can be read.
+        /// Whether there are more or fewer values or references, or more or fewer that can be read.
         private(set) var isCounted: Bool = false
 
         /// The most values it names. Past them, one query for each list costs less than finding which each changes.
@@ -20,10 +20,10 @@ extension Database {
             guard values != nil else { return }
             if isCounted || (old == nil) != (new == nil) { self.isCounted = true }
             guard table == Reference.table else { return insert([Reference.End(type: table, id: id)]) }
-            // Its id tells its ends, so either version has them. One a server wrote that does not read as a relationship is none.
-            guard let relationship: Reference = [new, old].lazy.compactMap({ (value: Data?) -> Reference? in value.flatMap { (value: Data) -> Reference? in try? JSONBDecoder().decode(Reference.self, from: value) } }).first else { return }
+            // Its id tells its ends, so either version has them. One a server wrote that does not read as a reference is none.
+            guard let reference: Reference = [new, old].lazy.compactMap({ (value: Data?) -> Reference? in value.flatMap { (value: Data) -> Reference? in try? JSONBDecoder().decode(Reference.self, from: value) } }).first else { return }
             self.isCounted = true
-            insert([relationship.source, relationship.target])
+            insert([reference.source, reference.target])
         }
 
         /// Adds `ends`, with `isCounted` when there are more or fewer values.

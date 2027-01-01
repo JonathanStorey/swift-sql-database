@@ -2,7 +2,7 @@
 import Foundation
 import Testing
 
-/// `fetch(_:live:)`, behind `@Record`: values whose relationships read what they refer to now. On the main thread, as views are.
+/// `fetch(_:live:)`, behind `@Record`: values whose references read what they refer to now. On the main thread, as views are.
 @MainActor @Suite struct LiveTests {
     typealias Author = ReferencesTests.Author
     typealias Book = ReferencesTests.Book
@@ -45,7 +45,7 @@ import Testing
         #expect(tags.allSatisfy { (tag: Tag) -> Bool in tag.books.map(\.title) == ["Emma"] })
     }
 
-    /// The same copy, as a relationship changes. What it stores stays as fetched.
+    /// The same copy, as a reference changes. What it stores stays as fetched.
     @Test func followsEachChange() throws {
         let live: Book = try live()
         context.insert(Author(id: 1, name: "Ann B"))

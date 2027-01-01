@@ -3,7 +3,7 @@ import Foundation
 @testable import Database
 import Testing
 
-/// `Timestamp` as the id of a value, and what orders relationships.
+/// `Timestamp` as the id of a value, and what orders references.
 @Suite struct TimestampTests {
     struct Entry: Codable, Identifiable {
         var id: Timestamp = Timestamp()
@@ -45,7 +45,7 @@ import Testing
     }
 
     /// Groups and single values added one right after another come in exactly that order.
-    @MainActor @Test func relationshipsKeepTheOrderTheyWereAddedIn() async throws {
+    @MainActor @Test func referencesKeepTheOrderTheyWereAddedIn() async throws {
         let database: Database = try Database()
         let context: Database.Context = database.mainContext
         let entry: Entry = Entry(title: "Entry")
@@ -75,24 +75,24 @@ import Testing
         #expect(last < last.advanced(by: 1))
     }
 
-    /// A relationship's JSON has its timestamp as text, and one the server wrote in lowercase orders as any other.
+    /// A reference's JSON has its timestamp as text, and one the server wrote in lowercase orders as any other.
     @MainActor @Test func aServerMayWriteTheTextInEitherCase() async throws {
         let entry: Database.Reference.End = .init(type: Database.tableName(for: Entry.self), id: UUID().uuidString)
-        let relationships: [Database.Reference] = (0..<40).map { (id: Int) -> Database.Reference in
+        let references: [Database.Reference] = (0..<40).map { (id: Int) -> Database.Reference in
             Database.Reference(source: entry, property: "labels", target: .init(type: Database.tableName(for: Label.self), id: "\(id)"))
         }
         let database: Database = try Database()
         var batch: Database.Batch = Database.Batch()
-        for (index, relationship): (Int, Database.Reference) in relationships.enumerated().shuffled() {
-            let text: String = relationship.timestamp.rawValue.uuidString
-            let json: String = String(decoding: try JSONEncoder().encode(relationship), as: UTF8.self)
+        for (index, reference): (Int, Database.Reference) in references.enumerated().shuffled() {
+            let text: String = reference.timestamp.rawValue.uuidString
+            let json: String = String(decoding: try JSONEncoder().encode(reference), as: UTF8.self)
             #expect(json.contains(#""timestamp":"\#(text)""#))
-            batch.insert(json: index.isMultiple(of: 2) ? json : json.replacingOccurrences(of: text, with: text.lowercased()), type: Database.Reference.table, id: relationship.id.uuidString, tag: Data("1".utf8))
+            batch.insert(json: index.isMultiple(of: 2) ? json : json.replacingOccurrences(of: text, with: text.lowercased()), type: Database.Reference.table, id: reference.id.uuidString, tag: Data("1".utf8))
         }
         _ = try database.save(batch)
         let place: Database.Reference.Place = (id: entry.id, side: (type: entry.type, property: "labels", isToOne: false))
         let order: [String] = try database.transaction { (connection: inout Database.Connection) throws -> [String] in try connection.targets(of: place, inverse: nil) }
-        #expect(order == relationships.map(\.target.id))
+        #expect(order == references.map(\.target.id))
     }
 
     /// A server that keeps a column has one timestamp for its whole list, and every device gives each value in it the same one.
@@ -106,7 +106,7 @@ import Testing
             batch.insert(targets, replacing: "labels", of: entry, timestamp: timestamp, tag: Data("1".utf8))
             _ = try database.save(batch)
             return try database.transaction { (connection: inout Database.Connection) throws -> [Database.Reference.Found] in
-                try connection.relationships(of: (id: entry.id, side: (type: entry.type, property: "labels", isToOne: false)), inverse: nil).reversed()
+                try connection.references(of: (id: entry.id, side: (type: entry.type, property: "labels", isToOne: false)), inverse: nil).reversed()
             }
         }
         #expect(devices[0].map(\.other) == targets.map(\.id))

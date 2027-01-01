@@ -73,7 +73,7 @@ extension Database.Context {
     }
 
     /// Changes the drafts with `body`, and then tells those who read what changed: the values it returns, and with `isCounted` how many
-    /// values or relationships there are.
+    /// values or references there are.
     func edit(_ body: (inout Database.Connection) throws -> (values: [Database.Reference.End], isCounted: Bool)) {
         do {
             let (hasTurned, values, isCounted, told): (Bool, [Database.Reference.End], Bool, Told) = try drafts.connection.withLock { (drafts: inout Database.Connection) throws -> (Bool, [Database.Reference.End], Bool, Told) in

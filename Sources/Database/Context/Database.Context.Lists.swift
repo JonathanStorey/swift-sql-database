@@ -19,7 +19,7 @@ extension Database.Context {
         /// Its sort when Swift does it, which its SQL then does not tell.
         let sort: [AnyHashable]
         let limit: Int?
-        /// The relationships each value comes with.
+        /// The references each value comes with.
         let properties: [AnyKeyPath]
         /// What follows it: a ``List``, a ``Count`` or ``Failures``.
         let kind: ObjectIdentifier
@@ -66,7 +66,7 @@ extension Database.Context {
         /// How many edits it followed since it was last read.
         var edits: Int { get set }
         /// The tables of the other types it reads, through its predicate or for the values it comes with. A change there runs its query
-        /// again, as does any value or relationship more or less.
+        /// again, as does any value or reference more or less.
         var related: Set<String> { get }
         /// Whether a view keeps it, by a ``Reader``.
         var isShown: Bool { get }
@@ -109,7 +109,7 @@ extension Database.Context {
     typealias Told = (queries: [Query], areMoved: Bool)
 
     /// Has all that is followed take the changes in, and returns those whose readers to tell, once the drafts are released: `values`
-    /// changed, and with `isCounted` there are more or fewer values or relationships.
+    /// changed, and with `isCounted` there are more or fewer values or references.
     func follow(_ values: [Database.Reference.End], isCounted: Bool, drafts: inout Database.Connection) throws -> Told {
         guard isCounted || !values.isEmpty else { return (queries: [], areMoved: false) }
         var areMoved: Bool = false

@@ -3,14 +3,14 @@ import Foundation
 import Testing
 import Versioning
 
-/// `@References`: linking, order, removing, both sides of a relationship with many values, counting, and reading many at once.
+/// `@References`: linking, order, removing, both sides of a reference with many values, counting, and reading many at once.
 @Suite struct ReferencesTests {
     struct Author: Codable, Equatable, Identifiable, Sendable {
         var id: Int
         var name: String = ""
         @References var books: [Book]
 
-        /// Not a relationship.
+        /// Not a reference.
         var none: [Book] { [] }
     }
 
@@ -38,7 +38,7 @@ import Versioning
     let bob: Author = Author(id: 2, name: "Bob")
     let tags: [Tag] = ["fiction", "classic", "short", "funny"].map { (id: String) -> Tag in Tag(id: id) }
 
-    static func relationships(_ database: Database) throws -> [Database.Reference] {
+    static func references(_ database: Database) throws -> [Database.Reference] {
         Database.Context(database).fetch(Database.Reference.self)
     }
 
@@ -55,7 +55,7 @@ import Versioning
             context.insert(Author(id: 2, name: "Bob"), into: old.author)
             context.insert([Tag(id: "short")], into: old.tags)
             try context.save()
-            // One saved before, new ones, and one given twice, whose last value stays. Each knows its own relationships from then on.
+            // One saved before, new ones, and one given twice, whose last value stays. Each knows its own references from then on.
             let books: [Book] = [
                 Book(id: ids[0], title: "New"), Book(id: ids[1], title: "First"), Book(id: ids[2], title: "Second"),
                 Book(id: ids[3], title: "Once"), Book(id: ids[3], title: "Twice"),
@@ -97,18 +97,18 @@ import Versioning
             let author: Author = try #require(context.fetch(Author.self, id: id))
             #expect(context.fetch(author.books).map(\.title) == stride(from: id, to: books.count, by: 10).map { "Book \($0)" })
         }
-        // Rolled back, they take their relationships with them.
+        // Rolled back, they take their references with them.
         let people: [Person] = (0..<2).map { (index: Int) -> Person in Person(id: index) }
         context.insert(people)
         for person: Person in people { context.insert(Person(id: 9), into: person.follows) }
         #expect(context.fetchCount(Person.self, where: #Predicate { $0.follows.count == 1 }) == 2)
         context.rollback()
         #expect(!context.hasChanges && context.fetchCount(Person.self) == 0)
-        #expect(try Self.relationships(database).count == 100)
+        #expect(try Self.references(database).count == 100)
     }
 
-    /// A relationship says nothing on its own, so a list of them is a list of nulls, and all are equal.
-    @Test func relationshipsAloneAreNull() throws {
+    /// A reference says nothing on its own, so a list of them is a list of nulls, and all are equal.
+    @Test func referencesAloneAreNull() throws {
         let one: [Reference<Author>] = [Reference(), Reference(deleteRule: .cascade)]
         let many: [References<Tag>] = [References(deleteRule: .cascade)]
         #expect(try JSONRepresentation(one) == .array([.null, .null]))
@@ -126,7 +126,7 @@ import Versioning
 
     // MARK: Counting
 
-    /// SQLite counts by a relationship's text, so an id that looks like another kind of key is still found by its own.
+    /// SQLite counts by a reference's text, so an id that looks like another kind of key is still found by its own.
     @Test func countingFindsEveryKindOfID() throws {
         let database: Database = try Database()
         let context: Database.Context = Database.Context(database)
@@ -156,7 +156,7 @@ import Versioning
         #expect(context.fetchCount(people[0].followers) == 1)
     }
 
-    /// A relationship made from either end is one, and one whose value never arrived, or that is no relationship, is none.
+    /// A reference made from either end is one, and one whose value never arrived, or that is no reference, is none.
     @Test func countingAgreesWithFetching() throws {
         let database: Database = try Database()
         let context: Database.Context = Database.Context(database)
@@ -182,7 +182,7 @@ import Versioning
         server.insert(json: json, id: missing.id.uuidString, tag: Data([1]), type: Database.Reference.table)
         server.insert(json: json, id: "no UUID", tag: Data([1]), type: Database.Reference.table)
         try server.save()
-        #expect(try Self.relationships(database).count > 2)
+        #expect(try Self.references(database).count > 2)
         #expect(context.fetch(book.tags) == [tags[0]])
         #expect(context.fetchCount(book.tags) == 1)
     }
@@ -208,7 +208,7 @@ import Versioning
         #expect(one.fetchCount(book.tags) == 1)
     }
 
-    /// A value from one context brings what that one learned to another, which may save its relationships before it uses the type.
+    /// A value from one context brings what that one learned to another, which may save its references before it uses the type.
     @Test func aValueBringsItsTypesToAnotherContext() throws {
         let database: Database = try Database()
         let (one, two): (Database.Context, Database.Context) = (Database.Context(database), Database.Context(database))
@@ -218,8 +218,8 @@ import Versioning
         try one.save()
         two.insert(bob, into: book.author)
         try two.save()
-        // It refers to one, so the older relationship is gone.
-        #expect(try Self.relationships(database).count == 1)
+        // It refers to one, so the older reference is gone.
+        #expect(try Self.references(database).count == 1)
         #expect(one.fetch(book.author) == bob)
     }
 
@@ -269,7 +269,7 @@ import Versioning
         try context.save()
         #expect(context.fetch(book.tags) == tags)
         #expect(context.fetchCount(Tag.self) == 4)
-        #expect(try Self.relationships(database).count == 5)
+        #expect(try Self.references(database).count == 5)
     }
 
     // MARK: Several values
@@ -290,7 +290,7 @@ import Versioning
         try context.save()
         #expect(context.fetch(book.tags) == expected)
         #expect(context.fetchCount(Tag.self) == 4)
-        #expect(try Self.relationships(database).count == 4)
+        #expect(try Self.references(database).count == 4)
         // All there already, they make no draft, and neither does none.
         context.insert(tags, into: book.tags)
         context.insert([], into: book.tags)
@@ -338,7 +338,7 @@ import Versioning
         #expect(context.fetch(book.tags).isEmpty)
         #expect(context.fetch(other.tags) == [tags[0], tags[2], tags[3]])
         #expect(context.fetchCount(Tag.self) == 4)
-        #expect(try Self.relationships(database).count == 3)
+        #expect(try Self.references(database).count == 3)
         context.removeAll(from: book.tags)
         #expect(!context.hasChanges)
         // Taken back by a rollback.
@@ -362,7 +362,7 @@ import Versioning
         try context.save()
         #expect(context.fetch(Book.self, sortedBy: [SortDescriptor(\.title)], including: \.author).map(\.author) == [bob, nil, bob])
         #expect(context.fetchCount(Book.self) == 3)
-        #expect(try Self.relationships(database).count == 2)
+        #expect(try Self.references(database).count == 2)
     }
 
     /// One deleted here and given again among others is back, with the others.
@@ -453,9 +453,9 @@ import Versioning
             #expect(context.fetchCount(ann.books) == 2)
             try context.save()
         }
-        #expect(try Self.relationships(database).count == 3)
+        #expect(try Self.references(database).count == 3)
         // The link starts at the side without `from:`, whichever made it.
-        #expect(try Self.relationships(database).allSatisfy { (relationship: Database.Reference) -> Bool in relationship.source.type == Database.tableName(for: Author.self) && relationship.property == "books" })
+        #expect(try Self.references(database).allSatisfy { (reference: Database.Reference) -> Bool in reference.source.type == Database.tableName(for: Author.self) && reference.property == "books" })
         if isFirst { context.remove(ann, from: books[0].author) } else { context.remove(books[0], from: ann.books) }
         try context.save()
         #expect(context.fetch(ann.books) == [books[2]])
@@ -482,7 +482,7 @@ import Versioning
         context.remove(two, from: short.books)
         #expect(context.fetch(two.tags).map(\.id) == ["classic", "funny"])
         try context.save()
-        #expect(try Self.relationships(database).count == 5)
+        #expect(try Self.references(database).count == 5)
     }
 
     @Test func peopleFollowEachOther() throws {
@@ -515,7 +515,7 @@ import Versioning
         }
         #expect(context.fetch(book.author) == bob)
         try context.save()
-        #expect(try Self.relationships(database).count == 1)
+        #expect(try Self.references(database).count == 1)
         #expect(context.fetch(book.author) == bob)
         #expect(context.fetch(bob.books) == [book])
         #expect(context.fetch(ann.books).isEmpty)
@@ -523,7 +523,7 @@ import Versioning
         try context.save()
         #expect(context.fetch(ann.books) == [book])
         #expect(context.fetch(bob.books).isEmpty)
-        #expect(try Self.relationships(database).count == 1)
+        #expect(try Self.references(database).count == 1)
     }
 
     struct Plain: Codable, Identifiable, Sendable {
@@ -598,7 +598,7 @@ import Versioning
         for tag: Tag in [tags[2], tags[0]] { two.insert(tag, into: book.tags) }
         two.insert(bob, into: book.author)
         try two.save()
-        // Unsaved beside those just saved: the later author wins, and the tag both added is one relationship, which moves to its later
+        // Unsaved beside those just saved: the later author wins, and the tag both added is one reference, which moves to its later
         // place once they merge.
         for ids: [String] in [["fiction", "classic", "short"], ["classic", "short", "fiction"]] {
             #expect(one.fetch(book.tags).map(\.id) == ids)
@@ -608,7 +608,7 @@ import Versioning
             #expect(one.fetch(bob.books) == [book])
             try one.save()
         }
-        #expect(try Self.relationships(database).count == 4)
+        #expect(try Self.references(database).count == 4)
         two.remove(tags[0], from: book.tags)
         try two.save()
         #expect(one.fetch(book.tags).map(\.id) == ["classic", "short"])
@@ -629,11 +629,11 @@ import Versioning
             #expect(context.fetchCount(book.tags) == 3)
             try context.save()
         }
-        #expect(try Self.relationships(database).count == 4)
+        #expect(try Self.references(database).count == 4)
         context.delete(Book.self, id: book.id)
         try context.save()
         #expect(context.fetch(ann.books).isEmpty)
-        #expect(try Self.relationships(database).isEmpty)
+        #expect(try Self.references(database).isEmpty)
         #expect(context.fetchCount(Tag.self) == 3)
     }
 
@@ -648,14 +648,14 @@ import Versioning
         let author: Author = try #require(context.fetch(Author.self, id: 1))
         #expect(context.fetch(author.books).map(\.title) == ["Emma, revised"])
         #expect(context.fetch(Author.self, including: \.books).first?.books.map(\.title) == ["Emma, revised"])
-        // What it returns knows its own relationships.
+        // What it returns knows its own references.
         let first: Book = try #require(context.fetch(author.books).first)
         #expect(context.fetch(first.author)?.id == 1)
     }
 
     // MARK: Many at once
 
-    @Test func fetchesOneRelationshipOfManyValues() throws {
+    @Test func fetchesOneReferenceOfManyValues() throws {
         let context: Database.Context = Database.Context(try Database())
         let books: [Book] = (0..<20).map { (index: Int) -> Book in Book(title: "\(index)") }
         for (index, book): (Int, Book) in books.enumerated() {
@@ -759,7 +759,7 @@ import Versioning
         context.insert(Tag(id: "new"), into: reopened.tags)
         try context.save()
         #expect(context.fetch(Book.self, including: \.tags).first?.tags.map(\.id) == ["fiction", "short", "funny", "classic", "new"])
-        #expect(try Self.relationships(database).count == 6)
+        #expect(try Self.references(database).count == 6)
     }
 
     /// Two thousand in one list: read, counted, cut short from the other side, and gone with the value that holds it.
@@ -776,10 +776,10 @@ import Versioning
         #expect(context.fetchCount(ann.books) == 1_900)
         try context.save()
         #expect(context.fetch(ann.books) == Array(books.dropFirst(100)))
-        #expect(try Self.relationships(database).count == 1_900)
+        #expect(try Self.references(database).count == 1_900)
         context.delete(Author.self, id: ann.id)
         try context.save()
-        #expect(try Self.relationships(database).isEmpty)
+        #expect(try Self.references(database).isEmpty)
         #expect(context.fetch(books[200].author) == nil)
         #expect(context.fetchCount(Book.self) == 1_900)
     }
@@ -824,7 +824,7 @@ import Versioning
         let author: Author = try #require(first.fetch(shared.author) as Author?)
         #expect(first.fetch(Author.self, including: \.books).filter { $0.books.contains(shared) }.map(\.id) == [author.id])
         // Each save leaves one link of the shared book, so 200 books, 200 tags and that one.
-        #expect(try Self.relationships(database).count == 401)
+        #expect(try Self.references(database).count == 401)
     }
 
     // MARK: At random
@@ -898,6 +898,6 @@ import Versioning
             }
         }
         try context.save()
-        #expect(try Self.relationships(database).count == written.count + tagged.count)
+        #expect(try Self.references(database).count == written.count + tagged.count)
     }
 }

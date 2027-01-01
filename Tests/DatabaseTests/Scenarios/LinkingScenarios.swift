@@ -10,7 +10,7 @@ struct LinkedAuthor: Codable, Equatable, Identifiable, Sendable {
     var name: String
 }
 
-/// A value with a relationship, for the scenarios that link.
+/// A value with a reference, for the scenarios that link.
 struct LinkedBook: Codable, Equatable, Identifiable, Sendable {
     var id: String
     var title: String
@@ -95,7 +95,7 @@ extension TestDevice {
     }
 
     /// Every link this device holds that is not deleted.
-    func relationships() throws -> [Database.Reference] {
+    func references() throws -> [Database.Reference] {
         app.fetch(Database.Reference.self)
     }
 }
@@ -125,13 +125,13 @@ extension Scenarios {
             for _ in 0..<3 { for device: TestDevice in devices { try await device.sync() } }
             let books: String = Database.tableName(for: LinkedBook.self)
             let authors: String = Database.tableName(for: LinkedAuthor.self)
-            let held: [Set<UUID>] = try devices.map { (device: TestDevice) throws -> Set<UUID> in Set(try device.relationships().map(\.id)) }
+            let held: [Set<UUID>] = try devices.map { (device: TestDevice) throws -> Set<UUID> in Set(try device.references().map(\.id)) }
             let live: Set<TestServer.Key> = server.live
             #expect(held.allSatisfy { (ids: Set<UUID>) -> Bool in ids == held[0] })
             #expect(live.count { (key: TestServer.Key) -> Bool in key.type == Database.Reference.table } == held[0].count)
-            for relationship: Database.Reference in try devices[0].relationships() {
-                #expect(relationship.source.type == books && live.contains(relationship.source))
-                #expect(relationship.target.type == authors && live.contains(relationship.target))
+            for reference: Database.Reference in try devices[0].references() {
+                #expect(reference.source.type == books && live.contains(reference.source))
+                #expect(reference.target.type == authors && live.contains(reference.target))
             }
             for device: TestDevice in devices { #expect(try device.waiting().isEmpty) }
         }
@@ -197,7 +197,7 @@ extension Scenarios {
                 try phone.save()
                 try await Self.settle(server, phone, mac)
                 for device: TestDevice in [phone, mac] { #expect(try device.author(ofBook: "b1") == nil) }
-                #expect(try phone.relationships().isEmpty)
+                #expect(try phone.references().isEmpty)
             }
         }
 
@@ -212,7 +212,7 @@ extension Scenarios {
                 try phone.save()
                 try await Self.settle(server, phone, mac)
                 for device: TestDevice in [phone, mac] { #expect(try device.author(ofBook: "b1") == nil) }
-                #expect(try mac.relationships().isEmpty)
+                #expect(try mac.references().isEmpty)
             }
         }
 
@@ -229,7 +229,7 @@ extension Scenarios {
         }
 
         /// One device clears the author while the other clears it and gives the same one again. The two touch one
-        /// relationship, and the one given again stays, with nothing left waiting for the app.
+        /// reference, and the one given again stays, with nothing left waiting for the app.
         @Test(arguments: [true, false]) func anAuthorGivenAgainOutlivesItsRemovalElsewhere(removalFirst: Bool) async throws {
             try await Scenarios.play {
                 let (server, phone, mac): (TestServer, TestDevice, TestDevice) = try await Self.pair()
@@ -242,7 +242,7 @@ extension Scenarios {
                 for _ in 0..<4 { for device: TestDevice in removalFirst ? [phone, mac] : [mac, phone] { try await device.sync() } }
                 for device: TestDevice in [phone, mac] {
                     #expect(try device.author(ofBook: "b1") == "ann")
-                    #expect(try device.relationships().count == 1)
+                    #expect(try device.references().count == 1)
                     #expect(device.app.failures(of: Database.Reference.self).isEmpty)
                 }
                 try await Self.settle(server, phone, mac)
@@ -259,7 +259,7 @@ extension Scenarios {
                     #expect(try device.author(ofBook: "b1") == nil)
                     #expect(device.app.fetch(LinkedBook.self, id: "b1") != nil)
                 }
-                #expect(try mac.relationships().isEmpty)
+                #expect(try mac.references().isEmpty)
             }
         }
 
@@ -290,7 +290,7 @@ extension Scenarios {
                     #expect(device.app.fetch(LinkedBook.self, id: "b2")?.title == "Persuasion")
                     #expect(try device.author(ofBook: "b2") == nil)
                 }
-                #expect(try phone.relationships().isEmpty)
+                #expect(try phone.references().isEmpty)
             }
         }
 
@@ -341,7 +341,7 @@ extension Scenarios {
         }
 
         /// The server writes its JSON its own way, and with a field this version of the app does not know. An author fetched from it and
-        /// related as they are is no edit: only the relationship uploads.
+        /// related as they are is no edit: only the reference uploads.
         @Test func anAuthorAsTheServerWroteThemIsNoEdit() async throws {
             try await Scenarios.play {
                 let (_, phone, _): (TestServer, TestDevice, TestDevice) = try await Self.pair()
@@ -384,13 +384,13 @@ extension Scenarios {
                 let (server, _, _): (TestServer, TestDevice, TestDevice) = try await Self.pair()
                 let changes: [(key: TestServer.Key, record: TestServer.Record)] = server.changes(since: 0).changes
                 let late: TestDevice = try TestDevice(server)
-                for isRelationship: Bool in [true, false] {
+                for isReference: Bool in [true, false] {
                     try await late.session.transaction { (batch: inout Database.Batch) throws -> Void in
-                        for (key, record): (TestServer.Key, TestServer.Record) in changes where (key.type == Database.Reference.table) == isRelationship {
+                        for (key, record): (TestServer.Key, TestServer.Record) in changes where (key.type == Database.Reference.table) == isReference {
                             batch.insert(json: try #require(record.json), type: key.type, id: key.id, tag: record.tag)
                         }
                     }
-                    #expect(try late.author(ofBook: "b1") == (isRelationship ? nil : "ann"))
+                    #expect(try late.author(ofBook: "b1") == (isReference ? nil : "ann"))
                 }
                 #expect(try late.waiting().isEmpty)
             }
@@ -410,14 +410,14 @@ extension Scenarios {
                     // Deleting the author in a launch that never linked anything still clears the link.
                     phone.app.delete(LinkedAuthor.self, id: "ann")
                     try phone.save()
-                    #expect(try phone.relationships().isEmpty)
+                    #expect(try phone.references().isEmpty)
                     try await Self.settle(server, phone)
                 }
             }
         }
 
-        /// A launch that has changed no relationship merges those that arrive, as no app uses their type.
-        @Test func aRelationshipMergesInALaunchThatMadeNone() async throws {
+        /// A launch that has changed no reference merges those that arrive, as no app uses their type.
+        @Test func aReferenceMergesInALaunchThatMadeNone() async throws {
             try await Scenarios.play(iterations: 10) {
                 try await Scenarios.onFile { (url: URL) async throws -> Void in
                     let server: TestServer = TestServer()
@@ -476,7 +476,7 @@ extension Scenarios {
                 try phone.save()
                 for _ in 0..<3 { for device: TestDevice in [phone, mac] { try await device.sync() } }
                 for device: TestDevice in [phone, mac] { #expect(try device.passports().isEmpty) }
-                #expect(try mac.relationships().isEmpty)
+                #expect(try mac.references().isEmpty)
             }
         }
 
@@ -540,7 +540,7 @@ extension Scenarios {
                 for _ in 0..<3 { for device: TestDevice in [phone, mac] { try await device.sync() } }
                 for device: TestDevice in [phone, mac] {
                     #expect(try device.films() == ["f1": "none: b c a d"])
-                    #expect(try device.relationships().count == 4)
+                    #expect(try device.references().count == 4)
                     #expect(try device.waiting().isEmpty)
                 }
                 // Removing the one both added removes it everywhere.
@@ -553,7 +553,7 @@ extension Scenarios {
         }
 
         /// One device removes a value from a list while the other removes it and adds it again. The two touch one
-        /// relationship, and the one made again stays, last, with nothing left waiting for the app.
+        /// reference, and the one made again stays, last, with nothing left waiting for the app.
         @Test(arguments: [true, false]) func aValueAddedAgainOutlivesItsRemovalElsewhere(removalFirst: Bool) async throws {
             try await Scenarios.play {
                 let (_, phone, mac): (TestServer, TestDevice, TestDevice) = try await Self.films()
@@ -572,7 +572,7 @@ extension Scenarios {
                 for _ in 0..<4 { for device: TestDevice in removalFirst ? [phone, mac] : [mac, phone] { try await device.sync() } }
                 for device: TestDevice in [phone, mac] {
                     #expect(try device.films() == ["f1": "none: b a"])
-                    #expect(try device.relationships().count == 2)
+                    #expect(try device.references().count == 2)
                     #expect(try device.waiting().isEmpty)
                     #expect(device.app.failures(of: Database.Reference.self).isEmpty)
                 }
@@ -610,7 +610,7 @@ extension Scenarios {
                 for _ in 0..<3 { for device: TestDevice in [mac, phone] { try await device.sync() } }
                 for device: TestDevice in [phone, mac] {
                     #expect(try device.films() == ["f1": "s2: "])
-                    #expect(try device.relationships().count == 1)
+                    #expect(try device.references().count == 1)
                 }
                 let live: Int = server.live.count { $0.type == Database.Reference.table }
                 #expect(live == 1)
@@ -672,7 +672,7 @@ extension Scenarios {
                 for _ in 0..<5 { for device: TestDevice in devices { try await device.sync() } }
                 let seen: Set<[String: String]> = Set(try devices.map { (device: TestDevice) throws -> [String: String] in try device.films() })
                 #expect(seen.count == 1, "devices show \(seen)")
-                let held: [Set<UUID>] = try devices.map { (device: TestDevice) throws -> Set<UUID> in Set(try device.relationships().map(\.id)) }
+                let held: [Set<UUID>] = try devices.map { (device: TestDevice) throws -> Set<UUID> in Set(try device.references().map(\.id)) }
                 #expect(held.allSatisfy { (ids: Set<UUID>) -> Bool in ids == held[0] })
                 // One link for each value a list shows, at most: none that lost, and none twice.
                 let shown: Int = seen.first?.values.reduce(0) { (count: Int, film: String) -> Int in
@@ -712,13 +712,13 @@ extension Scenarios {
                 for _ in 0..<4 { for device: TestDevice in devices { try await device.sync() } }
                 let seen: Set<[String: String]> = Set(try devices.map { (device: TestDevice) throws -> [String: String] in try device.passports() })
                 #expect(seen.count == 1, "devices show \(seen)")
-                let held: [Set<UUID>] = try devices.map { (device: TestDevice) throws -> Set<UUID> in Set(try device.relationships().map(\.id)) }
+                let held: [Set<UUID>] = try devices.map { (device: TestDevice) throws -> Set<UUID> in Set(try device.references().map(\.id)) }
                 #expect(held.allSatisfy { (ids: Set<UUID>) -> Bool in ids == held[0] })
             }
         }
 
-        /// While three devices fill, move, empty, delete and sync at random, saved or not, every predicate that reads a relationship selects
-        /// what the fetch of that relationship shows, whatever has yet to merge, arrive or save.
+        /// While three devices fill, move, empty, delete and sync at random, saved or not, every predicate that reads a reference selects
+        /// what the fetch of that reference shows, whatever has yet to merge, arrive or save.
         @Test(arguments: 1...12 as ClosedRange<UInt64>) func predicatesSelectWhatFetchesShow(seed: UInt64) async throws {
             try await Scenarios.play(variant: "seed \(seed)", iterations: 2) {
                 var random: SeededGenerator = SeededGenerator(state: seed)
@@ -813,7 +813,7 @@ extension Scenarios {
                     let seen: Set<String?> = Set(try devices.map { (device: TestDevice) throws -> String? in try device.author(ofBook: book) })
                     #expect(seen.count == 1, "\(book) has authors \(seen)")
                 }
-                let held: [Set<UUID>] = try devices.map { (device: TestDevice) throws -> Set<UUID> in Set(try device.relationships().map(\.id)) }
+                let held: [Set<UUID>] = try devices.map { (device: TestDevice) throws -> Set<UUID> in Set(try device.references().map(\.id)) }
                 #expect(held.allSatisfy { (ids: Set<UUID>) -> Bool in ids == held[0] })
             }
         }

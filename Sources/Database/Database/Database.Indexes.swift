@@ -54,7 +54,7 @@ extension Database {
 
     /// The columns of the index that gives a list its `order`: those it sorts by, and the id that breaks its ties. Ascending is an
     /// index's own order, so a lookup of the same value finds this index by its name. An index holds nothing of another value, so the
-    /// columns end before the first read through a relationship, and are none when that is what a list sorts by first.
+    /// columns end before the first read through a reference, and are none when that is what a list sorts by first.
     static func indexColumns(sortedBy order: [String]) -> [String] {
         let columns: [String] = order.prefix { (term: String) -> Bool in !term.hasPrefix(PredicateSQL.relatedTerm) }
             .map { (term: String) -> String in term.hasSuffix(" ASC") ? String(term.dropLast(4)) : term }

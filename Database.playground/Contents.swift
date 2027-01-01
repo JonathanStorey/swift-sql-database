@@ -250,9 +250,9 @@ await step("The same through the index") {
 let count: Int = await step("Count the books whose title has \"99\"") { context.fetchCount(Book.self, where: #Predicate { $0.title.contains("99") }) }
 check(count == shelf.filter { $0.title.contains("99") }.count, "Swift counts the same, \(count)")
 
-//: ## 4. Relationships
+//: ## 4. References
 
-chapter("Relationships")
+chapter("References")
 let jane: Author = Author(name: "Jane")
 let fiction: Tag = Tag(id: "fiction")
 let classic: Tag = Tag(id: "classic")
@@ -265,7 +265,7 @@ try await step("Give Emma an author and two tags") {
 }
 check(context.fetch(emma.author)?.name == "Jane", "Emma's author is Jane")
 check(context.fetch(emma.tags).map(\.id) == ["fiction", "classic"], "Its tags are in the order they were added")
-check(context.fetch(jane.books).map(\.title) == ["Emma"], "Jane's books are the same relationship from the other side")
+check(context.fetch(jane.books).map(\.title) == ["Emma"], "Jane's books are the same reference from the other side")
 check(context.fetchCount(emma.tags) == 2, "Counting them decodes none")
 let byJane: [Book] = await step("Find books by the author's name") { context.fetch(Book.self, where: #Predicate { $0.author?.name == "Jane" }) }
 check(byJane.map(\.title) == ["Emma"], "It finds Emma")

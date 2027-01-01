@@ -4,7 +4,7 @@ import Observation
 import Testing
 
 /// Who is told of a change before any save, in the context it was made in: of an edit, what read that value by its id, through a
-/// relationship or in a list, and of a value or relationship more or less, counts too. ``LiveListTests`` has more of lists.
+/// reference or in a list, and of a value or reference more or less, counts too. ``LiveListTests`` has more of lists.
 @MainActor @Suite struct EditObservationTests {
     typealias Watch = MainContextTests.Watch
     typealias Author = DeleteRuleTests.Author
@@ -151,7 +151,7 @@ import Testing
     }
 
     /// Neither knows whose it is until the value is inserted.
-    @Test func relationshipsOfAValueNotInsertedYetAreToldAsItIs() throws {
+    @Test func referencesOfAValueNotInsertedYetAreToldAsItIs() throws {
         let book: Book = Book(id: "Emma")
         let reads: [Watch] = [
             try Watch { _ = context.fetch(book.author) },
@@ -162,8 +162,8 @@ import Testing
         #expect(reads.allSatisfy { (read: Watch) -> Bool in read.isTold })
     }
 
-    /// What is fetched through a relationship follows the values it shows and which they are, and a count of them only how many.
-    @Test func relationshipFetchesAreTold() throws {
+    /// What is fetched through a reference follows the values it shows and which they are, and a count of them only how many.
+    @Test func referenceFetchesAreTold() throws {
         let book: Book = Book(id: "Emma")
         let jane: Author = Author(id: 1)
         context.insert(book)
@@ -213,7 +213,7 @@ import Testing
         #expect(context.fetch(Chapter.self, id: chapter.id) == nil)
     }
 
-    @Test func aValueInsertedIntoARelationshipIsTold() throws {
+    @Test func aValueInsertedIntoAReferenceIsTold() throws {
         let author: Author = Author(id: 1)
         context.insert(author)
         let one: Watch = try Watch { _ = context.fetch(Book.self, id: "Emma") }
@@ -265,7 +265,7 @@ import Testing
     }
 
     /// An author fetched with its books is told as it loses one, whichever way that happens.
-    @Test func bothEndsOfAMovedRelationshipAreTold() throws {
+    @Test func bothEndsOfAMovedReferenceAreTold() throws {
         let book: Book = Book(id: "Emma")
         let jane: Author = Author(id: 1)
         let anne: Author = Author(id: 2)

@@ -183,7 +183,7 @@ extension Database.Connection {
     /// - Returns: Whether there may be more to check.
     @discardableResult
     mutating func reconcile(_ schema: Database.Schema, limit: Int = 1_000) throws -> Bool {
-        // Relationships merge as they arrive.
+        // References merge as they arrive.
         guard schema.table != Database.Reference.table else { return false }
         // Read first, then written, so no write happens while the statement is stepping.
         var waiting: [Database.Row] = []

@@ -187,7 +187,7 @@ extension Database.Row {
             // The app's edit over a deletion restores the value, so an edit is not lost to a delete.
             value = draft.value
         case .deletedOverEdit:
-            // A relationship made again outlives a removal: see `merge(using:)`.
+            // A reference made again outlives a removal: see `merge(using:)`.
             if entry.table == Database.Reference.table { return nil }
             value = nil
         case .merge:
@@ -400,12 +400,12 @@ extension Database.Row {
     /// | updated | updated | Three-way merge from `base`. |
     /// | inserted | inserted | Two-way merge, as both created the id: `base` is a ``tombstone``. |
     ///
-    /// A relationship is the exception: one made again on either side outlives the other's removal.
+    /// A reference is the exception: one made again on either side outlives the other's removal.
     ///
     /// The resolver validates the candidate before accepting it. Failure leaves the versions intact.
     private mutating func merge(using entry: Database.Schema, in directory: URL?) throws(Database.Failure) {
         guard let base else { return }
-        let isRelationship: Bool = entry.table == Database.Reference.table
+        let isReference: Bool = entry.table == Database.Reference.table
         let ancestor: Data? = base == Self.tombstone ? nil : base
         let previous: Data? = value
         // What the server did since `ours` was made: the same four answers as `status`, against the same ancestor.
@@ -419,11 +419,11 @@ extension Database.Row {
             merged = value
         case .editedOverDeletion:
             // A server's deletion stops an edit made here, for the app to restore it or let it go.
-            // A relationship made again there or here outlives a removal, as there is nothing in it for the app to settle.
-            guard isRelationship else { throw .deletedOnServer }
+            // A reference made again there or here outlives a removal, as there is nothing in it for the app to settle.
+            guard isReference else { throw .deletedOnServer }
             merged = value
         case .deletedOverEdit:
-            merged = isRelationship ? theirs : nil
+            merged = isReference ? theirs : nil
         case .merge:
             guard let ours: Data = value, let theirs: Data = theirs else {
                 preconditionFailure("An inserted or updated side has a value.")

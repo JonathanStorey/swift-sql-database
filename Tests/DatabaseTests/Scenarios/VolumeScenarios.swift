@@ -29,7 +29,7 @@ extension Scenarios {
             }
         }
 
-        /// A thousand films with a shelf and two genres each, imported in one call: three thousand relationships.
+        /// A thousand films with a shelf and two genres each, imported in one call: three thousand references.
         @Test func aThousandLinkedFilmsReachASecondDeviceOnFiles() async throws {
             try await Scenarios.play(iterations: 1) {
                 try await Scenarios.onFile { (url: URL) async throws -> Void in
@@ -54,7 +54,7 @@ extension Scenarios {
                         #expect(device.app.fetchCount(genre.films) == 100)
                         // Fifty films with the genre are not on the shelf.
                         #expect(device.app.fetchCount(LinkedFilm.self, where: #Predicate { $0.shelf == shelf || $0.genres.contains(genre) }) == 200)
-                        #expect(try device.relationships().count == 3 * AtVolume.count)
+                        #expect(try device.references().count == 3 * AtVolume.count)
                     }
                 }
             }

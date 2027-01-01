@@ -86,8 +86,8 @@ extension Scenarios {
         }
 
         /// The answer to an edit of a book is lost, the book is given an author here and deleted elsewhere. Once the edit is answered the
-        /// book is gone, and its new relationship, which no other device knew to delete, goes with it.
-        @Test func aBookDeletedBeforeItsAnswerTakesItsRelationships() async throws {
+        /// book is gone, and its new reference, which no other device knew to delete, goes with it.
+        @Test func aBookDeletedBeforeItsAnswerTakesItsReferences() async throws {
             try await Scenarios.play {
                 let (server, phone, mac): (TestServer, TestDevice, TestDevice) = try await Linking.pair()
                 phone.app.insert(LinkedBook(id: "b1", title: "Emma, a novel"))
@@ -102,7 +102,7 @@ extension Scenarios {
                 try await Linking.settle(server, phone, mac)
                 for device: TestDevice in [phone, mac] {
                     #expect(device.app.fetch(LinkedBook.self, id: "b1") == nil)
-                    #expect(try device.relationships().isEmpty)
+                    #expect(try device.references().isEmpty)
                 }
             }
         }

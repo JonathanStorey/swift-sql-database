@@ -38,7 +38,7 @@ public import SwiftUI
 ///     }
 ///     ForEach($note.tags) { $tag in TextField("Tag", text: $tag.name) }
 ///
-/// ## Accept a relationship
+/// ## Accept a reference
 ///
 /// For a view that edits a related value without knowing its owner, declare an optional and pass it the `@Reference` property:
 ///
@@ -64,9 +64,9 @@ public struct Record<Value>: DynamicProperty {
     /// The context of one that no view holds, as those of a ``Collection``, for which SwiftUI sets no environment.
     private let own: Database.Context?
     var context: Database.Context { own ?? environment }
-    /// The copy the view was given: it says which value this is. It is nil for a relationship.
+    /// The copy the view was given: it says which value this is. It is nil for a reference.
     fileprivate let given: Value
-    /// Where the relationship is that the view was given, such as `note.author`, or nil for a value. The closure that names it is not kept,
+    /// Where the reference is that the view was given, such as `note.author`, or nil for a value. The closure that names it is not kept,
     /// as SwiftUI takes a view that holds one for changed each time its parent runs.
     fileprivate let place: Database.Reference.Place?
     /// How it is read and written: a type, and no closure, for the same reason.

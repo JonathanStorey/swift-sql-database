@@ -7,12 +7,12 @@ public import Foundation
 public import Versioning
 
 extension Database {
-    /// A connection between two values, as a server stores it.
+    /// A reference from one value to another, as a server stores it.
     ///
     /// In your app, use a `@Reference` or `@References` property instead. You need this type only in a ``SyncableServer``, where it
     /// describes an upload (``Upload/reference``) or a download (``Batch/insert(_:tag:)``).
     ///
-    /// The JSON of a relationship looks like this:
+    /// The JSON of a reference looks like this:
     ///
     ///     {
     ///       "id": "6C0C…",
@@ -23,9 +23,9 @@ extension Database {
     ///     }
     ///
     /// The same source, property and target always have the same ``id``. If two devices give one `@Reference` different values, the
-    /// relationship with the later ``timestamp`` wins.
+    /// reference with the later ``timestamp`` wins.
     public struct Reference: Codable, Identifiable, Sendable {
-        /// A value at one end of a relationship.
+        /// A value at one end of a reference.
         public struct End: Codable, Hashable, Sendable {
             /// The name of the value's type, as in ``Upload/type``.
             public let type: String
@@ -42,21 +42,21 @@ extension Database {
             public static func == (left: End, right: End) -> Bool { left.type == right.type && left.id == right.id && left.id.utf8.elementsEqual(right.id.utf8) }
         }
 
-        /// The id of the relationship, derived from its source, property and target.
+        /// The id of the reference, derived from its source, property and target.
         public let id: UUID
-        /// The value whose property refers to the target. When both types have a property for the relationship, this is the side without
+        /// The value whose property refers to the target. When both types have a property for the reference, this is the side without
         /// `from:`.
         public let source: End
         /// The name of the source's property.
         public let property: String
         /// The value that the property refers to.
         public let target: End
-        /// When the relationship was created, which determines the order of a `@References` property.
+        /// When the reference was created, which determines the order of a `@References` property.
         public let timestamp: Timestamp
 
-        /// Creates a relationship from the details that a server stores.
+        /// Creates a reference from the details that a server stores.
         public init(source: End, property: String, target: End, timestamp: Timestamp = Timestamp()) {
-            // Each length is digested with its text, so no two relationships spell the same.
+            // Each length is digested with its text, so no two references spell the same.
             var digester: Digester = Digester()
             for text: String in [source.type, source.id, property, target.type, target.id] { digester.combine(text) }
             id = digester.finalize().uuid
@@ -66,43 +66,43 @@ extension Database {
             self.timestamp = timestamp
         }
 
-        /// The table relationships are kept in, and the name they sync under.
+        /// The table references are kept in, and the name they sync under.
         static let table: String = Database.tableName(for: Reference.self)
     }
 }
 
 extension Database.Reference {
-    /// What a type says of its relationships: by property, the table of the type each refers to, whether it refers to one
+    /// What a type says of its references: by property, the table of the type each refers to, whether it refers to one
     /// value or to many, the property there it names with `from:`, if any, and what deleting a value does to those it refers to.
     /// The type each refers to is known by its table alone, whose schema a context learns with that of
     /// the type that refers to it.
     typealias Properties = [String: (target: String, isToOne: Bool, inverse: String?, deleteRule: DeleteRule)]
 
-    /// A relationship as its declaration states it: the type it refers to and its table, whether it refers to one value or to
+    /// A reference as its declaration states it: the type it refers to and its table, whether it refers to one value or to
     /// many, what finds its `from:`, if any, and its `deleteRule:`. Used only while a type is learned, where its type may be used.
     typealias Declaration = (target: String, type: any Codable.Type, isToOne: Bool, deleteRule: DeleteRule, inverse: (() throws -> Inverse)?)
 
     /// The property a `from:` names: its name, the table it refers to, and whether it has a `from:` of its own.
     typealias Inverse = (property: String, target: String, isAnswer: Bool)
 
-    /// A placeholder of `type`, and what each relationship property of it declares.
+    /// A placeholder of `type`, and what each reference property of it declares.
     static func declarations<T: Decodable>(of type: T.Type) throws -> (value: T, properties: [String: Declaration]) {
-        let scope: Scope = Scope(value: (type: Database.tableName(for: type), id: "", relationships: [:]), isDecoding: true, isLearning: true)
+        let scope: Scope = Scope(value: (type: Database.tableName(for: type), id: "", references: [:]), isDecoding: true, isLearning: true)
         let value: T = try Scope.$current.withValue(scope) { () throws -> T in try JSONSchema.placeholder(for: type).value }
         // Swift ran the default of each, which told its arguments, in the order declared, and those of structs nested in the value after them.
         let declared: [Scope.Declared] = scope.declared ?? []
         let hasArguments: Bool = declared.contains { (declared: Scope.Declared) -> Bool in declared.from != nil || declared.deleteRule != .nullify }
         let held: [any Wrapper] = Mirror(reflecting: value).children.compactMap { (child: Mirror.Child) -> (any Wrapper)? in child.value as? any Wrapper }
         var properties: [String: Declaration] = [:]
-        for (index, relationship): (Int, any Wrapper) in held.enumerated() {
-            guard let property: String = relationship.property else {
-                throw DatabaseError(code: SQLITE_MISUSE, message: "\(type) must decode each of its relationships: its CodingKeys or init(from:) leaves one out.")
+        for (index, reference): (Int, any Wrapper) in held.enumerated() {
+            guard let property: String = reference.property else {
+                throw DatabaseError(code: SQLITE_MISUSE, message: "\(type) must decode each of its references: its CodingKeys or init(from:) leaves one out.")
             }
-            let wrapper: any Wrapper.Type = Swift.type(of: relationship)
+            let wrapper: any Wrapper.Type = Swift.type(of: reference)
             // Without an argument, each is what its wrapper says, wherever a nested one was heard.
             guard hasArguments else { properties[property] = wrapper.declaration(); continue }
             guard index < declared.count, declared[index].wrapper == wrapper else {
-                throw DatabaseError(code: SQLITE_MISUSE, message: "\(type) must declare its relationships before any property whose default value has one.")
+                throw DatabaseError(code: SQLITE_MISUSE, message: "\(type) must declare its references before any property whose default value has one.")
             }
             properties[property] = wrapper.declaration(from: declared[index].from, deleteRule: declared[index].deleteRule)
         }
@@ -120,12 +120,12 @@ extension Database.Reference {
         return (property: property, target: declaration.target, isAnswer: declaration.inverse != nil)
     }
 
-    /// The relationships of `type`, each `from:` found and checked.
+    /// The references of `type`, each `from:` found and checked.
     /// - Throws: A ``DatabaseError`` when a `from:` does not name the one plain property that refers back to it, or when a
     ///   `.cascade` could delete a value that belongs to others too.
     static func properties<T: Decodable>(of type: T.Type) throws -> Properties {
         let table: String = Database.tableName(for: type)
-        var relationships: Properties = [:]
+        var references: Properties = [:]
         for (property, declaration): (String, Declaration) in try declarations(of: type).properties {
             guard let inverse: Inverse = try declaration.inverse?() else {
                 if declaration.deleteRule == .cascade {
@@ -137,7 +137,7 @@ extension Database.Reference {
                         throw DatabaseError(code: SQLITE_MISUSE, message: "\(table).\(property) cascades, so each \(declaration.target) must belong to one \(table): give it a @Reference(from: \\\(table).\(property)). Use .deleteOrphans for values others may refer to.")
                     }
                 }
-                relationships[property] = (target: declaration.target, isToOne: declaration.isToOne, inverse: nil, deleteRule: declaration.deleteRule)
+                references[property] = (target: declaration.target, isToOne: declaration.isToOne, inverse: nil, deleteRule: declaration.deleteRule)
                 continue
             }
             let name: String = "\(table).\(property) is from: \(declaration.target).\(inverse.property)"
@@ -147,22 +147,22 @@ extension Database.Reference {
             guard !inverse.isAnswer else {
                 throw DatabaseError(code: SQLITE_MISUSE, message: "\(name), which has a from: itself. Only one side names the other.")
             }
-            guard !relationships.values.contains(where: { $0.target == declaration.target && $0.inverse == inverse.property }) else {
+            guard !references.values.contains(where: { $0.target == declaration.target && $0.inverse == inverse.property }) else {
                 throw DatabaseError(code: SQLITE_MISUSE, message: "\(name), as another property of \(table) is. Only one can be its other side.")
             }
-            relationships[property] = (target: declaration.target, isToOne: declaration.isToOne, inverse: inverse.property, deleteRule: .nullify)
+            references[property] = (target: declaration.target, isToOne: declaration.isToOne, inverse: inverse.property, deleteRule: .nullify)
         }
-        return relationships
+        return references
     }
 
-    /// The other side of a relationship: the property, the table of the type it is in, and whether it refers to one value.
+    /// The other side of a reference: the property, the table of the type it is in, and whether it refers to one value.
     package typealias Side = (type: String, property: String, isToOne: Bool)
 
-    /// Where a lookup starts: a value's id as text, and the property of it that names the relationship.
+    /// Where a lookup starts: a value's id as text, and the property of it that names the reference.
     package typealias Place = (id: String, side: Side)
 }
 
-/// Two versions of one relationship differ only in when it was made, so the later one wins, as the last device to add it
+/// Two versions of one reference differ only in when it was made, so the later one wins, as the last device to add it
 /// meant it to be last. A version only one side changed is that side's.
 extension Database.Reference: Mergeable {
     /// Returns the version that changed, or the later one if both did.

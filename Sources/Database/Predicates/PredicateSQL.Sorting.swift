@@ -7,8 +7,8 @@ import Foundation
 import Synchronization
 import Versioning
 
-// A sort by a value reached through relationships, such as `SortDescriptor(\.author?.name)`. A key path does not say what it goes through, so
-// a placeholder of its type is asked: which relationships reading it names, and which value of the last one's JSON it returns.
+// A sort by a value reached through references, such as `SortDescriptor(\.author?.name)`. A key path does not say what it goes through, so
+// a placeholder of its type is asked: which references reading it names, and which value of the last one's JSON it returns.
 
 extension SortDescriptor where Compared: Codable {
     /// As ``sql(on:)``, for a value reached through one or more ``Reference``s, or `nil` for any other. `query`, which sorts by it, then
@@ -24,7 +24,7 @@ extension SortDescriptor where Compared: Codable {
         var table: String = Database.tableName(for: Compared.self)
         var sources: [String] = []
         for (index, property): (Int, String) in properties.enumerated() {
-            guard let declared: Database.Reference.Properties.Value = types[table]?.relationships[property], types[declared.target] != nil else { return nil }
+            guard let declared: Database.Reference.Properties.Value = types[table]?.references[property], types[declared.target] != nil else { return nil }
             let side: Database.Reference.Side = (type: table, property: property, isToOne: declared.isToOne)
             sources.append("\(query.join(side, inverse: types.inverse(of: side))) AS p\(index)" + (index == 0 ? "" : " ON p\(index).near = p\(index - 1).far"))
             sources.append("\(PredicateSQL.shown(declared.target)) AS s\(index) ON s\(index).id = row_key(p\(index).far)")
@@ -39,16 +39,16 @@ extension SortDescriptor where Compared: Codable {
 }
 
 extension PredicateSQL {
-    /// How an `ORDER BY` term begins that is read through a relationship, which no index can hold.
+    /// How an `ORDER BY` term begins that is read through a reference, which no index can hold.
     static let relatedTerm: String = "(SELECT "
 
-    /// What a key path reads through relationships: the property of each, in order, and the path of its value in the JSON of the last one's.
+    /// What a key path reads through references: the property of each, in order, and the path of its value in the JSON of the last one's.
     typealias Reached = (properties: [String], path: JSONRepresentation.Path)
 
     /// What each key path looked up so far reads. A placeholder costs more than many queries, and what it finds never changes.
     private static let reached: Mutex<[AnyKeyPath: Reached?]> = Mutex([:])
 
-    /// What `keyPath` reads through relationships that each refer to one value, or `nil` when it goes through none, or through one that refers
+    /// What `keyPath` reads through references that each refer to one value, or `nil` when it goes through none, or through one that refers
     /// to many, or when it computes what it returns.
     fileprivate static func reached<Root: Codable>(by keyPath: PartialKeyPath<Root>) -> Reached? {
         if let known: Reached? = reached.withLock({ (reached: inout [AnyKeyPath: Reached?]) -> Reached?? in reached[keyPath] }) { return known }
@@ -69,7 +69,7 @@ extension PredicateSQL {
 
     /// The type `wrapper` refers to.
     private static func target(of wrapper: any Database.Reference.Wrapper) -> (any Codable.Type)? {
-        func target<Relationship: Database.Reference.Wrapper>(_ wrapper: Relationship) -> (any Codable.Type)? { Relationship.Target.self as? any Codable.Type }
+        func target<Reference: Database.Reference.Wrapper>(_ wrapper: Reference) -> (any Codable.Type)? { Reference.Target.self as? any Codable.Type }
         return target(wrapper)
     }
 
@@ -87,7 +87,7 @@ extension PredicateSQL {
             return root[keyPath: keyPath]
         }
 
-        /// A placeholder of `Root` that refers, through each relationship `keyPath` reads, to a placeholder of the next, with those relationships in
+        /// A placeholder of `Root` that refers, through each reference `keyPath` reads, to a placeholder of the next, with those references in
         /// order. Nil when they are not one after another, each to one value, or when an empty one does not make the whole `nil`, as where the
         /// key path computes something else instead.
         static func read(through keyPath: PartialKeyPath<Root>) -> (root: Root, read: [any Database.Reference.Wrapper])? {
@@ -143,7 +143,7 @@ extension PredicateSQL {
     /// there, and with each other value beside it changed, which also tells a `Bool` computed from two. A change that it does not take tells
     /// nothing. Both sides are compared as they are encoded, so a nil that a type leaves out is one.
     private static func reads<Root: Decodable, Stored: Decodable>(_ keyPath: PartialKeyPath<Root>, a type: Any.Type, at path: JSONRepresentation.Path, of stored: Stored.Type) -> Bool {
-        // Decoded as a known type is, so its relationships make nothing, and one that `keyPath` reads is noticed: a ``Placeholder`` is there to
+        // Decoded as a known type is, so its references make nothing, and one that `keyPath` reads is noticed: a ``Placeholder`` is there to
         // be read through one.
         let scope: Database.Reference.Scope? = Root.self == Stored.self ? Database.Reference.Scope(isDecoding: true) : nil
         return Database.Reference.Scope.$current.withValue(scope) { () -> Bool in
@@ -256,10 +256,10 @@ extension PredicateSQL {
 // MARK: - Sorts Swift does
 
 extension PredicateSQL {
-    /// Whether each key path that Swift sorted by so far reads a relationship.
+    /// Whether each key path that Swift sorted by so far reads a reference.
     private static let relating: Mutex<[AnyKeyPath: Bool]> = Mutex([:])
 
-    /// Throws when Swift cannot sort values of `T` by `sort`, as one of them reads a relationship, whose values a fetched one comes without. In
+    /// Throws when Swift cannot sort values of `T` by `sort`, as one of them reads a reference, whose values a fetched one comes without. In
     /// debug builds, says once for each such sort that it is slow.
     static func checkOrdering<T: Codable>(by sort: [SortDescriptor<T>]) throws {
         for keyPath: PartialKeyPath<T> in sort.compactMap(\.keyPath) {
@@ -267,7 +267,7 @@ extension PredicateSQL {
                 if isRelating { throw unordered(T.self) }
                 continue
             }
-            // One that reads a relationship only of some values is found as it sorts them.
+            // One that reads a reference only of some values is found as it sorts them.
             let placeholder: T? = try? Database.Reference.declarations(of: T.self).value
             let isRelating: Bool = placeholder.map { (placeholder: T) -> Bool in (try? ordering(T.self) { () -> Any in placeholder[keyPath: keyPath] }) == nil } ?? false
             relating.withLock { (relating: inout [AnyKeyPath: Bool]) -> Void in relating[keyPath] = isRelating }
@@ -285,7 +285,7 @@ extension PredicateSQL {
     private static let slow: Mutex<Set<[AnyHashable]>> = Mutex([])
     #endif
 
-    /// Runs `body`, which compares values of `T`, and throws when that read a relationship. The drafts are held meanwhile, so one is only
+    /// Runs `body`, which compares values of `T`, and throws when that read a reference. The drafts are held meanwhile, so one is only
     /// noticed, as while a value is decoded, and not looked up.
     static func ordering<T, Result>(_ type: T.Type, _ body: () -> Result) throws -> Result {
         let scope: Database.Reference.Scope = Database.Reference.Scope(isDecoding: true)
@@ -295,6 +295,6 @@ extension PredicateSQL {
     }
 
     private static func unordered(_ type: Any.Type) -> DatabaseError {
-        DatabaseError(code: SQLITE_MISUSE, message: "A SortDescriptor<\(type)> computes a value from a relationship, or sorts by one along with a value that only Swift can order. Fetch including: the relationship, then sort what that returns.")
+        DatabaseError(code: SQLITE_MISUSE, message: "A SortDescriptor<\(type)> computes a value from a reference, or sorts by one along with a value that only Swift can order. Fetch including: the reference, then sort what that returns.")
     }
 }

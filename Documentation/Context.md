@@ -62,7 +62,7 @@ context.delete(note)
 To delete several notes at once, pass an array. If you have only an id, use `context.delete(Note.self, id: id)`.
 
 The note disappears from everything this context fetches right away, and from the database when you save. A
-[delete rule](Relationships.md#delete-related-values) can delete related values with it.
+[delete rule](References.md#delete-related-values) can delete related values with it.
 
 ## Discard unsaved changes
 
@@ -92,7 +92,7 @@ let open: [Note] = context.fetch(
 ```
 
 Results match what Swift's own comparison operators and `sorted(using:)` would give. Predicates and sorts can also
-[read through a relationship](Relationships.md#find-notes-by-author-or-tag), such as an author's name.
+[read through a reference](References.md#find-notes-by-author-or-tag), such as an author's name.
 
 - **Predicates use stored properties.** A predicate that tests a computed property stops the app with an explanation
   the first time it runs.

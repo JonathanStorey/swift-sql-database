@@ -92,9 +92,9 @@ for (id, failure): (Note.ID, Database.Failure) in context.failures(of: Note.self
 The value is sent again after your app changes or inserts it again. See
 [Handle a save that fails](Context.md#handle-a-save-that-fails).
 
-## Store relationships on the server
+## Store references on the server
 
-Each [relationship](Relationships.md) is an upload of its own. You have two ways to store it:
+Each [reference](References.md) is an upload of its own. You have two ways to store it:
 
 - **As a record,** like any other value. This needs no extra code.
 - **As a column,** such as `author_id`. Read the details from `upload.reference`, and store its `timestamp` beside the

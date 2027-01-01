@@ -91,7 +91,7 @@ extension Fields: FieldsType {
             guard let keyPath = keyPath as? PartialKeyPath<Fields<Root>>, let placeholder: Root = try? JSONSchema.placeholder(for: type).value else { return nil }
             var property: AnyKeyPath?
             withoutActuallyEscaping({ (read: AnyKeyPath) -> Void in property = read }) { (onRead: @escaping (AnyKeyPath) -> Void) -> Void in
-                // In a scope of its own, as the property can be a relationship.
+                // In a scope of its own, as the property can be a reference.
                 _ = Database.Reference.Scope.$current.withValue(Database.Reference.Scope()) { () -> Any in Fields<Root>(placeholder, onRead: onRead)[keyPath: keyPath] }
             }
             return property

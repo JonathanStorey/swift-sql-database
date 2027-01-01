@@ -126,7 +126,7 @@ let notes: [Note] = context.fetch(Note.self, where: #Predicate { $0.photo == nil
 
 ## Add several photos to a note
 
-Define a type with one photo, and relate any number of them to the note with [`@References`](Relationships.md):
+Define a type with one photo, and relate any number of them to the note with [`@References`](References.md):
 
 ```swift
 struct Photo: Codable, Identifiable {

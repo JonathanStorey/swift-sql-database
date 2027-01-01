@@ -62,13 +62,13 @@ import Testing
         let database: Database = try RelatedPredicateTests.library(isDrafted: isDrafted)
         let context: Database.Context = database.mainContext
         Self.check(in: context, where: #Predicate { $0.pages > 9 }) { (order: SortOrder) -> SortDescriptor<Book> in SortDescriptor(\.author?.name, order: order) }
-        // Through the same relationship, another, and one to many.
+        // Through the same reference, another, and one to many.
         Self.check(in: context, where: #Predicate { ($0.author?.age ?? 0) > 30 }) { (order: SortOrder) -> SortDescriptor<Book> in SortDescriptor(\.author?.name, order: order) }
         Self.check(in: context, where: #Predicate { $0.editor == nil }) { (order: SortOrder) -> SortDescriptor<Book> in SortDescriptor(\.author?.name, order: order) }
         Self.check(in: context, where: #Predicate { $0.tags.contains { $0.rank > 2 } }) { (order: SortOrder) -> SortDescriptor<Book> in SortDescriptor(\.author?.age, order: order) }
     }
 
-    /// Two sorts through relationships, and one after the value's own.
+    /// Two sorts through references, and one after the value's own.
     @Test(arguments: [false, true]) func several(isDrafted: Bool) throws {
         let database: Database = try RelatedPredicateTests.library(isDrafted: isDrafted)
         let context: Database.Context = database.mainContext
@@ -82,7 +82,7 @@ import Testing
         }
     }
 
-    /// Through one relationship after another.
+    /// Through one reference after another.
     @Test(arguments: [false, true]) func further(isDrafted: Bool) throws {
         let database: Database = try RelatedPredicateTests.library(isDrafted: isDrafted)
         let context: Database.Context = database.mainContext
@@ -122,7 +122,7 @@ import Testing
         }
     }
 
-    /// A relationship of the type with itself, and one declared by the other type alone.
+    /// A reference of the type with itself, and one declared by the other type alone.
     @Test func eitherSide() throws {
         let database: Database = try Database()
         let context: Database.Context = database.mainContext
@@ -163,7 +163,7 @@ import Testing
     }
 
     /// The newest of two sorts, and one that refers to a missing value sorts as `nil`, as a fetch finds none.
-    @Test func unsettledRelationships() throws {
+    @Test func unsettledReferences() throws {
         let database: Database = try Database()
         let context: Database.Context = database.mainContext
         let books: [Book] = (0..<4).map { (index: Int) -> Book in Book(title: "\(index)", pages: index) }
@@ -180,7 +180,7 @@ import Testing
         }
     }
 
-    /// Before any relationship, or any value of the other type, is saved.
+    /// Before any reference, or any value of the other type, is saved.
     @Test func nothingThere() throws {
         let database: Database = try Database()
         let context: Database.Context = database.mainContext
@@ -194,8 +194,8 @@ import Testing
         }
     }
 
-    /// No index holds what a sort reads through a relationship, but one still serves the columns before it.
-    @Test func indexesEndBeforeARelationship() throws {
+    /// No index holds what a sort reads through a reference, but one still serves the columns before it.
+    @Test func indexesEndBeforeAReference() throws {
         let database: Database = try RelatedPredicateTests.library(isDrafted: false)
         let context: Database.Context = database.mainContext
         for count: Int in 0..<3 {
@@ -231,7 +231,7 @@ import Testing
         try refuses(SortDescriptor(\Book.tags.first?.name))
         try refuses(SortDescriptor(\Book.author?.books.count))
         try refuses(SortDescriptor(\Book.author?.name.count))
-        // Its own value, which needs no relationship.
+        // Its own value, which needs no reference.
         try refuses(SortDescriptor(\Book.title))
     }
 }

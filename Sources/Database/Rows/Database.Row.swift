@@ -25,7 +25,7 @@ extension Database {
     /// A context's drafts have the same shape: `ours` is the app's edit, and `base` the container's value it is based
     /// on, nil when there was none; `theirs` and `tag` stay nil.
     struct Row: Sendable, Hashable, Identifiable {
-        /// The value's id as text, as a server and a relationship spell it: a `String` as it is, a `UUID` as its `uuidString`, and
+        /// The value's id as text, as a server and a reference spell it: a `String` as it is, a `UUID` as its `uuidString`, and
         /// any other id as its JSON. So `7` and `"7"` are one key, and no type is needed to find a row. See ``Swift/String/init(id:)``.
         typealias ID = String
 

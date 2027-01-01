@@ -52,14 +52,14 @@ struct Checksum: Codable {
         var id: Int
     }
 
-    /// A relationship's rules reach the type it refers to by its table, so that type's schema is inferred with the one that
+    /// A reference's rules reach the type it refers to by its table, so that type's schema is inferred with the one that
     /// refers to it, and the types that one refers to in turn.
-    @Test func theTypesARelationshipRefersToAreInferredWithIt() throws {
+    @Test func theTypesAReferenceRefersToAreInferredWithIt() throws {
         let context: Database.Context = Database.Context(try Database())
         _ = context.learn(Crate.self)
         let types: [String: Database.Schema] = context.drafts.connection.withLock { (drafts: inout Database.Connection) -> [String: Database.Schema] in drafts.types }
-        #expect(types[Database.tableName(for: Crate.self)]?.relationships["labels"]?.target == Database.tableName(for: Label.self))
-        #expect(types[Database.tableName(for: Label.self)]?.relationships["maker"]?.target == Database.tableName(for: Maker.self))
+        #expect(types[Database.tableName(for: Crate.self)]?.references["labels"]?.target == Database.tableName(for: Label.self))
+        #expect(types[Database.tableName(for: Label.self)]?.references["maker"]?.target == Database.tableName(for: Maker.self))
         #expect(types[Database.tableName(for: Maker.self)]?.table == Database.tableName(for: Maker.self))
     }
 

@@ -73,7 +73,7 @@ followed by "Eat".
 When one side deletes a step that the other edits, the later save decides, as for a whole note: a step it deletes is gone, and one it edits stays.
 
 If you also want to find steps on their own, or expect many people to edit them, store them as separate values with
-[`@References`](Relationships.md).
+[`@References`](References.md).
 
 ## Edit a list of text or numbers
 
@@ -87,10 +87,10 @@ Elements without an id merge the way lines of a file do in Git. Starting from Mi
 - **Both change the same item.** One changes Eggs to 6 eggs and the other, later, to 12 eggs. The list is Milk, 12 eggs,
   Bread.
 
-## Change a relationship or a file
+## Change a reference or a file
 
-A relationship merges separately from the note, so it never conflicts with an edit. See
-[Understand changes from two devices](Relationships.md#understand-changes-from-two-devices).
+A reference merges separately from the note, so it never conflicts with an edit. See
+[Understand changes from two devices](References.md#understand-changes-from-two-devices).
 
 An `@Asset` keeps the file from the side that changed it, or from the later save if both did. To combine the contents of
 two files, see [Merge a drawing](#merge-a-drawing).

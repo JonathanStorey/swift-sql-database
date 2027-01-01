@@ -25,7 +25,7 @@ import Testing
 
         var length: Int { title.count }
         var byline: String { "\(title) by \(author?.name ?? "nobody")" }
-        /// Which reads a relationship only of some values.
+        /// Which reads a reference only of some values.
         var credit: String { id > 1 ? editor?.name ?? "" : title }
     }
 
@@ -95,15 +95,15 @@ import Testing
         Self.check(result, says: "which is not stored")
     }
 
-    @Test func aSortByARelationshipThatSwiftWouldDo() async throws {
+    @Test func aSortByAReferenceThatSwiftWouldDo() async throws {
         let count: ExitTest.Result? = await #expect(processExitsWith: .failure, observing: [\.standardErrorContent]) {
             _ = Database.Context(try Database()).fetch(Book.self, sortedBy: [SortDescriptor(\.readers.count)])
         }
-        Self.check(count, says: "computes a value from a relationship")
+        Self.check(count, says: "computes a value from a reference")
         let computed: ExitTest.Result? = await #expect(processExitsWith: .failure, observing: [\.standardErrorContent]) {
             _ = Database.Context(try Database()).fetch(Book.self, sortedBy: [SortDescriptor(\.byline)])
         }
-        Self.check(computed, says: "computes a value from a relationship")
+        Self.check(computed, says: "computes a value from a reference")
         let mixed: ExitTest.Result? = await #expect(processExitsWith: .failure, observing: [\.standardErrorContent]) {
             _ = Database.Context(try Database()).fetch(Book.self, sortedBy: [SortDescriptor(\.author?.name), SortDescriptor(\.length)])
         }
@@ -114,7 +114,7 @@ import Testing
             context.insert([Book(id: 1), Book(id: 2), Book(id: 3)])
             _ = context.fetch(live: Book.self, where: nil, sortedBy: [SortDescriptor(\.credit)], limit: nil)
         }
-        Self.check(some, says: "computes a value from a relationship")
+        Self.check(some, says: "computes a value from a reference")
     }
 
     #if DEBUG
@@ -131,13 +131,13 @@ import Testing
     #endif
 
     /// Whatever the first refers to: this one is nil, and the other a value.
-    @Test func namingARelationshipThroughAnother() async throws {
+    @Test func namingAReferenceThroughAnother() async throws {
         let result: ExitTest.Result? = await #expect(processExitsWith: .failure, observing: [\.standardErrorContent]) {
             let context: Database.Context = Database.Context(try Database())
             context.insert(ReferencesTests.Book(title: "Emma"))
             context.insert([ReferencesTests.Tag](), into: context.fetch(ReferencesTests.Book.self)[0].author?.books.first?.tags ?? [])
         }
-        Self.check(result, says: "goes through another relationship")
+        Self.check(result, says: "goes through another reference")
         let live: ExitTest.Result? = await #expect(processExitsWith: .failure, observing: [\.standardErrorContent]) {
             let context: Database.Context = Database.Context(try Database())
             let book: ReferencesTests.Book = ReferencesTests.Book(title: "Emma")
@@ -145,7 +145,7 @@ import Testing
             context.insert(ReferencesTests.Author(id: 1), into: book.author)
             context.removeAll(from: context.fetch(ReferencesTests.Book.self, live: book.id)!.author!.books)
         }
-        Self.check(live, says: "reads 2 relationships")
+        Self.check(live, says: "reads 2 references")
     }
 
     struct Person: Codable, Identifiable {
@@ -169,31 +169,31 @@ import Testing
     }
 
     /// A lead's mentor is of the lead's own type, so nothing but the steps tells the two apart.
-    @Test func namingARelationshipThroughOneOfItsOwnType() async throws {
+    @Test func namingAReferenceThroughOneOfItsOwnType() async throws {
         let inserted: ExitTest.Result? = await #expect(processExitsWith: .failure, observing: [\.standardErrorContent]) {
             let (context, team): (Database.Context, Team) = try TrapTests.team(hasLead: true)
             context.insert(Person(id: 2), into: team.lead?.mentor)
         }
-        Self.check(inserted, says: "reads 2 relationships")
+        Self.check(inserted, says: "reads 2 references")
         let insertedWithoutLead: ExitTest.Result? = await #expect(processExitsWith: .failure, observing: [\.standardErrorContent]) {
             let (context, team): (Database.Context, Team) = try TrapTests.team(hasLead: false)
             context.insert(Person(id: 2), into: team.lead?.mentor)
         }
-        Self.check(insertedWithoutLead, says: "reads 2 relationships")
+        Self.check(insertedWithoutLead, says: "reads 2 references")
         let removed: ExitTest.Result? = await #expect(processExitsWith: .failure, observing: [\.standardErrorContent]) {
             let (context, team): (Database.Context, Team) = try TrapTests.team(hasLead: true)
             context.remove(Person(id: 1), from: team.lead?.mentor)
         }
-        Self.check(removed, says: "reads 2 relationships")
+        Self.check(removed, says: "reads 2 references")
         let either: ExitTest.Result? = await #expect(processExitsWith: .failure, observing: [\.standardErrorContent]) {
             let (context, team): (Database.Context, Team) = try TrapTests.team(hasLead: true)
             context.insert(Person(id: 2), into: team.lead ?? team.deputy)
         }
-        Self.check(either, says: "reads 2 relationships")
+        Self.check(either, says: "reads 2 references")
     }
 
     /// What an optional `@Record` is made with, whose author would be nobody's.
-    @Test func placingWhatIsNoRelationship() async throws {
+    @Test func placingWhatIsNoReference() async throws {
         let none: ExitTest.Result? = await #expect(processExitsWith: .failure, observing: [\.standardErrorContent]) {
             _ = Database.Reference.place { () -> Person? in nil }
         }
@@ -209,17 +209,17 @@ import Testing
             let (context, team): (Database.Context, Team) = try TrapTests.team(hasLead: false)
             withExtendedLifetime(context) { () -> Void in _ = Database.Reference.place { () -> Person? in team.lead?.mentor } }
         }
-        Self.check(further, says: "reads 2 relationships")
+        Self.check(further, says: "reads 2 references")
         let live: ExitTest.Result? = await #expect(processExitsWith: .failure, observing: [\.standardErrorContent]) {
             let (context, team): (Database.Context, Team) = try TrapTests.team(hasLead: true)
             let live: Team? = context.fetch(Team.self, live: team.id)
             _ = Database.Reference.place { () -> Person? in live?.lead?.mentor }
         }
-        Self.check(live, says: "reads 2 relationships")
+        Self.check(live, says: "reads 2 references")
     }
 
     /// One step at a time, each is its own.
-    @Test func aRelationshipToOneOfItsOwnType() throws {
+    @Test func aReferenceToOneOfItsOwnType() throws {
         let (context, team): (Database.Context, Team) = try Self.team(hasLead: true)
         // Fetched first each time, as a macro would evaluate what each fetch is only to name.
         let found: Person? = context.fetch(team.lead)
@@ -239,50 +239,50 @@ import Testing
             context.insert(person)
             _ = context.fetch(person.follows.first?.followers)
         }
-        Self.check(result, says: "is not a relationship itself")
+        Self.check(result, says: "is not a reference itself")
     }
 
-    /// Whatever is made of a relationship, whether it has values or none.
-    @Test func givingWhatIsMadeOfARelationship() async throws {
+    /// Whatever is made of a reference, whether it has values or none.
+    @Test func givingWhatIsMadeOfAReference() async throws {
         typealias Book = ReferencesTests.Book
         typealias Tag = ReferencesTests.Tag
         let filtered: ExitTest.Result? = await #expect(processExitsWith: .failure, observing: [\.standardErrorContent]) {
             let (context, book): (Database.Context, Book) = try TrapTests.tagged(0)
             _ = context.fetch(book.tags.filter { (tag: Tag) -> Bool in tag.id == "0" })
         }
-        Self.check(filtered, says: "is not a relationship itself")
+        Self.check(filtered, says: "is not a reference itself")
         let sorted: ExitTest.Result? = await #expect(processExitsWith: .failure, observing: [\.standardErrorContent]) {
             let (context, book): (Database.Context, Book) = try TrapTests.tagged(3)
             _ = context.fetch(book.tags.map { (tag: Tag) -> Tag in tag }.sorted { (left: Tag, right: Tag) -> Bool in left.id > right.id })
         }
-        Self.check(sorted, says: "is not a relationship itself")
+        Self.check(sorted, says: "is not a reference itself")
         let few: ExitTest.Result? = await #expect(processExitsWith: .failure, observing: [\.standardErrorContent]) {
             let (context, book): (Database.Context, Book) = try TrapTests.tagged(3)
             _ = context.fetch(Array(book.tags.prefix(2)))
         }
-        Self.check(few, says: "is not a relationship itself")
+        Self.check(few, says: "is not a reference itself")
         let first: ExitTest.Result? = await #expect(processExitsWith: .failure, observing: [\.standardErrorContent]) {
             let (context, book): (Database.Context, Book) = try TrapTests.tagged(3)
             _ = context.fetch(book.tags.first)
         }
-        Self.check(first, says: "is not a relationship itself")
+        Self.check(first, says: "is not a reference itself")
         let counted: ExitTest.Result? = await #expect(processExitsWith: .failure, observing: [\.standardErrorContent]) {
             let (context, book): (Database.Context, Book) = try TrapTests.tagged(3)
             _ = context.fetchCount(book.tags.filter { (tag: Tag) -> Bool in tag.id == "0" })
         }
-        Self.check(counted, says: "is not a relationship itself")
+        Self.check(counted, says: "is not a reference itself")
         let inserted: ExitTest.Result? = await #expect(processExitsWith: .failure, observing: [\.standardErrorContent]) {
             let (context, book): (Database.Context, Book) = try TrapTests.tagged(3)
             context.insert(Tag(id: "new"), into: book.tags.map { (tag: Tag) -> Tag in tag })
         }
-        Self.check(inserted, says: "is not a relationship itself")
+        Self.check(inserted, says: "is not a reference itself")
         // Those that load no values tell these two in debug builds only.
         #if DEBUG
         let countedFew: ExitTest.Result? = await #expect(processExitsWith: .failure, observing: [\.standardErrorContent]) {
             let (context, book): (Database.Context, Book) = try TrapTests.tagged(1)
             _ = context.fetchCount(Array(book.tags.prefix(2)))
         }
-        Self.check(countedFew, says: "is not a relationship itself")
+        Self.check(countedFew, says: "is not a reference itself")
         let countedFewThroughAnother: ExitTest.Result? = await #expect(processExitsWith: .failure, observing: [\.standardErrorContent]) {
             let context: Database.Context = Database.Context(try Database())
             let book: ReferencesTests.Book = ReferencesTests.Book(title: "Emma")
@@ -290,17 +290,17 @@ import Testing
             context.insert(ReferencesTests.Author(id: 1), into: book.author)
             _ = context.fetchCount(book.author.map { (author: ReferencesTests.Author) -> [ReferencesTests.Book] in Array(author.books.prefix(2)) })
         }
-        Self.check(countedFewThroughAnother, says: "is not a relationship itself")
+        Self.check(countedFewThroughAnother, says: "is not a reference itself")
         let insertedReversed: ExitTest.Result? = await #expect(processExitsWith: .failure, observing: [\.standardErrorContent]) {
             let (context, book): (Database.Context, Book) = try TrapTests.tagged(0)
             context.insert(Tag(id: "new"), into: book.tags.reversed())
         }
-        Self.check(insertedReversed, says: "is not a relationship itself")
+        Self.check(insertedReversed, says: "is not a reference itself")
         let removedFew: ExitTest.Result? = await #expect(processExitsWith: .failure, observing: [\.standardErrorContent]) {
             let (context, book): (Database.Context, Book) = try TrapTests.tagged(3)
             context.remove(Tag(id: "0"), from: Array(book.tags.prefix(2)))
         }
-        Self.check(removedFew, says: "is not a relationship itself")
+        Self.check(removedFew, says: "is not a reference itself")
         #endif
     }
 
@@ -312,15 +312,15 @@ import Testing
             let (context, book): (Database.Context, Book) = try TrapTests.tagged(3)
             context.removeAll(from: book.tags.filter { (tag: Tag) -> Bool in tag.id == "0" })
         }
-        Self.check(filtered, says: "is not a relationship itself")
+        Self.check(filtered, says: "is not a reference itself")
         let few: ExitTest.Result? = await #expect(processExitsWith: .failure, observing: [\.standardErrorContent]) {
             let (context, book): (Database.Context, Book) = try TrapTests.tagged(3)
             context.removeAll(from: Array(book.tags.prefix(2)))
         }
-        Self.check(few, says: "is not a relationship itself")
+        Self.check(few, says: "is not a reference itself")
     }
 
-    @Test func fetchingWhatIsNoRelationshipThroughOneThatIs() async throws {
+    @Test func fetchingWhatIsNoReferenceThroughOneThatIs() async throws {
         let result: ExitTest.Result? = await #expect(processExitsWith: .failure, observing: [\.standardErrorContent]) {
             let context: Database.Context = Database.Context(try Database())
             let book: Book = Book()
@@ -328,10 +328,10 @@ import Testing
             context.insert(Author(id: 1), into: book.author)
             _ = context.fetch(book.author.map { (author: Author) -> Tag in Tag(id: author.name) })
         }
-        Self.check(result, says: "is not a relationship itself")
+        Self.check(result, says: "is not a reference itself")
     }
 
-    @Test func includingAPropertyThatIsNoRelationship() async throws {
+    @Test func includingAPropertyThatIsNoReference() async throws {
         let result: ExitTest.Result? = await #expect(processExitsWith: .failure, observing: [\.standardErrorContent]) {
             let context: Database.Context = Database.Context(try Database())
             context.insert(Book())
@@ -340,7 +340,7 @@ import Testing
         Self.check(result, says: "is not a @Reference or @References property")
     }
 
-    @Test func includingAPropertyBeyondARelationship() async throws {
+    @Test func includingAPropertyBeyondAReference() async throws {
         let result: ExitTest.Result? = await #expect(processExitsWith: .failure, observing: [\.standardErrorContent]) {
             let context: Database.Context = Database.Context(try Database())
             context.insert(Book())
@@ -357,7 +357,7 @@ import Testing
         Self.check(result, says: "negative limit, -1")
     }
 
-    // MARK: Relationships
+    // MARK: References
 
     @Test func insertingIntoAValueNotInserted() async throws {
         let result: ExitTest.Result? = await #expect(processExitsWith: .failure, observing: [\.standardErrorContent]) {
@@ -396,7 +396,7 @@ import Testing
             context.insert(book)
             _ = context.fetch(book.author ?? book.editor)
         }
-        Self.check(result, says: "relationships. Name one")
+        Self.check(result, says: "references. Name one")
     }
 
     // MARK: A closed database

@@ -52,7 +52,7 @@ struct Note: Codable, Equatable, Identifiable, Sendable {
 /// It keeps the files of a value's assets by name, as a bucket for files would, and fails a scenario when a value it saves names one it
 /// was never sent. ``State/files`` says how a device gets them back.
 ///
-/// It keeps a relationship as a record like any other. ``ColumnServer`` keeps the same service's as columns.
+/// It keeps a reference as a record like any other. ``ColumnServer`` keeps the same service's as columns.
 final class TestServer: SyncableServer {
     /// A record's address: its type and its id, as uploads have them.
     typealias Key = Database.Reference.End
@@ -95,14 +95,14 @@ final class TestServer: SyncableServer {
         var answers: [UUID: Database.Upload.Answer] = [:]
         /// How many saves were taken, so a scenario can tell that a sync sent nothing.
         var saves: Int = 0
-        /// Every upload that came, in order, as in `"insert Note"`, or `"delete author"` for a relationship.
+        /// Every upload that came, in order, as in `"insert Note"`, or `"delete author"` for a reference.
         var log: [String] = []
         /// Chooses, for each request, whether the network fails before it arrives or after it was served, one time in eight each.
         /// Nil for a network that never fails.
         var faults: SeededGenerator?
         /// Whether another device saves just before each upload, so that none ever names the live version.
         var isContested: Bool = false
-        /// Whether a relationship is removed from a column only of the version its tag names, as of any other value.
+        /// Whether a reference is removed from a column only of the version its tag names, as of any other value.
         var checksColumns: Bool = false
         /// The bytes of each file, by the name that the JSON has for it.
         var blobs: [String: Data] = [:]
@@ -241,7 +241,7 @@ final class TestServer: SyncableServer {
         }
     }
 
-    /// Takes `upload`, or says why not. With `inColumns`, a relationship is a column of its source, which must refer to records
+    /// Takes `upload`, or says why not. With `inColumns`, a reference is a column of its source, which must refer to records
     /// the service has.
     /// - Throws: ``Offline`` when the network fails, whether `upload` was saved or not.
     func save(_ upload: Database.Upload, inColumns: Bool = false) throws -> Database.Upload.Answer {
@@ -360,29 +360,29 @@ extension TestServer.State {
         return .saved(tag: records[key]!.tag)
     }
 
-    /// Changes the column of the source, whose version is then the relationship's.
+    /// Changes the column of the source, whose version is then the reference's.
     fileprivate mutating func relate(_ upload: Database.Upload) throws -> Database.Upload.Answer {
-        let relationship: Database.Reference = try #require(upload.reference)
+        let reference: Database.Reference = try #require(upload.reference)
         // A source deleted by another device takes its columns with it.
-        guard let source: TestServer.Record = records[relationship.source] else {
-            Issue.record("\(relationship.source) is not saved yet.")
+        guard let source: TestServer.Record = records[reference.source] else {
+            Issue.record("\(reference.source) is not saved yet.")
             return .conflict
         }
         guard source.json != nil else { return .saved(tag: source.tag) }
         var columns: [String: [TestServer.Key]] = source.columns
-        var column: [TestServer.Key] = (columns[relationship.property] ?? []).filter { $0 != relationship.target }
+        var column: [TestServer.Key] = (columns[reference.property] ?? []).filter { $0 != reference.target }
         if case .delete(let tag) = upload.change {
             guard !checksColumns || tag == source.tag else { return .conflict }
         } else {
-            #expect(records[relationship.target] != nil, "\(relationship.target) is not saved yet.")
-            if relationship.property == "author" { column = [] }
+            #expect(records[reference.target] != nil, "\(reference.target) is not saved yet.")
+            if reference.property == "author" { column = [] }
             // One that another device deleted meanwhile is nothing to refer to.
-            if records[relationship.target]?.json != nil { column.append(relationship.target) }
+            if records[reference.target]?.json != nil { column.append(reference.target) }
         }
-        columns[relationship.property] = column
-        records[relationship.source]!.related = max(source.related ?? relationship.timestamp, relationship.timestamp)
-        write(source.json, to: relationship.source, columns: columns)
-        return .saved(tag: records[relationship.source]!.tag)
+        columns[reference.property] = column
+        records[reference.source]!.related = max(source.related ?? reference.timestamp, reference.timestamp)
+        write(source.json, to: reference.source, columns: columns)
+        return .saved(tag: records[reference.source]!.tag)
     }
 }
 

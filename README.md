@@ -44,7 +44,7 @@ let open: [Note] = context.fetch(Note.self, where: #Predicate { !$0.isDone }, so
 - **[Working with a context](Documentation/Context.md).** Insert, fetch, count, delete and save. Import in the
   background, offer a Cancel button and handle a failed save.
 - **[SwiftUI](Documentation/SwiftUI.md).** Show and edit values with `@Record` and `@Records`.
-- **[Relationships](Documentation/Relationships.md).** Give a note an author and tags, and choose what a deletion does
+- **[References](Documentation/References.md).** Give a note an author and tags, and choose what a deletion does
   to them.
 - **[Storing files](Documentation/Files.md).** Keep photos, recordings and documents beside your values with `@Asset`.
 - **[Merging changes](Documentation/Merging.md).** See what happens when two people edit the same note, and customize it.
