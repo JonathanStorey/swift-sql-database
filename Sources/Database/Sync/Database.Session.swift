@@ -64,7 +64,7 @@ extension Database {
             }
         }
 
-        /// Whether the file a value's JSON names, `"<value>/<checksum>.asset"`, is here already, for a server that downloads files one at a time.
+        /// Whether the file a value's JSON names, `"<value>/<checksum>.asset.jpg"`, is here already, for a server that downloads files one at a time.
         ///
         ///     if try await !session.hasAsset(name) { files["scan"] = try await api.download(name) }
         public func hasAsset(_ name: String) throws -> Bool {
@@ -226,11 +226,11 @@ extension Database.Context {
 extension Database.Connection {
     /// What changes when `targets` are all the server lists for `property` of `source`: the id of each relationship to insert, with
     /// its JSONB, or to delete, with none. Those made here that it never had are not among them.
-    mutating func replacing(_ property: String, of source: Database.Relationship.End, with targets: [Database.Relationship.End], added: Date) throws -> [(id: Database.Row.ID, theirs: Data?)] {
+    mutating func replacing(_ property: String, of source: Database.Relationship.End, with targets: [Database.Relationship.End], timestamp: Timestamp) throws -> [(id: Database.Row.ID, theirs: Data?)] {
         var changes: [(id: Database.Row.ID, theirs: Data?)] = []
         for (index, target): (Int, Database.Relationship.End) in targets.enumerated() {
-            // A millisecond apart, as a `@References` is in the order they were added.
-            let relationship: Database.Relationship = Database.Relationship(source: source, property: property, target: target, added: added.addingTimeInterval(Double(index) / 1000))
+            // Each a little later than the one before, and the same on every device, as a `@References` is in the order they were made.
+            let relationship: Database.Relationship = Database.Relationship(source: source, property: property, target: target, timestamp: timestamp.advanced(by: index))
             let id: Database.Row.ID = relationship.id.text
             // One it had stays as it is, but for the tag, which is now that of this version.
             changes.append((id: id, theirs: try fetch(id: id, in: Database.Relationship.table)?.theirs ?? JSONBEncoder().encode(relationship)))

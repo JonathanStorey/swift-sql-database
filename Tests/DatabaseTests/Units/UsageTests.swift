@@ -160,12 +160,12 @@ import Testing
     }
 
     struct Page: Codable, Identifiable {
-        struct Drawing: Hashable, RawRepresentable {
+        struct Drawing: Codable, Hashable, RawRepresentable {
             var rawValue: Data
         }
         var id: UUID = UUID()
-        @Asset var scan: Data? = nil
-        @Asset var drawing: Drawing? = nil
+        @Asset<Data> var scan: URL?
+        @Asset<Drawing> var drawing: URL?
     }
 
     @Test func anAppKeepsFiles() async throws {
@@ -173,19 +173,21 @@ import Testing
         let context: Database.Context = database.mainContext
         let photo: URL = URL.temporaryDirectory.appending(path: "\(UUID()).jpg")
         try Data([1, 2]).write(to: photo)
-        var page: Page = Page(drawing: Page.Drawing(rawValue: Data([3])))
-        page.$scan = photo
+        var page: Page = Page()
+        page.$scan.url = photo
+        try page.$drawing.write(Page.Drawing(rawValue: Data([3])))
         context.insert(page)
         try await context.save()
         try FileManager.default.removeItem(at: photo)
-        #expect(context.fetch(Page.self, id: page.id)?.scan == Data([1, 2]))
-        #expect(context.fetch(Page.self, id: page.id)?.drawing == page.drawing)
+        #expect(try context.fetch(Page.self, id: page.id)?.$scan.read() == Data([1, 2]))
+        #expect(try context.fetch(Page.self, id: page.id)?.$drawing.read() == page.$drawing.read())
+        #expect(context.fetch(Page.self, id: page.id)?.scan?.pathExtension == "jpg")
 
         // The app's file is gone, so the page keeps the one it has.
         context.insert(page)
         try await context.save()
         #expect(context.failures(of: Page.self) == [page.id: .missingFile])
-        #expect(context.fetch(Page.self, id: page.id)?.scan == Data([1, 2]))
+        #expect(try context.fetch(Page.self, id: page.id)?.$scan.read() == Data([1, 2]))
     }
 
     /// What a server's own package does with an upload and a relationship, with no more than an app sees.

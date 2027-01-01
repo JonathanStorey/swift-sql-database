@@ -127,7 +127,8 @@ let notes: [Note] = context.fetch(Note.self, sortedBy: [SortDescriptor(\.author?
 ```
 
 The order is the one Swift's `sorted(using:)` gives, so notes without an author come first, and last in reverse. The list follows an author's new name before
-any save. A sort through `@References`, such as `\.tags.count`, stops the app with the reason, as there are many values to choose from.
+any save. A sort through `@References`, such as `\.tags.count`, or by a property computed from a
+relationship, stops the app with the reason. Fetch the notes `including: \.tags` and sort what that returns.
 
 An index holds one type's values, so it cannot hold this order, and every note is looked up even for a page of 50. Prefer a note's own property for a list of
 many thousands.

@@ -481,7 +481,7 @@ import Versioning
         // As a type with a plain `@Reference` saves it: from its own property, to a value with none.
         let source: Database.Relationship.End = isFirst ? person : passport
         let target: Database.Relationship.End = isFirst ? passport : person
-        pair.context.insert(Database.Relationship(source: source, property: isFirst ? "passport" : "holder", target: target, added: Date(timeIntervalSince1970: 0)))
+        pair.context.insert(Database.Relationship(source: source, property: isFirst ? "passport" : "holder", target: target, timestamp: try! Timestamp(Date(timeIntervalSince1970: 0))))
         try pair.context.save()
         try pair.expect(["a", nil, nil])
         pair.context.insert(pair.people[1], into: pair.passports[0].owner)
@@ -496,7 +496,7 @@ import Versioning
         func add(_ person: Int, _ passport: String, at seconds: Double) {
             let source: Database.Relationship.End = Database.Relationship.End(type: Database.tableName(for: Person.self), id: "\(person)")
             let target: Database.Relationship.End = Database.Relationship.End(type: Database.tableName(for: Passport.self), id: passport)
-            pair.context.insert(Database.Relationship(source: source, property: "passport", target: target, added: Date(timeIntervalSince1970: seconds)))
+            pair.context.insert(Database.Relationship(source: source, property: "passport", target: target, timestamp: try! Timestamp(Date(timeIntervalSince1970: seconds))))
         }
         add(1, "a", at: 1)
         add(2, "a", at: 2)
@@ -932,7 +932,7 @@ import Versioning
     @Test func theIDIsTheChecksumOfBothEnds() throws {
         let book: Database.Relationship.End = Database.Relationship.End(type: "Book", id: "b")
         let ann: Database.Relationship.End = Database.Relationship.End(type: "Author", id: "a")
-        let written: Database.Relationship = Database.Relationship(source: book, property: "author", target: ann, added: Date(timeIntervalSince1970: 0))
+        let written: Database.Relationship = Database.Relationship(source: book, property: "author", target: ann, timestamp: try! Timestamp(Date(timeIntervalSince1970: 0)))
         #expect(written.id == Database.Relationship(source: book, property: "author", target: ann).id)
         #expect(written.id.uuidString == "FA445A6F-9796-48CF-DC41-B38C125E9F44")
         let others: [Database.Relationship] = [
@@ -943,10 +943,10 @@ import Versioning
         ]
         #expect(Set(others.map(\.id) + [written.id]).count == 5)
         // The later of two versions wins, but one only one side changed is that side's.
-        let later: Database.Relationship = Database.Relationship(source: book, property: "author", target: ann, added: Date(timeIntervalSince1970: 1))
-        #expect(written.merging(with: later).added == later.added)
-        #expect(later.merging(with: written).added == later.added)
-        #expect(written.merging(with: later, from: later).added == written.added)
+        let later: Database.Relationship = Database.Relationship(source: book, property: "author", target: ann, timestamp: try! Timestamp(Date(timeIntervalSince1970: 1)))
+        #expect(written.merging(with: later).timestamp == later.timestamp)
+        #expect(later.merging(with: written).timestamp == later.timestamp)
+        #expect(written.merging(with: later, from: later).timestamp == written.timestamp)
     }
 
     @Test func linksSurviveClosingTheFile() throws {

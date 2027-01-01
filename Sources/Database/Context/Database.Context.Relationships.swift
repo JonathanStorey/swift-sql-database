@@ -382,11 +382,8 @@ extension Database.Context {
                     guard !found.isRelated else { continue }
                     ended.formUnion(found.ids)
                     // The source is the side without `from:`.
-                    // Only `added` keeps the order, so no two may share it. Each `Timestamp` is later than the one before, also where the
-                    // clock reads the same twice, as it can between two calls.
-                    let added: Date = Timestamp().date
-                    let relationship: Database.Relationship = drafts.types[place.side.type]?.relationships[place.side.property]?.inverse.map { (property: String) -> Database.Relationship in Database.Relationship(source: other, property: property, target: holder, added: added) }
-                        ?? Database.Relationship(source: holder, property: place.side.property, target: other, added: added)
+                    let relationship: Database.Relationship = drafts.types[place.side.type]?.relationships[place.side.property]?.inverse.map { (property: String) -> Database.Relationship in Database.Relationship(source: other, property: property, target: holder) }
+                        ?? Database.Relationship(source: holder, property: place.side.property, target: other)
                     made.append((id: relationship.id, ours: try JSONBEncoder().encode(relationship)))
                 }
                 isCounted = !ended.isEmpty || !made.isEmpty

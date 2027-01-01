@@ -196,6 +196,10 @@ extension PredicateExpressions.KeyPath: SQLExpression {
         guard let property else { return nil }
         let collection: (any Counted.Type)? = collection
         let type: Any.Type = Swift.type(of: property).rootType
+        // Of text or a collection, only an array's `first` is stored where its key path finds it.
+        if let collection, property != collection.firstKeyPath { return nil }
+        // Run on the stored value it is for most values, it would be wrong for the others.
+        if collection == nil, PredicateSQL.isComputed(property) { return nil }
         // The variable's own property, as most are, is the key path as it is.
         if let variable = root as? PredicateExpressions.Variable<Root.Output>, collection == nil, !(type is any RawRepresentable.Type) {
             return query.scopes[variable.key] == nil ? nil : (variable.key, property)
@@ -206,8 +210,6 @@ extension PredicateExpressions.KeyPath: SQLExpression {
         if let raw = type as? any (RawRepresentable & CaseIterable).Type, readsRawValue(of: raw) {
             return query.read(root)
         }
-        // Of text or a collection, only an array's `first` is stored where its key path finds it.
-        if let collection, property != collection.firstKeyPath { return nil }
         guard let root = query.read(root) else { return nil }
         // The stored array's own `first`, where this one is of an array of ``Fields``.
         let stored: AnyKeyPath = collection.flatMap { (_: any Counted.Type) -> AnyKeyPath? in (Swift.type(of: root.keyPath).valueType as? any Counted.Type)?.firstKeyPath } ?? property

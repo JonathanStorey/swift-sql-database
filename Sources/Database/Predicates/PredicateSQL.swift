@@ -641,16 +641,17 @@ extension SortDescriptor {
 
 extension SortDescriptor where Compared: Decodable {
     /// This descriptor as an `ORDER BY` term on the JSONB `document`, or `nil` when SQLite cannot sort exactly as it
-    /// does, such as by a computed property, or by a value whose Swift order is not its stored order, such as an enum.
+    /// does, such as by a computed property, or by a value whose Swift order is not its stored order, such as a `Comparable` struct.
     ///
     ///     SortDescriptor(\Note.rank, order: .reverse).sql(on: "document")   // (document ->> '$.rank') DESC
     ///
     /// Text sorts with the collation of the descriptor's comparator: `SWIFT` for `String`'s own `<`, `LEXICAL`, and
     /// on Apple platforms, which alone have them, `LOCALIZED` and `LOCALIZED_STANDARD`, so `SortDescriptor(\.title)`
-    /// sorts as the Finder does there. A `Decimal` sorts by its exact text, numbers, `Date`s, `UUID`s and ``Timestamp``s by value.
+    /// sorts as the Finder does there. A `Decimal` sorts by its exact text, numbers, `Date`s, `UUID`s and ``Timestamp``s by value,
+    /// and an enum by the place its own `<` gives each case.
     /// `nil` sorts first, as in Swift, and last in reverse.
     func sql(on document: String) -> String? {
-        guard let keyPath, let path = JSONRepresentation.Path(keyPath: keyPath) else { return nil }
+        guard let keyPath, let path = JSONRepresentation.Path(keyPath: keyPath), PredicateSQL.isStored(keyPath, at: path) else { return nil }
         return term(at: path, in: document).map { (term: (value: String, order: String)) -> String in "\(term.value) \(term.order)" }
     }
 
@@ -664,8 +665,8 @@ extension SortDescriptor where Compared: Decodable {
             // The stored number's own text, with `->` where a `Double` would round past 15 digits.
             return (value: "CAST(\(path.isEmpty ? document : "(\(document) -> \(location))") AS TEXT)", order: "COLLATE DECIMAL \(direction)")
         }
-        guard PredicateSQL.orders(type) else { return nil }
         let value: String = path.isEmpty ? document : "(\(document) ->> \(location))"
+        guard PredicateSQL.orders(type) else { return PredicateSQL.cases(of: type).map { (cases: String) -> (value: String, order: String) in (value: "(CASE \(value) \(cases) END)", order: direction) } }
         guard type == String.self else { return (value: value, order: direction) }
         let collation: String
         if let comparator: String.StandardComparator = stringComparator {

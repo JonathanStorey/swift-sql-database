@@ -36,7 +36,7 @@ extension Database {
         public let change: Change
         /// The files of the value's `@Asset` properties that the server does not have yet, by property. Read or copy them before you answer.
         ///
-        /// The JSON holds the name of each file, `"<value>/<checksum>.asset"`, also of those left out here, as the server has them: keep
+        /// The JSON holds the name of each file, `"<value>/<checksum>.asset.jpg"`, also of those left out here, as the server has them: keep
         /// a file under its name, or beside the record until another takes its place. The same name always means the same bytes, so a file sent
         /// again may be skipped.
         public let assets: [String: URL]

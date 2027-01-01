@@ -135,7 +135,7 @@ import Testing
             let watch: Watch = try Watch { _ = context.fetchCount(Book.self, where: #Predicate { $0.rank == 9 }) }
             let before: Int = context.fetchCount(Book.self, where: #Predicate { $0.rank == 9 })
             let inbox: Inbox = Inbox(database)
-            inbox.insert(json: #"{"id":1,"title":\#(title),"body":"","rank":\#(rank),"isDone":false}"#, id: "1", tag: Data([1]), type: Database.tableName(for: Book.self))
+            inbox.insert(json: #"{"id":1,"title":\#(title),"body":"","rank":\#(rank),"isDone":false,"level":"low"}"#, id: "1", tag: Data([1]), type: Database.tableName(for: Book.self))
             try inbox.save()
             await turn()
             #expect(context.fetchCount(Book.self, where: #Predicate { $0.rank == 9 }) == count)
@@ -292,7 +292,7 @@ import Testing
         func send(_ id: Int, isEnded: Bool = false) async throws {
             var batch: Database.Batch = Database.Batch()
             for (source, property, target): (String, String, String) in [(Database.tableName(for: Author.self), "books", Database.tableName(for: Book.self)), (Database.tableName(for: Person.self), "passport", Database.tableName(for: Passport.self))] {
-                let relationship: Database.Relationship = Database.Relationship(source: Database.Relationship.End(type: source, id: "\(id)"), property: property, target: Database.Relationship.End(type: target, id: "1"), added: Date(timeIntervalSinceReferenceDate: Double(id)))
+                let relationship: Database.Relationship = Database.Relationship(source: Database.Relationship.End(type: source, id: "\(id)"), property: property, target: Database.Relationship.End(type: target, id: "1"), timestamp: try! Timestamp(Date(timeIntervalSinceReferenceDate: Double(id))))
                 if isEnded { batch.delete(type: Database.Relationship.table, id: relationship.id.text, tag: Data([9])) } else { batch.insert(relationship, tag: Data([1])) }
             }
             // By a context that knows neither type, so both relationships stay.
@@ -371,7 +371,7 @@ import Testing
                     let inbox: Inbox = Inbox(database)
                     let sent: Book = book(id)
                     let title: String = Int.random(in: 0..<4) == 0 ? "5" : "\"\(sent.title)\""
-                    inbox.insert(json: #"{"id":\#(id),"title":\#(title),"body":"","rank":\#(sent.rank),"isDone":\#(sent.isDone)}"#, id: "\(id)", tag: Data([UInt8.random(in: 0...255)]), type: Database.tableName(for: Book.self))
+                    inbox.insert(json: #"{"id":\#(id),"title":\#(title),"body":"","rank":\#(sent.rank),"isDone":\#(sent.isDone),"level":"\#(sent.level.rawValue)"}"#, id: "\(id)", tag: Data([UInt8.random(in: 0...255)]), type: Database.tableName(for: Book.self))
                     if .random() { inbox.delete(id: "\((id + 5) % 24)", tag: Data([UInt8.random(in: 0...255)]), type: Database.tableName(for: Book.self)) }
                     for (type, row): (String, Database.Row) in try database.fetchPending(limit: 3) { try inbox.insert(.random() ? .permissionDenied : .saved(tag: Data([UInt8.random(in: 0...255)])), for: row, type: type) }
                     try inbox.save()

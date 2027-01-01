@@ -271,6 +271,8 @@ base branch as `Scenario <name>`. A test with arguments keeps one entry per argu
 - `aMissingFileKeepsTheOneBeforeAndSavesTheRest`
 - `savingTheValueAgainAcceptsThatItsFileIsGone`: which clears the failure and lets it upload.
 - `aFolderOrALinkToNothingIsAMissingFile`
+- `aFileKeepsItsExtension`: and so does the one written in its place.
+- `aFileKeptWithoutItsExtensionStillOpens`: as a database from before files kept them.
 - `twoContextsDrawingAtOnceKeepBoth`
 - `twoFilesThatDoNotMergeKeepTheLaterSave`
 - `aDrawingFromTheServerMergesWithOneMadeHere`
@@ -295,6 +297,8 @@ base branch as `Scenario <name>`. A test with arguments keeps one entry per argu
 - `aFileWhoseAnswerWasLostIsNotLost`
 - `aFileReplacedDuringItsUploadIsSentNext`: and the one on its way is kept until it is answered.
 - `aServerThatLostItsDataGetsEveryFileAgain`
+- `aFileReachesTheOtherDeviceWithItsExtension`: though a download has none.
+- `textWrittenOnTwoDevicesMerges`: a `Mergeable` type merges in a file, and a plain `String` is replaced.
 - `drawingsMadeOnTwoDevicesMerge`
 - `ofTwoPhotosTheDeviceThatSyncsLastKeepsItsOwn`: without waiting for a file that does not merge.
 - `aFileThatDidNotArriveIsMissingUntilItDoes`
@@ -329,7 +333,7 @@ later or in reverse, relaunch, a newer app saving a field this one lacks), then 
 
 ## Unit suites (`Units`)
 
-- `AssetTests`: `@Asset` alone: setting it by content and by URL, how it is encoded, its schema, and its merge.
+- `AssetTests`: `@Asset` alone: what it reads and writes for each type of content, its errors, how it is encoded, its schema, and its merge.
 - `CachePressureTests`: Kept statements stay bounded when predicates spell their own values, such as a dictionary key, and results stay right.
 - `ContextTests`: Context insert, delete, fetch, rollback, `failure(of:id:)`, `failures(of:)` and `hasChanges`.
 - `ConnectionTests`: Opening, closing, keys and ids, typed fetch, insert and delete on a connection.

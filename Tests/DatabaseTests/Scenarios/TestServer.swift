@@ -71,7 +71,7 @@ final class TestServer: SyncableServer {
         /// What the properties of the record refer to, for a ``ColumnServer``.
         var columns: [String: [Key]] = [:]
         /// When the columns last changed.
-        var related: Date = .distantPast
+        var related: Timestamp?
         var tag: Data { TestServer.tag(version) }
     }
 
@@ -194,7 +194,7 @@ final class TestServer: SyncableServer {
     /// The names of the files in `json`, by property.
     static func assets(in json: String?) -> [String: String] {
         guard let json, json.contains(".asset"), let fields: [String: Any] = try? JSONSerialization.jsonObject(with: Data(json.utf8)) as? [String: Any] else { return [:] }
-        return fields.compactMapValues { (value: Any) -> String? in (value as? String).flatMap { $0.hasSuffix(".asset") ? $0 : nil } }
+        return fields.compactMapValues { (value: Any) -> String? in (value as? String).flatMap { $0.contains(".asset") ? $0 : nil } }
     }
 
     /// Writes the files of `record` to `folder`, as a download does, and returns them by property.
@@ -335,7 +335,6 @@ extension TestServer.State {
         record.sequence = sequence
         if let columns {
             record.columns = columns
-            record.related = Date()
         }
         records[key] = record
     }
@@ -381,6 +380,7 @@ extension TestServer.State {
             if records[relationship.target]?.json != nil { column.append(relationship.target) }
         }
         columns[relationship.property] = column
+        records[relationship.source]!.related = max(source.related ?? relationship.timestamp, relationship.timestamp)
         write(source.json, to: relationship.source, columns: columns)
         return .saved(tag: records[relationship.source]!.tag)
     }
@@ -400,7 +400,7 @@ extension TestServer.State {
             // Every column, as an empty one says that the book no longer refers to anything.
             guard key.type == "ServerScenarios.Book" else { return }
             for property: String in ["author", "tags"] {
-                batch.insert(record.columns[property] ?? [], replacing: property, of: key, added: record.related, tag: record.tag)
+                batch.insert(record.columns[property] ?? [], replacing: property, of: key, timestamp: record.related ?? Timestamp(), tag: record.tag)
             }
         }
     }

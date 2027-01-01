@@ -334,7 +334,7 @@ import Versioning
         let server: Inbox = Inbox(database)
         for id: Int in 1...2 {
             try server.insert(json: "{\"id\": \(id)}", id: Database.Row.ID(id: id), tag: Data([1]), type: authors)
-            let relationship: Database.Relationship = Database.Relationship(source: End(type: authors, id: "\(id)"), property: "books", target: End(type: books, id: "a"), added: Date(timeIntervalSinceReferenceDate: Double(id)))
+            let relationship: Database.Relationship = Database.Relationship(source: End(type: authors, id: "\(id)"), property: "books", target: End(type: books, id: "a"), timestamp: try! Timestamp(Date(timeIntervalSinceReferenceDate: Double(id))))
             try server.insert(json: String(decoding: JSONEncoder().encode(relationship), as: UTF8.self), id: relationship.id.uuidString, tag: Data([1]), type: Database.Relationship.table)
         }
         server.insert(json: "{\"id\": \"a\"}", id: "a", tag: Data([1]), type: books)

@@ -511,7 +511,7 @@ import Versioning
         for (id, seconds): (Int, Double) in [(1, 1), (2, 2)] {
             let source: Database.Relationship.End = Database.Relationship.End(type: Database.tableName(for: Author.self), id: "\(id)")
             let target: Database.Relationship.End = Database.Relationship.End(type: Database.tableName(for: Book.self), id: book.id.uuidString)
-            context.insert(Database.Relationship(source: source, property: "books", target: target, added: Date(timeIntervalSince1970: seconds)))
+            context.insert(Database.Relationship(source: source, property: "books", target: target, timestamp: try! Timestamp(Date(timeIntervalSince1970: seconds))))
         }
         #expect(context.fetch(book.author) == bob)
         try context.save()

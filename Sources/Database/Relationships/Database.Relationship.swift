@@ -11,15 +11,15 @@ extension Database {
     /// and synced as any value is.
     ///
     ///     {"id": "6C0C…", "source": {"type": "Book", "id": "E621…"}, "property": "author",
-    ///      "target": {"type": "Author", "id": "7"}, "added": 788745600.5}
+    ///      "target": {"type": "Author", "id": "7"}, "timestamp": "019B…"}
     ///
     /// The source is the value whose property has no `from:`, and the target the value it refers to. The id is the checksum of
     /// the source, its property and the target, so the same relationship is the same row on every device, and two devices that
-    /// both make it collide on purpose, instead of leaving two. The date it was `added` is all that can differ, and the later
+    /// both make it collide on purpose, instead of leaving two. Its `timestamp` is all that can differ, and the later
     /// one wins: see ``merging(with:from:)``. Whether a property refers to one value or to many is not stored: the types say it.
     ///
     /// When two devices point one `@Reference` at different values, those are two relationships. Both arrive everywhere, and
-    /// every device keeps the one added last.
+    /// every device keeps the one made last.
     ///
     /// An app never uses one: `context.fetch(book.author)` reads what it refers to. It is public for a server, which reads it
     /// from an ``Upload/relationship`` and makes it again for one it downloads.
@@ -41,7 +41,7 @@ extension Database {
             public static func == (left: End, right: End) -> Bool { left.type == right.type && left.id == right.id && left.id.utf8.elementsEqual(right.id.utf8) }
         }
 
-        /// The checksum of everything but `added`.
+        /// The checksum of everything but `timestamp`.
         public let id: UUID
         /// The value whose property refers to `target`.
         public let source: End
@@ -49,12 +49,13 @@ extension Database {
         public let property: String
         /// The value the property refers to.
         public let target: End
-        /// When it was made, which orders a `@References` and decides between values two devices gave one `@Reference`.
-        public let added: Date
+        /// When it was made, which orders a `@References` and decides between values two devices gave one `@Reference`. A `UUID` that
+        /// begins with the time, so a server that rounds its dates keeps the order.
+        public let timestamp: Timestamp
 
         /// The relationship that the property `property` of `source` has with `target`. Its id follows from them, so a server
         /// that keeps only these makes the same relationship again.
-        public init(source: End, property: String, target: End, added: Date = Date()) {
+        public init(source: End, property: String, target: End, timestamp: Timestamp = Timestamp()) {
             // Each length is digested with its text, so no two relationships spell the same.
             var digester: Digester = Digester()
             for text: String in [source.type, source.id, property, target.type, target.id] { digester.combine(text) }
@@ -62,7 +63,7 @@ extension Database {
             self.source = source
             self.property = property
             self.target = target
-            self.added = added
+            self.timestamp = timestamp
         }
 
         /// The table relationships are kept in, and the name they sync under.
@@ -165,12 +166,12 @@ extension Database.Relationship {
 /// meant it to be last. A version only one side changed is that side's.
 extension Database.Relationship: Mergeable {
     public func merging(with theirs: Self, from base: Self) -> Self {
-        if theirs.added == base.added { return self }
-        if added == base.added { return theirs }
+        if theirs.timestamp == base.timestamp { return self }
+        if timestamp == base.timestamp { return theirs }
         return merging(with: theirs)
     }
 
     public func merging(with theirs: Self) -> Self {
-        theirs.added > added ? theirs : self
+        theirs.timestamp > timestamp ? theirs : self
     }
 }

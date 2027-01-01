@@ -7,14 +7,14 @@ import Foundation
 import Versioning
 
 extension Database.Relationship {
-    /// A relationship as a lookup from one end finds it: its id, when it was added, the id of the value at the other end,
-    /// and whether none added later holds that value's side, where that was asked.
-    typealias Found = (id: UUID, added: Double, other: String, isNewest: Bool)
+    /// A relationship as a lookup from one end finds it: its id, its timestamp, the id of the value at the other end,
+    /// and whether none made later holds that value's side, where that was asked.
+    typealias Found = (id: UUID, timestamp: UUID, other: String, isNewest: Bool)
 
     /// The fields a lookup from `near`, which is `source` or `target`, tests, then those it reads. The value at the other
-    /// end comes before the date, so a lookup of one pair is a search too, however many a property holds.
+    /// end comes before the timestamp, so a lookup of one pair is a search too, however many a property holds.
     private static func fields(near: String, far: String) -> [String] {
-        ["\(near).id", "\(near).type", "property", "source.type", "\(far).id", "added"]
+        ["\(near).id", "\(near).type", "property", "source.type", "\(far).id", "timestamp"]
     }
 
     /// The query for every pair that `side` makes among the values a context shows: `near`, the id of the value whose property it is, and `far`,
@@ -33,7 +33,7 @@ extension Database.Relationship {
             func isOfProperty(_ name: String) -> String { #"\#(name).property = '\#(source.property)' AND \#(name)."source.type" = '\#(source.type)'"# }
             let single: [String] = (side.isToOne ? [near] : []) + (inverse?.isToOne == true ? [far] : [])
             let tests: [String] = [isOfProperty("link")] + single.map { (end: String) -> String in
-                #"NOT EXISTS (SELECT 1 FROM \#(links) AS rival WHERE rival."\#(end).id" = link."\#(end).id" AND \#(isOfProperty("rival")) AND (rival.added, rival.id) > (link.added, link.id))"#
+                #"NOT EXISTS (SELECT 1 FROM \#(links) AS rival WHERE rival."\#(end).id" = link."\#(end).id" AND \#(isOfProperty("rival")) AND (rival.timestamp, rival.id) > (link.timestamp, link.id))"#
             }
             return #"SELECT link."\#(near).id", link."\#(far).id" FROM \#(links) AS link WHERE "# + tests.joined(separator: " AND ")
         }
@@ -42,9 +42,11 @@ extension Database.Relationship {
     }
 
     /// The SQL of the columns that hold the fields a query reads, which SQLite fills from the JSON as it writes a row, so each
-    /// is found there once and not again for every index and query. `ANY` keeps what a server wrote wrong, which is none.
-    static let columns: String = ["source.type", "source.id", "property", "target.type", "target.id", "added"].map { (field: String) -> String in
-        ", \(field.sql()) ANY GENERATED ALWAYS AS (\(Database.Connection.document) ->> '$.\(field)') STORED"
+    /// is found there once and not again for every index and query. `ANY` keeps what a server wrote wrong, which is none. The timestamp is
+    /// kept as the 16 bytes its text spells, as a row's id is, which order as it does.
+    static let columns: String = ["source.type", "source.id", "property", "target.type", "target.id", "timestamp"].map { (field: String) -> String in
+        let value: String = "\(Database.Connection.document) ->> '$.\(field)'"
+        return ", \(field.sql()) ANY GENERATED ALWAYS AS (\(field == "timestamp" ? "unhex(\(value), '-')" : value)) STORED"
     }.joined()
 
     /// The SQL that makes an index for each end, made with the table. Each holds all a lookup from that end reads, so none
@@ -53,7 +55,7 @@ extension Database.Relationship {
     static let indexes: String = [("source", "target"), ("target", "source")].map { (near: String, far: String) -> String in
         // Each once, as the near end may be the source.
         var columns: [String] = []
-        for field: String in ["\(near).id", "property", "source.type", "\(far).id", "added", "\(near).type"].map({ (field: String) -> String in field.sql() }) where !columns.contains(field) { columns.append(field) }
+        for field: String in ["\(near).id", "property", "source.type", "\(far).id", "timestamp", "\(near).type"].map({ (field: String) -> String in field.sql() }) where !columns.contains(field) { columns.append(field) }
         return #"CREATE INDEX main."\#(table).\#(near)" ON "\#(table)" (\#(columns.joined(separator: ", ")), id);"#
     }.joined()
 
@@ -78,19 +80,19 @@ extension Database.Relationship {
             let test: String = "WHERE \(fields[0]) = ?1 AND \(fields[1]) = ?2 AND \(fields[2]) = ?\(first) AND \(fields[3]) = ?\(first + 1)" + (isPair ? " AND \(fields[4]) = ?7" : "")
             let container: String = #"FROM container."\#(table)" AS"#
             let undrafted: String = #"\#(columns), 1 \#(container) shown \#(test) AND NOT EXISTS (SELECT 1 FROM main."\#(table)" AS draft WHERE draft.id = shown.id)"#
-            // One of the same property added later to the other value, of type ?8. One made from the other side competes only until a
+            // One of the same property made later to the other value, of type ?8. One made from the other side competes only until a
             // save settles it, and is not looked for here.
             let rival: String = #"""
                 NOT EXISTS (SELECT 1 \#(container) rival WHERE \#("\(far).id".sql(of: "rival")) = \#(fields[4]) AND \#("\(far).type".sql(of: "rival")) = ?8
                     AND \#("property".sql(of: "rival")) = \#(fields[2]) AND \#("source.type".sql(of: "rival")) = \#(fields[3])
-                    AND (\#("added".sql(of: "rival")), rival.id) > (\#(fields[5]), shown.id))
+                    AND (\#("timestamp".sql(of: "rival")), rival.id) > (\#(fields[5]), shown.id))
                 """#
             return (own: #"\#(columns), 1 FROM main."\#(table)" AS shown \#(test)"#, saved: "\(columns), 1 \(container) shown \(test)", undrafted: undrafted,
                     newest: "\(columns), \(rival) AS isNewest \(container) shown \(test)")
         }
     }
 
-    /// A relationship without its date, as a save reads it to settle it.
+    /// A relationship without its timestamp, as a save reads it to settle it.
     typealias Undated = (id: UUID, source: End, property: String, target: End)
 
     /// What a query for ``Undated`` ones selects. Reading the five fields costs a fraction of decoding the relationship.
@@ -166,10 +168,9 @@ extension Database.Connection {
                     try bind(text: text, to: statement, at: parameter)
                 }
                 while try step(statement) {
-                    // One a server wrote with no other end, or under any id but a `UUID`, is none.
-                    if let other: UnsafePointer<UInt8> = sqlite3_column_text(statement, 2), sqlite3_column_type(statement, 0) == SQLITE_BLOB, sqlite3_column_bytes(statement, 0) == 16 {
-                        let id: UUID = UUID(uuid: UnsafeRawPointer(sqlite3_column_blob(statement, 0)!).loadUnaligned(as: uuid_t.self))
-                        found.append((id: id, added: sqlite3_column_double(statement, 1), other: String(cString: other), isNewest: sqlite3_column_int(statement, 3) == 1))
+                    // One a server wrote with no other end, or with any id or timestamp but a `UUID`, is none.
+                    if let other: UnsafePointer<UInt8> = sqlite3_column_text(statement, 2), let id: UUID = Self.uuid(statement, 0), let timestamp: UUID = Self.uuid(statement, 1) {
+                        found.append((id: id, timestamp: timestamp, other: String(cString: other), isNewest: sqlite3_column_int(statement, 3) == 1))
                     }
                 }
             }
@@ -184,7 +185,7 @@ extension Database.Connection {
         // The places are sorted rather than what was found, which costs more to move. The id breaks a tie the same way on every
         // device.
         return found.indices.sorted { (left: Int, right: Int) -> Bool in
-            found[left].added == found[right].added ? found[left].id > found[right].id : found[left].added > found[right].added
+            found[left].timestamp == found[right].timestamp ? found[left].id > found[right].id : found[left].timestamp > found[right].timestamp
         }.map { (index: Int) -> Database.Relationship.Found in found[index] }
     }
 
