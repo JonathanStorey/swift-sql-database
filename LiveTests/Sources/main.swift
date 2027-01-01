@@ -87,7 +87,7 @@ func saveOne(_ record: CKRecord) async throws -> CKRecord {
     return try result.get()
 }
 
-func changes(in zone: CKRecordZone.ID, since token: CKServerChangeToken? = nil, keys: [String]? = nil, limit: Int? = nil) async throws -> Changes {
+func fetch(in zone: CKRecordZone.ID, since token: CKServerChangeToken? = nil, keys: [String]? = nil, limit: Int? = nil) async throws -> Changes {
     try await database.recordZoneChanges(inZoneWith: zone, since: token, desiredKeys: keys, resultsLimit: limit)
 }
 
@@ -239,13 +239,13 @@ func runDevelopment() async {
     await ask("save it as new") { show(try await saveOne(book("ProbeBook:7", title: "Back", in: zone))) }
 
     section("Names and types")
+    // 256 characters, and the types `Probe.Line` and `ProbeBox<Int>`, raise an Objective-C exception before anything is sent.
     for (label, name): (String, String) in [
         ("a colon and percent signs", "ProbeBook:%22a%20b%22"), ("255 characters", "B:" + String(repeating: "a", count: 253)),
-        ("256 characters", "B:" + String(repeating: "a", count: 254)),
     ] {
         await ask("record name with \(label)") { _ = try await saveOne(book(name, title: "Name", in: zone)); return "saved" }
     }
-    for type: String in ["Probe_Line", "Probe.Line", "ProbeBox<Int>"] {
+    for type: String in ["Probe_Line"] {
         await ask("record type \(type)") {
             let record: CKRecord = CKRecord(recordType: type, recordID: CKRecord.ID(recordName: "\(type.filter(\.isLetter)):1", zoneID: zone))
             record["key"] = "a"
@@ -331,6 +331,52 @@ func runProduction() async {
     }
 }
 
+/// The questions that the first run raised, and the removal of every zone and subscription that a probe left behind.
+func runFollowUp() async {
+    let zone: CKRecordZone.ID = CKRecordZone.ID(zoneName: "ProbeMore\(UUID().uuidString.prefix(8))")
+    let subscription: CKRecordZoneSubscription = CKRecordZoneSubscription(zoneID: zone, subscriptionID: zone.zoneName)
+    let notification: CKSubscription.NotificationInfo = CKSubscription.NotificationInfo()
+    notification.shouldSendContentAvailable = true
+    subscription.notificationInfo = notification
+
+    section("The size of a tag")
+    await ask("make a zone and subscribe") {
+        _ = try await database.modifyRecordZones(saving: [CKRecordZone(zoneID: zone)], deleting: [])
+        return tally(try await database.modifySubscriptions(saving: [subscription], deleting: []).saveResults.values)
+    }
+    await ask("bytes as they are, and compressed") {
+        let saved: CKRecord = try await saveOne(book("ProbeBook:\(UUID().uuidString)", title: "Size", in: zone))
+        let data: Data = tag(of: saved)
+        let sizes: [String] = try [("zlib", NSData.CompressionAlgorithm.zlib), ("lzfse", .lzfse), ("lz4", .lz4)].map { (name: String, algorithm: NSData.CompressionAlgorithm) throws -> String in
+            "\(name) \(try (data as NSData).compressed(using: algorithm).count)"
+        }
+        let clock: ContinuousClock = ContinuousClock()
+        let time: Duration = try clock.measure { for _ in 0..<1_000 { _ = try (data as NSData).compressed(using: .zlib) } }
+        let back: Duration = try clock.measure { for _ in 0..<1_000 { _ = try record(from: data) } }
+        return "\(data.count), \(sizes.joined(separator: ", ")), zlib \(time / 1_000) each, a record from a tag \(back / 1_000) each"
+    }
+
+    section("Is a subscription lost with its zone")
+    await ask("subscriptions after the zone is deleted") {
+        _ = try await database.modifyRecordZones(saving: [], deleting: [zone])
+        let left: [CKSubscription] = try await database.allSubscriptions()
+        return "\(left.contains { (left: CKSubscription) -> Bool in left.subscriptionID == subscription.subscriptionID } ? "kept" : "gone")"
+    }
+    await ask("subscribe to a zone that does not exist") { tally(try await database.modifySubscriptions(saving: [subscription], deleting: []).saveResults.values) }
+
+    section("Cleaning up")
+    await ask("delete every zone of a probe") {
+        let zones: [CKRecordZone.ID] = try await database.allRecordZones().map(\.zoneID).filter { (zone: CKRecordZone.ID) -> Bool in zone.zoneName.hasPrefix("Probe") }
+        guard !zones.isEmpty else { return "none left" }
+        return "\(zones.map(\.zoneName)): \(tally(try await database.modifyRecordZones(saving: [], deleting: zones).deleteResults.values))"
+    }
+    await ask("delete every subscription of a probe") {
+        let ids: [CKSubscription.ID] = try await database.allSubscriptions().map(\.subscriptionID).filter { (id: CKSubscription.ID) -> Bool in id.hasPrefix("Probe") }
+        guard !ids.isEmpty else { return "none left" }
+        return "\(ids): \(tally(try await database.modifySubscriptions(saving: [], deleting: ids).deleteResults.values))"
+    }
+}
+
 /// Runs once the app has launched.
 final class AppDelegate: NSObject, NSApplicationDelegate {
     func applicationDidFinishLaunching(_ notification: Notification) {
@@ -341,7 +387,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 print("iCloud is not available (account status \(status.rawValue)).")
                 exit(2)
             }
-            if CommandLine.arguments.contains("production") { await runProduction() } else { await runDevelopment() }
+            if CommandLine.arguments.contains("production") {
+                await runProduction()
+            } else if CommandLine.arguments.contains("more") {
+                await runFollowUp()
+            } else {
+                await runDevelopment()
+            }
             exit(0)
         }
     }
