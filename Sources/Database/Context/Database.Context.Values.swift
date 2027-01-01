@@ -44,8 +44,12 @@ extension Database.Context {
     /// enters without `sort`, and after most edits when `predicate` reads through a relationship. So a list always shows what the query
     /// would find now.
     ///
-    /// It traps as ``fetch(_:id:)`` does. It also traps, with the reason, when the database cannot run `predicate` or a descriptor
-    /// of `sort` exactly as Swift does, such as one that reads a computed property or sorts by an enum, or when `limit` is
+    /// An enum sorts by its own `<`, in the database when it is a `CaseIterable` raw-value one. Swift sorts by what the database cannot order,
+    /// such as a computed property or a `Comparable` struct. It then reads every value `predicate` selects, whatever the `limit`, which a debug
+    /// build says once. Such a property must read its own value alone, not this context.
+    ///
+    /// It traps as ``fetch(_:id:)`` does. It also traps when the database cannot run `predicate` exactly as Swift does, such as one that
+    /// reads a computed property, when Swift would sort by what a relationship refers to, such as `\.tags.count`, or when `limit` is
     /// negative. Those are programmer errors, so the first run of the fetch shows them, not a list that is quietly wrong.
     ///
     /// Each value comes with the values `properties` of it refer to, read together, so an author of many books is read once:
@@ -148,16 +152,18 @@ extension Database.Context {
         })
     }
 
-    /// What a fetch asks, with its predicate and its sort as SQL. Throws when the database cannot run it as Swift does.
+    /// What a fetch asks, with its predicate and its sort as SQL. Throws when the database cannot run its predicate as Swift does.
+    ///
+    /// When it cannot order by one of `sort`, Swift sorts by them all: `isInSwift`, and `order` is that of the ids, which breaks ties.
     private func query<T: Codable & Identifiable>(
         _ type: T.Type, where predicate: Condition<T>?, sortedBy sort: [SortDescriptor<T>], limit: Int?, including properties: [PartialKeyPath<T>], for use: Query.Use
-    ) throws -> (query: Query, condition: PredicateSQL?, order: [String]) where T.ID: Encodable {
+    ) throws -> (query: Query, condition: PredicateSQL?, order: [String], isInSwift: Bool) where T.ID: Encodable {
         // SQLite reads a negative limit as none, where `prefix(_:)` traps: neither is what a caller meant.
         if let limit, limit < 0 {
             throw DatabaseError(code: SQLITE_MISUSE, message: "A fetch of \(T.self) asked for a negative limit, \(limit).")
         }
         var condition: PredicateSQL? = try translate(predicate, of: type, isPage: !sort.isEmpty && limit != nil)
-        let order: [String] = try sort.map { (descriptor: SortDescriptor<T>) throws -> String in
+        var order: [String] = sort.compactMap { (descriptor: SortDescriptor<T>) -> String? in
             if let term: String = descriptor.sql(on: Database.Connection.document) { return term }
             // A sort through a relationship joins it, as a predicate does, so without one it is of one that selects every value.
             var query: PredicateSQL = condition ?? PredicateSQL(condition: "1")
@@ -165,22 +171,28 @@ extension Database.Context {
                 _ = drafts.types[type]
                 return drafts.types
             }
-            guard let term: String = descriptor.sql(joining: &query, types: types) else {
-                throw DatabaseError(code: SQLITE_MISUSE, message: "A SortDescriptor<\(T.self)> sorts by a value the database cannot order as Swift does, such as a computed property, an enum, or one read through a @References.")
-            }
+            guard let term: String = descriptor.sql(joining: &query, types: types) else { return nil }
             condition = query
             return term
         }
-        return (query: Query(Database.tableName(for: type), as: List<T>.self, where: condition, sortedBy: order, limit: limit, including: properties, for: use), condition: condition, order: order)
+        let isInSwift: Bool = order.count < sort.count
+        if isInSwift {
+            try PredicateSQL.checkOrdering(by: sort)
+            // Without what the others join.
+            condition = try translate(predicate, of: type)
+            order = ["id"]
+        }
+        let query: Query = Query(Database.tableName(for: type), as: List<T>.self, where: condition, sortedBy: order, inSwiftBy: isInSwift ? sort : [], limit: limit, including: properties, for: use)
+        return (query: query, condition: condition, order: order, isInSwift: isInSwift)
     }
 
     private func fetch<T: Codable & Identifiable>(
         _ type: T.Type, where predicate: Condition<T>?, sortedBy sort: [SortDescriptor<T>], limit: Int?, including properties: [PartialKeyPath<T>], for use: Query.Use = .copies, reader: Reader? = nil
     ) -> [T] where T.ID: Encodable {
         read { () throws -> [T] in
-            let (query, condition, order): (Query, PredicateSQL?, [String]) = try query(type, where: predicate, sortedBy: sort, limit: limit, including: properties, for: use)
+            let (query, condition, order, isInSwift): (Query, PredicateSQL?, [String], Bool) = try query(type, where: predicate, sortedBy: sort, limit: limit, including: properties, for: use)
             let table: String = Database.tableName(for: type)
-            requestIndexes(on: table, for: condition, sortedBy: order, isPage: !sort.isEmpty && limit != nil)
+            requestIndexes(on: table, for: condition, sortedBy: isInSwift ? [] : order, isPage: !isInSwift && !sort.isEmpty && limit != nil)
             // The views that show the list hold the same values as it keeps, which are only read.
             nonisolated(unsafe) var values: [T] = []
             let isFar: Bool = try drafts.connection.withLock { (drafts: inout Database.Connection) throws -> Bool in
@@ -190,7 +202,7 @@ extension Database.Context {
                     // A value alone does not tell what a predicate reads of another, so its own type is one it cannot follow then.
                     let read: [String] = condition?.related.map(\.table) ?? []
                     let included: [String] = properties.isEmpty ? [] : schema.relationships.values.map(\.target)
-                    return List(matches: Self.matches(predicate, as: condition), sortedBy: sort, limit: limit, including: properties, for: use, related: Set(read.isEmpty ? included : [table] + read + included),
+                    return List(matches: Self.matches(predicate, as: condition), sortedBy: sort, isInSwift: isInSwift, limit: limit, including: properties, for: use, related: Set(read.isEmpty ? included : [table] + read + included),
                                 hasObjects: schema.hasObjects || included.contains { (target: String) -> Bool in types[target]?.hasObjects ?? false })
                 }
                 if let reader { list.show(to: reader) }
@@ -206,8 +218,9 @@ extension Database.Context {
                         Database.Relationship.Scope(value: (type: schema.table, id: "", relationships: schema.relationships), isDecoding: true)
                     }
                     let isFar: Bool = try Database.Relationship.Scope.$current.withValue(scope) { () throws -> Bool in
-                        try Self.forEachValue(of: type, in: schema.table, where: condition, orderedBy: order, limit: limit, drafts: &drafts) { (_: Database.Row.ID, value: T) -> Void in values.append(value) }
+                        try Self.forEachValue(of: type, in: schema.table, where: condition, orderedBy: order, limit: isInSwift && limit != 0 ? nil : limit, drafts: &drafts) { (_: Database.Row.ID, value: T) -> Void in values.append(value) }
                     }
+                    if isInSwift { values = try list.sorted(values) }
                     try include(properties, in: values, drafts: &drafts)
                     try list.keep(values, at: drafts.dataVersion(of: "container"))
                     return isFar

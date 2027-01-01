@@ -23,8 +23,18 @@ import Testing
         var rank: Int = 0
         var isDone: Bool = false
         var due: Date? = nil
+        var level: Level = .low
         @Reference(from: \Author.books) var author: Author?
         @References var tags: [Tag]
+
+        /// Computed, so Swift sorts by it.
+        var words: String { body + title }
+    }
+
+    enum Level: String, Codable, CaseIterable, Comparable, Sendable {
+        case high, low, medium
+
+        static func < (left: Self, right: Self) -> Bool { left == .low && right != .low || left == .medium && right == .high }
     }
 
     let database: Database
@@ -78,6 +88,11 @@ import Testing
             ("no author", { () -> [String] in context.fetch(Book.self, where: #Predicate { $0.author == nil }, sortedBy: [SortDescriptor(\.id)]).map(text) }),
             ("tagged and done", { () -> [String] in context.fetch(Book.self, where: #Predicate { $0.isDone && $0.tags.contains(x) }, sortedBy: [SortDescriptor(\.id)]).map(text) }),
             ("authors of a done book", { () -> [String] in context.fetch(Author.self, where: #Predicate { $0.books.contains { $0.isDone } }, sortedBy: [SortDescriptor(\.id)]).map { (author: Author) -> String in "\(author.id) \(author.name) \(author.city)" } }),
+            ("by level", { () -> [String] in context.fetch(Book.self, where: #Predicate { !$0.isDone }, sortedBy: [SortDescriptor(\.level), SortDescriptor(\.id)], limit: 7).map(text) }),
+            ("in Swift", { () -> [String] in context.fetch(Book.self, sortedBy: [SortDescriptor(\.words)]).map(text) }),
+            ("in Swift, 5", { () -> [String] in context.fetch(Book.self, where: #Predicate { !$0.isDone }, sortedBy: [SortDescriptor(\.words, order: .reverse), SortDescriptor(\.rank)], limit: 5, including: \.author, \.tags).map(text) }),
+            ("in Swift, live, 6", { () -> [String] in context.fetch(live: Book.self, where: nil, sortedBy: [SortDescriptor(\.words), SortDescriptor(\.id)], limit: 6).map(text) }),
+            ("in Swift, listed", { () -> [String] in context.fetch(listing: Book.self, where: nil, sortedBy: [SortDescriptor(\.level), SortDescriptor(\.words.count)], limit: nil).map { "\($0.id)" } }),
             // As `@Records` reads them, whose relationships are read as its view reads them.
             ("live, 5", { () -> [String] in context.fetch(live: Book.self, where: #Predicate { !$0.isDone }, sortedBy: [SortDescriptor(\.rank)], limit: 5).map(text) }),
             ("live", { () -> [String] in context.fetch(live: Book.self, where: nil, sortedBy: [SortDescriptor(\.title, comparator: .lexical), SortDescriptor(\.id)], limit: nil).map(text) }),
@@ -91,7 +106,7 @@ import Testing
     /// Random edits, against lists of every kind. After each, a list shows exactly what its query finds, and it was told if that changed.
     @Test func everyListShowsWhatItsQueryFinds() async throws {
         func letter() -> String { String("abcdéfgH".randomElement()!) }
-        func book(_ id: Int) -> Book { Book(id: id, title: letter() + letter(), rank: Int.random(in: 0..<30), isDone: .random(), due: .random() ? nil : Date(timeIntervalSinceReferenceDate: Double(Int.random(in: 0..<9)))) }
+        func book(_ id: Int) -> Book { Book(id: id, title: letter() + letter(), rank: Int.random(in: 0..<30), isDone: .random(), due: .random() ? nil : Date(timeIntervalSinceReferenceDate: Double(Int.random(in: 0..<9))), level: Level.allCases.randomElement()!) }
         func author(_ id: Int) -> Author { Author(id: id, name: ["Ann", "Bob", "Cy"].randomElement()!, city: letter()) }
         let tags: [Tag] = ["x", "y", "z"].map { (id: String) -> Tag in Tag(id: id) }
         context.insert((0..<30).map(book))

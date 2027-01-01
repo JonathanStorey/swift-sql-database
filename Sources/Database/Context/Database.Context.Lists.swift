@@ -16,6 +16,8 @@ extension Database.Context {
         let arguments: [String]
         /// Its sort as SQL.
         let order: [String]
+        /// Its sort when Swift does it, which its SQL then does not tell.
+        let sort: [AnyHashable]
         let limit: Int?
         /// The relationships each value comes with.
         let properties: [AnyKeyPath]
@@ -33,8 +35,9 @@ extension Database.Context {
             case rows
         }
 
-        init(_ table: String, as kind: any Followed.Type, where predicate: PredicateSQL? = nil, sortedBy order: [String] = [], limit: Int? = nil, including properties: [AnyKeyPath] = [], for use: Use = .copies) {
+        init(_ table: String, as kind: any Followed.Type, where predicate: PredicateSQL? = nil, sortedBy order: [String] = [], inSwiftBy sort: [AnyHashable] = [], limit: Int? = nil, including properties: [AnyKeyPath] = [], for use: Use = .copies) {
             self.use = use
+            self.sort = sort
             self.table = table
             condition = predicate.map { (predicate: PredicateSQL) -> [String] in [predicate.condition] + predicate.found } ?? []
             // `Data` describes itself by its size alone.
@@ -167,6 +170,8 @@ extension Database.Context {
         /// Whether its predicate selects a value.
         private let matches: (T, inout Database.Connection) throws -> Bool
         private let sort: [(T, T) -> ComparisonResult]
+        /// Whether its query leaves the sort to ``sorted(_:)``.
+        private let isInSwift: Bool
         private let limit: Int?
         private let properties: [PartialKeyPath<T>]
         private let use: Query.Use
@@ -187,8 +192,9 @@ extension Database.Context {
         /// holds none.
         private var isFetched: Bool
 
-        init(matches: @escaping (T, inout Database.Connection) throws -> Bool, sortedBy sort: [SortDescriptor<T>], limit: Int?, including properties: [PartialKeyPath<T>], for use: Query.Use, related: Set<String>, hasObjects: Bool) {
+        init(matches: @escaping (T, inout Database.Connection) throws -> Bool, sortedBy sort: [SortDescriptor<T>], isInSwift: Bool, limit: Int?, including properties: [PartialKeyPath<T>], for use: Query.Use, related: Set<String>, hasObjects: Bool) {
             self.matches = matches
+            self.isInSwift = isInSwift
             self.sort = sort.map { (descriptor: SortDescriptor<T>) -> (T, T) -> ComparisonResult in descriptor.composed ?? descriptor.compare }
             self.limit = limit
             self.properties = properties
@@ -221,12 +227,23 @@ extension Database.Context {
             reader.lists[use] = shown
         }
 
-        private func compare(_ value: T, _ other: T) -> ComparisonResult {
+        private func order(_ value: T, _ other: T) -> ComparisonResult {
             for compare: (T, T) -> ComparisonResult in sort {
                 let order: ComparisonResult = compare(value, other)
                 if order != .orderedSame { return order }
             }
             return .orderedSame
+        }
+
+        private func compare(_ value: T, _ other: T) throws -> ComparisonResult {
+            guard isInSwift else { return order(value, other) }
+            return try PredicateSQL.ordering(T.self) { () -> ComparisonResult in order(value, other) }
+        }
+
+        /// The first of `values` as its sort has them, at most its limit. Those that sort the same stay in order.
+        func sorted(_ values: [T]) throws -> [T] {
+            let sorted: [T] = try PredicateSQL.ordering(T.self) { () -> [T] in values.sorted { (value: T, other: T) -> Bool in order(value, other) == .orderedAscending } }
+            return limit.map { (limit: Int) -> [T] in Array(sorted.prefix(limit)) } ?? sorted
         }
 
         func follow(_ id: Database.Row.ID, in context: Database.Context, drafts: inout Database.Connection) throws -> Bool {
@@ -260,7 +277,7 @@ extension Database.Context {
                 self.values = values
                 return true
             }
-            if let index, sort.isEmpty || compare(values[index], value) == .orderedSame {
+            if let index, try sort.isEmpty || compare(values[index], value) == .orderedSame {
                 try context.include(properties, in: [value], drafts: &drafts)
                 values[index] = value
                 self.values = values
@@ -279,7 +296,7 @@ extension Database.Context {
             var end: Int = values.count
             while place < end {
                 let middle: Int = (place + end) / 2
-                switch compare(values[middle], value) {
+                switch try compare(values[middle], value) {
                 case .orderedAscending: place = middle + 1
                 case .orderedDescending: end = middle
                 // Only the database knows how their ids sort.
@@ -289,7 +306,7 @@ extension Database.Context {
             if isFull, place == values.count {
                 guard let old else { self.values = values; return false }
                 // Moved past the last, where one it does not show may come first.
-                if compare(old, value) == .orderedAscending { return true }
+                if try compare(old, value) == .orderedAscending { return true }
             }
             try context.include(properties, in: [value], drafts: &drafts)
             values.insert(value, at: place)

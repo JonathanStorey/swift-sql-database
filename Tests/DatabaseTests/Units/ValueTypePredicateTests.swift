@@ -165,7 +165,6 @@ struct Ticket: Codable, Equatable, Identifiable, Sendable {
         try PredicateTests.check(SortDescriptor(\Ticket.displayName), among: ValueTypePredicateTests.tickets, in: database)
         try PredicateTests.check(SortDescriptor(\Ticket.handle.rawValue), among: ValueTypePredicateTests.tickets, in: database)
         try PredicateTests.check(SortDescriptor(\Ticket.place?.name), among: ValueTypePredicateTests.tickets, in: database)
-        // An enum sorts by its own `<`, so SQL leaves it to Swift.
-        #expect(SortDescriptor(\Ticket.priority).sql(on: "document") == nil)
+        try PredicateTests.check(SortDescriptor(\Ticket.priority), among: ValueTypePredicateTests.tickets, in: database)
     }
 }

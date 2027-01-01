@@ -379,10 +379,13 @@ struct Item: Codable, Equatable, Identifiable, Sendable {
         try PredicateTests.check(SortDescriptor(\Item.address?.city), in: database)
     }
 
-    @Test func sortRefusals() {
-        // Computed, and an enum, whose `<` is its own rather than its stored text's.
+    /// Computed, which Swift sorts by, and an enum, whose `<` is its own rather than its stored text's.
+    @Test func sortingByWhatIsNotStored() throws {
+        let database: Database = try PredicateTests.database()
         #expect(SortDescriptor(\Item.titleLength).sql(on: "document") == nil)
-        #expect(SortDescriptor(\Item.kind).sql(on: "document") == nil)
+        try PredicateTests.check(SortDescriptor(\Item.titleLength), in: database)
+        try PredicateTests.check(SortDescriptor(\Item.kind), in: database)
+        try PredicateTests.check(SortDescriptor(\Item.kind, order: .reverse), in: database)
     }
 }
 
