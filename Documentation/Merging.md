@@ -120,7 +120,7 @@ the version both started from.
 By default, the later of two numbers wins, which would lose likes. To add up the changes from both sides, use `.sum()`:
 
 ```swift
-import Database
+import SwiftRecords
 
 struct Likes: RawRepresentable, Codable, Mergeable {
     var rawValue: Int

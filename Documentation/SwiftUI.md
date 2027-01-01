@@ -2,12 +2,11 @@
 
 Show and edit your values in views that stay up to date.
 
-`DatabaseUI` adds two property wrappers. Use `@Record` for one value, and `@Records` for a list. Both work with the
+`SwiftRecords` adds two property wrappers. Use `@Record` for one value, and `@Records` for a list. Both work with the
 context in the environment:
 
 ```swift
-import Database
-import DatabaseUI
+import SwiftRecords
 import SwiftUI
 
 struct Note: Codable, Identifiable {

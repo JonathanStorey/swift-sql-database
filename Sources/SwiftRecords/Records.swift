@@ -1,4 +1,5 @@
-public import Database
+// Exported, so that an app needs only `import SwiftRecords`.
+@_exported public import Database
 public import Foundation
 public import SwiftUI
 

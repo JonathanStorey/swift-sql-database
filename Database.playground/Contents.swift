@@ -4,7 +4,7 @@
  Every step uses the database as an app does, says what it does in the console, checks the result and prints how long it took.
 
  1. Open the package in Xcode 26 or later, by its `Package.swift`, so that this playground is in the same workspace.
- 2. Choose the scheme `swift-sql-database` and **My Mac**, and build once with ⌘B.
+ 2. Choose the scheme `swift-records-Package` and **My Mac**, and build once with ⌘B.
  3. Show the console with ⇧⌘Y, and run the playground with the play button on its last line.
 
  The times are of a debug build that a playground watches line by line, so compare them with one another. Those of the package's

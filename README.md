@@ -1,12 +1,12 @@
-# swift-sql-database
+# SwiftRecords
 
 Store, query, merge and sync plain Swift values.
 
-`Database` keeps any type that is `Codable` and `Identifiable`. You change values through a `Database.Context`, which
+SwiftRecords keeps any type that is `Codable` and `Identifiable`. You change values through a `Database.Context`, which
 holds your edits in memory until you save them, and SwiftUI views follow along.
 
 ```swift
-import Database
+import SwiftRecords
 
 struct Note: Codable, Identifiable {
     var id: UUID = UUID()
@@ -60,13 +60,24 @@ dependencies: [
 ],
 targets: [
     .target(name: "MyApp", dependencies: [
-        .product(name: "Database", package: "swift-sql-database"),
-        .product(name: "DatabaseUI", package: "swift-sql-database"),
+        .product(name: "SwiftRecords", package: "swift-sql-database"),
     ]),
 ]
 ```
 
-`Database` is the store itself. `DatabaseUI` adds the SwiftUI property wrappers and is available on Apple platforms only.
+Then `import SwiftRecords` wherever you use it.
+
+### Use the database without SwiftUI
+
+On Linux, or in code that has no views, such as a command-line tool, a server or a sync service, add the `Database`
+product instead and `import Database`:
+
+```swift
+.product(name: "Database", package: "swift-sql-database"),
+```
+
+`Database` stores, queries, merges and syncs your values. `SwiftRecords` includes all of it, adds the SwiftUI property
+wrappers and is available on Apple platforms.
 
 ### Open a database
 
@@ -74,8 +85,7 @@ Create one `Database` when your app launches, keep it for as long as the app run
 views:
 
 ```swift
-import Database
-import DatabaseUI
+import SwiftRecords
 import SwiftUI
 
 @main struct NotesApp: App {
@@ -132,6 +142,8 @@ If your app has its own type named `Asset` or `Reference`, put the module's name
 ```
 
 This requires Swift 6.3. A dot, as in `@Database.Asset`, looks inside the `Database` class instead.
+
+For a type of your own named `Record` or `Records`, a dot is enough, as in `@SwiftRecords.Record var note: Note`.
 
 ## Requirements
 
