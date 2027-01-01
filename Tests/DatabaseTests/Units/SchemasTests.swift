@@ -34,7 +34,7 @@ struct Checksum: Codable {
         let schema: JSONSchema = try JSONSchema(for: Person.self)
         let entry: Database.Schema = try Database.Schema(for: Person.self)
         #expect(entry.json == schema)
-        #expect(entry.id == schema.id)
+        #expect(entry.id == schema.checksum(using: Digester(encoding: .bytes)).uuid)
         #expect(entry.table == "Person")
     }
 

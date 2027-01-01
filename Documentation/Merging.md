@@ -73,7 +73,7 @@ struct Note: Codable, Identifiable {
 
 One person ticks "Buy" while another renames it to "Buy food" and adds "Eat". The note has "Buy food", ticked, then "Eat".
 
-When one side deletes a step that the other edits, the step stays, with the edit, whichever saves first.
+When one side deletes a step that the other edits, the later save decides, as for a whole note: a step it deletes is gone, and one it edits stays.
 
 If the steps are worth finding on their own, or many people edit them, make them values of their own and hold them with
 [`@References`](Relationships.md) instead.
