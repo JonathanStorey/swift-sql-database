@@ -8,6 +8,9 @@ save. Everything you read through a context includes its own drafts, so your int
 Each database has a `mainContext` for your views. You can create more contexts for background work, or for a sheet
 whose changes can be canceled.
 
+In an app that imports `SwiftRecords`, you can also write `RecordContainer` for `Database`, and `RecordContext` for
+`Database.Context`. They are the same types.
+
 The examples in this guide use one type:
 
 ```swift
@@ -208,12 +211,12 @@ taps Save, give the sheet its own context:
 ```swift
 struct NoteSheet: View {
     @Environment(\.dismiss) private var dismiss
-    @State private var context: Database.Context
+    @State private var context: RecordContext
     @State private var note: Note
 
     /// Edits `note`, or a new note if `note` is nil.
-    init(note: Note? = nil, database: Database) {
-        let context: Database.Context = Database.Context(database)
+    init(note: Note? = nil, container: RecordContainer) {
+        let context: RecordContext = RecordContext(container)
         let edited: Note = note ?? Note(title: "")
         if note == nil { context.insert(edited) }
         _context = State(initialValue: context)
@@ -233,14 +236,14 @@ struct NoteSheet: View {
 }
 ```
 
-To present it, pass the database from the context you already have:
+To present it, pass the container from the context you already have:
 
 ```swift
-@Environment(Database.Context.self) private var context
+@Environment(RecordContext.self) private var context
 @State private var isAdding: Bool = false
 
 Button("New") { isAdding = true }
-    .sheet(isPresented: $isAdding) { NoteSheet(database: context.container) }
+    .sheet(isPresented: $isAdding) { NoteSheet(container: context.container) }
 ```
 
 - **Cancel discards the sheet's drafts,** because they're released with its context.

@@ -2,7 +2,7 @@
 
 Store, query, merge and sync plain Swift values.
 
-SwiftRecords keeps any type that is `Codable` and `Identifiable`. You change values through a `Database.Context`, which
+SwiftRecords keeps any type that is `Codable` and `Identifiable`. You change values through a `RecordContext`, which
 holds your edits in memory until you save them, and SwiftUI views follow along.
 
 ```swift
@@ -14,8 +14,8 @@ struct Note: Codable, Identifiable {
     var isDone: Bool = false
 }
 
-let database: Database = try Database("Notes")
-let context: Database.Context = database.mainContext
+let container: RecordContainer = try RecordContainer("Notes")
+let context: RecordContext = container.mainContext
 
 context.insert(Note(title: "Groceries"))
 try await context.save()
@@ -79,29 +79,32 @@ product instead and `import Database`:
 `Database` stores, queries, merges and syncs your values. `SwiftRecords` includes all of it, adds the SwiftUI property
 wrappers and is available on Apple platforms.
 
-### Open a database
+`RecordContainer` and `RecordContext` come with `SwiftRecords`. In `Database`, the same types are named `Database` and
+`Database.Context`.
 
-Create one `Database` when your app launches, keep it for as long as the app runs, and share its main context with your
-views:
+### Create a container
+
+Create one `RecordContainer` when your app launches, keep it for as long as the app runs, and share its main context
+with your views:
 
 ```swift
 import SwiftRecords
 import SwiftUI
 
 @main struct NotesApp: App {
-    private let database: Database = try! Database("Notes")
+    private let container: RecordContainer = try! RecordContainer("Notes")
 
     var body: some Scene {
         WindowGroup {
-            NoteList().environment(database.mainContext)
+            NoteList().environment(container.mainContext)
         }
     }
 }
 ```
 
-The file is in your app's folder in Application Support, and `database.url` tells you where. To choose another place, such
-as a folder that your app shares with a widget, use `Database(at: url)`. For previews and tests, `Database()` opens an
-empty database in memory.
+The file is in your app's folder in Application Support, and `container.url` tells you where. To choose another place,
+such as a folder that your app shares with a widget, use `RecordContainer(at: url)`. For previews and tests,
+`RecordContainer()` opens an empty database in memory.
 
 ### Change a value and save it
 

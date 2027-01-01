@@ -17,11 +17,16 @@ struct Note: Codable, Identifiable {
     @References var tags: [Tag]
 }
 
-NoteList().environment(database.mainContext)
+let container: RecordContainer = try! RecordContainer("Notes")
+
+NoteList().environment(container.mainContext)
 ```
 
-Set the environment once, at the top of your view hierarchy, and keep a reference to the `Database` for as long as the
-app runs.
+Set the environment once, at the top of your view hierarchy, and keep a reference to the `RecordContainer` for as
+long as the app runs.
+
+`RecordContainer` and `RecordContext` are the names that `SwiftRecords` gives to `Database` and `Database.Context`. They
+are the same types, so everything in the other guides applies to them.
 
 ## Edit a note
 
@@ -230,7 +235,7 @@ $note.tags.filter { $0.wrappedValue.isPinned }
 ## Create a note and open it
 
 ```swift
-@Environment(Database.Context.self) private var context
+@Environment(RecordContext.self) private var context
 @State private var path: [Note.ID] = []
 
 Button("New") {
@@ -328,7 +333,7 @@ A view that fetches through a context in its `body` also updates automatically:
 
 ```swift
 struct NoteTitle: View {
-    @Environment(Database.Context.self) private var context
+    @Environment(RecordContext.self) private var context
     let id: Note.ID
 
     var body: some View {

@@ -72,7 +72,7 @@ import Testing
     let context: Database.Context
 
     init() async throws {
-        database = try Database()
+        database = try RecordContainer()
         context = database.mainContext
         context.insert([Note(id: 1, title: "One"), Note(id: 2, title: "Two")])
         try await context.save()
@@ -174,7 +174,7 @@ import Testing
             }
         }
 
-        @Environment(Database.Context.self) private var context
+        @Environment(RecordContext.self) private var context
         let choice: Choice
         let log: Log
         var body: some View { if let note: Note = context.fetch(Note.self, id: choice.id) { Editor(note: note, log: log) } }
@@ -437,7 +437,7 @@ import Testing
 
     /// Shows the author of the note it is told to.
     struct AuthorSwitcher: View {
-        @Environment(Database.Context.self) private var context
+        @Environment(RecordContext.self) private var context
         let choice: Switcher.Choice
         let log: AuthorSection.Log
         var body: some View { if let note: Note = context.fetch(Note.self, id: choice.id) { AuthorPage(note: note, log: log) } }
