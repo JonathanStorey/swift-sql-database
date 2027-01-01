@@ -7,54 +7,54 @@ public import Foundation
 public import Versioning
 
 extension Database {
-    /// One relationship between two values, made through a `@Reference` or `@References` property: a row of its own, saved
-    /// and synced as any value is.
+    /// A connection between two values, as a server stores it.
     ///
-    ///     {"id": "6C0C…", "source": {"type": "Book", "id": "E621…"}, "property": "author",
-    ///      "target": {"type": "Author", "id": "7"}, "timestamp": "019B…"}
+    /// In your app, use a ``Reference`` or ``References`` property instead. You need this type only in a ``SyncableServer``, where it
+    /// describes an upload (``Upload/relationship``) or a download (``Batch/insert(_:tag:)``).
     ///
-    /// The source is the value whose property has no `from:`, and the target the value it refers to. The id is the checksum of
-    /// the source, its property and the target, so the same relationship is the same row on every device, and two devices that
-    /// both make it collide on purpose, instead of leaving two. Its `timestamp` is all that can differ, and the later
-    /// one wins: see ``merging(with:from:)``. Whether a property refers to one value or to many is not stored: the types say it.
+    /// The JSON of a relationship looks like this:
     ///
-    /// When two devices point one `@Reference` at different values, those are two relationships. Both arrive everywhere, and
-    /// every device keeps the one made last.
+    ///     {
+    ///       "id": "6C0C…",
+    ///       "source": { "type": "Book", "id": "E621…" },
+    ///       "property": "author",
+    ///       "target": { "type": "Author", "id": "7" },
+    ///       "timestamp": "019B…"
+    ///     }
     ///
-    /// An app never uses one: `context.fetch(book.author)` reads what it refers to. It is public for a server, which reads it
-    /// from an ``Upload/relationship`` and makes it again for one it downloads.
+    /// The same source, property and target always have the same ``id``. If two devices give one `@Reference` different values, the
+    /// relationship with the later ``timestamp`` wins.
     public struct Relationship: Codable, Identifiable, Sendable {
-        /// A value at one end.
+        /// A value at one end of a relationship.
         public struct End: Codable, Hashable, Sendable {
-            /// The name of the value's type: see ``Upload/type``.
+            /// The name of the value's type, as in ``Upload/type``.
             public let type: String
-            /// The value's id as text: see ``Upload/id``.
+            /// The value's id as text, as in ``Upload/id``.
             public let id: String
 
-            /// The value of `type` with `id`, both as its ``Upload`` has them.
+            /// Identifies a value by the name of its type and its id, as they appear in an ``Upload``.
             public init(type: String, id: String) {
                 self.type = type
                 self.id = id
             }
 
-            /// Whether both are of one row. Two ids that Swift holds equal, as an accent can be stored in two ways, may be of two.
+            /// Returns whether both identify the same stored value. Ids are compared byte by byte.
             public static func == (left: End, right: End) -> Bool { left.type == right.type && left.id == right.id && left.id.utf8.elementsEqual(right.id.utf8) }
         }
 
-        /// The checksum of everything but `timestamp`.
+        /// The id of the relationship, derived from its source, property and target.
         public let id: UUID
-        /// The value whose property refers to `target`.
+        /// The value whose property refers to the target. When both types have a property for the relationship, this is the side without
+        /// `from:`.
         public let source: End
-        /// The name of the source's property, in its JSON.
+        /// The name of the source's property.
         public let property: String
-        /// The value the property refers to.
+        /// The value that the property refers to.
         public let target: End
-        /// When it was made, which orders a `@References` and decides between values two devices gave one `@Reference`. A `UUID` that
-        /// begins with the time, so a server that rounds its dates keeps the order.
+        /// When the relationship was created, which determines the order of a `@References` property.
         public let timestamp: Timestamp
 
-        /// The relationship that the property `property` of `source` has with `target`. Its id follows from them, so a server
-        /// that keeps only these makes the same relationship again.
+        /// Creates a relationship from the details that a server stores.
         public init(source: End, property: String, target: End, timestamp: Timestamp = Timestamp()) {
             // Each length is digested with its text, so no two relationships spell the same.
             var digester: Digester = Digester()
@@ -165,12 +165,14 @@ extension Database.Relationship {
 /// Two versions of one relationship differ only in when it was made, so the later one wins, as the last device to add it
 /// meant it to be last. A version only one side changed is that side's.
 extension Database.Relationship: Mergeable {
+    /// Returns the version that changed, or the later one if both did.
     public func merging(with theirs: Self, from base: Self) -> Self {
         if theirs.timestamp == base.timestamp { return self }
         if timestamp == base.timestamp { return theirs }
         return merging(with: theirs)
     }
 
+    /// Returns the version with the later timestamp.
     public func merging(with theirs: Self) -> Self {
         theirs.timestamp > timestamp ? theirs : self
     }

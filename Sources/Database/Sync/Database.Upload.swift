@@ -1,53 +1,55 @@
 public import Foundation
 
 extension Database {
-    /// One change for a server to save: a book, author or relationship made, edited or deleted on this device.
+    /// A change for a server to save.
     ///
     ///     switch upload.change {
-    ///     case .insert(let json):          // POST json
-    ///     case .update(let json, let tag): // PUT json, If-Match: tag
-    ///     case .delete(let tag):           // DELETE, If-Match: tag
+    ///     case .insert(let json):             // POST json
+    ///     case .update(let json, let tag):    // PUT json, If-Match: tag
+    ///     case .delete(let tag):              // DELETE, If-Match: tag
     ///     }
     ///
-    /// Only the database makes one. What a value refers to is an upload of its own: see ``relationship``.
+    /// Get uploads from ``Session/uploads(limit:)``, and answer each one with ``Batch/insert(_:for:)``.
     public struct Upload: Sendable {
-        /// What the server is to do with the value.
+        /// The action for the server to take.
         ///
-        /// The JSON is as `JSONEncoder` writes it, a `Date` as the seconds since 2001. It holds every field, ones this version of
-        /// the app does not know among them. The tag is what the server gave with the version that is changed, such as an ETag
-        /// or a `CKRecord`'s system fields. When the server holds another version by now, the change is a conflict.
+        /// JSON is in the format that `JSONEncoder` writes by default, with dates as seconds since 2001. It includes every stored field, even
+        /// those that this version of the app doesn't recognize.
+        ///
+        /// A tag identifies the version that was changed. If the server now has a different version, answer with ``Answer/conflict``.
         public enum Change: Hashable, Sendable {
-            /// Save a value the server does not have.
+            /// Save a value that the server doesn't have.
             case insert(json: String)
-            /// Save a new version of a value the server has.
+            /// Save a new version of a value that the server has.
             case update(json: String, tag: Data)
-            /// Delete a value the server has.
+            /// Delete a value that the server has.
             case delete(tag: Data)
         }
 
-        /// An id for the server to save with the value. When its answer is lost, the same upload is sent again with the same key,
-        /// so the server sees it already saved it and does not save it twice.
-        public let key: UUID
-        /// The name of the value's type, without its module: `"Book"`, or `"Order.Line"` for a nested type.
-        public let type: String
-        /// The value's id as text: a `String` as it is, a `UUID` as its `uuidString`, and any other id as JSON, such as `"7"`.
-        public let id: String
-        /// What the server is to do.
-        public let change: Change
-        /// The files of the value's `@Asset` properties that the server does not have yet, by property. Read or copy them before you answer.
+        /// An identifier that stays the same when an upload is sent again.
         ///
-        /// The JSON holds the name of each file, `"<value>/<checksum>.asset.jpg"`, also of those left out here, as the server has them: keep
-        /// a file under its name, or beside the record until another takes its place. The same name always means the same bytes, so a file sent
-        /// again may be skipped.
+        /// Store it with the value, so that your server can recognize a change it has already saved.
+        public let key: UUID
+        /// The name of the value's type, such as `"Book"`, or `"Order.Line"` for a nested type.
+        public let type: String
+        /// The value's id as text.
+        ///
+        /// A `String` is used as it is, a `UUID` as its `uuidString`, and any other id as JSON, such as `"7"`.
+        public let id: String
+        /// The action for the server to take.
+        public let change: Change
+        /// The files of the value's ``Asset`` properties that the server doesn't have yet, by property name.
+        ///
+        /// Read or copy each file before you answer the upload. The JSON contains the name of every file, such as
+        /// `"<value>/<checksum>.asset.jpg"`. Files with the same name have the same contents, so you can skip one that the server already has.
         public let assets: [String: URL]
-        /// The relationship this saves or deletes, or nil for a value of the app's.
+        /// The relationship that this upload saves or deletes, or nil if it's for one of your app's values.
         ///
         ///     if let relationship: Database.Relationship = upload.relationship {
-        ///         // Book E621's "author" is now Author 7, or no longer is for a .delete.
+        ///         // relationship.source, .property and .target describe the connection.
         ///     }
         ///
-        /// A `@Reference` or `@References` is saved apart from the value it belongs to, whose upload never mentions it. A server
-        /// may keep each as a record like any other, and never ask.
+        /// Your server can store a relationship as a record like any other. Use this property to store it as a column instead.
         public let relationship: Relationship?
         /// What the server's answer is recorded against: the id of the row, and what it has in flight.
         let pending: (id: Row.ID, upload: Row.Upload)

@@ -68,10 +68,10 @@ extension Database.Relationship.Wrapper {
 // MARK: - Encoding
 
 extension KeyedEncodingContainer {
-    /// Writes nothing, as the relationship is an object of its own. Synthesized `Encodable` calls it.
+    /// Omits the relationship, which is stored separately.
     public mutating func encode<Target>(_ value: Reference<Target>, forKey key: Key) throws { value.encoded(at: codingPath, forKey: key) }
 
-    /// Writes nothing, as each relationship is an object of its own. Synthesized `Encodable` calls it.
+    /// Omits the relationships, which are stored separately.
     public mutating func encode<Target>(_ value: References<Target>, forKey key: Key) throws { value.encoded(at: codingPath, forKey: key) }
 }
 
@@ -86,10 +86,10 @@ extension Database.Relationship.Wrapper {
 // MARK: - Decoding
 
 extension KeyedDecodingContainer {
-    /// Reads nothing from the JSON, which never holds a reference. Synthesized `Decodable` calls it.
+    /// Creates a reference without reading the JSON, because relationships are stored separately.
     public func decode<Target>(_ type: Reference<Target>.Type, forKey key: Key) throws -> Reference<Target> { Reference(decodedAt: codingPath, forKey: key) }
 
-    /// Reads nothing from the JSON, which never holds them. Synthesized `Decodable` calls it.
+    /// Creates references without reading the JSON, because relationships are stored separately.
     public func decode<Target>(_ type: References<Target>.Type, forKey key: Key) throws -> References<Target> { References(decodedAt: codingPath, forKey: key) }
 }
 

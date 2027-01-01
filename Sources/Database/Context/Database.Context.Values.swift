@@ -11,68 +11,56 @@ import Versioning
 // must sort before these. The other way, `context.fetch(book.author) == nil` in a longer condition takes it five times as long to compile.
 
 extension Database.Context {
-    /// The values of `type` the app sees through this context, those `predicate` selects or all, sorted by `sort`,
-    /// at most `limit`: each draft's value where it has one, otherwise the container's, as ``fetch(_:id:)`` reads one.
-    /// A deletion, or a value that does not decode, is never returned.
+    /// Returns the values of a type, optionally filtered, sorted and limited.
     ///
-    ///     let firstPage: [Note] = context.fetch(Note.self, where: #Predicate { $0.rank > 2 }, sortedBy: [SortDescriptor(\.title)], limit: 50)
+    ///     let notes: [Note] = context.fetch(
+    ///         Note.self,
+    ///         where: #Predicate { !$0.isDone },
+    ///         sortedBy: [SortDescriptor(\.title)],
+    ///         limit: 50
+    ///     )
     ///
-    /// The database filters and sorts drafts together with the last commit. Unreadable rows
-    /// are skipped and do not consume the limit. Values that sort the same come in the order
-    /// the database keeps their ids: integers by value, those a `String` spells too, then other text by its UTF-8 bytes, which
-    /// is not always `String`'s order for text beyond ASCII, and a `UUID` by its bytes. Without `sort`, they come in no set order.
-    /// The container is read in one snapshot, through its file attached read-only, so the query never waits on its writer, as
-    /// ``fetch(_:id:)`` does not.
+    /// The results include unsaved changes made in this context, and match what Swift's own comparisons and sorting would give. Values
+    /// that can't be decoded as `type` are left out.
     ///
-    /// Lists and counts reuse pending server merges in memory until the container commits. Drafts take priority.
+    /// ## Load related values
     ///
-    /// `predicate` can read through a relationship, as `$0.author?.name == "Ann"` or `$0.tags.contains(fiction)`, where it finds
-    /// what ``fetch(_:including:)`` of the relationship shows. A value compared with one there is compared by its id alone. What it tests of the
-    /// other type is indexed too, as below. A value's own id, as in `$0.id == id` or `ids.contains($0.id)`, finds its row directly.
+    /// To load the values that each result refers to, name the relationships to include. This is much faster than fetching them
+    /// separately for each result:
     ///
-    /// The second fetch of a shape in a launch, the same stored values tested for equality, the same sort, and with
-    /// no sort the same ordered value, asks for an index on them: the values tested, then the sort. The next save
-    /// builds it. From then on, in this launch and later ones, a fetch of that shape searches the index for the
-    /// values the predicate selects, and reads a sorted page in order, stopping at `limit`. A table keeps at most six,
-    /// and one no fetch has asked for in a launch gives way to a new shape. When `predicate` is an `||` whose every side can use
-    /// an index, each side gets its own. A sorted page of one gets the sort's first, and the sides' only if it goes through many
-    /// values before it is full. It then reads whichever is quicker for what the sides find.
-    ///
-    /// A view that calls it in its `body` updates, before any save, as a value it shows is edited, and as one enters, leaves or moves. The
-    /// context keeps what the list shows from its second fetch on, and puts an edited value in its place there, so typing runs no query.
-    /// The query runs again where only the database can tell: as a value leaves a full page, moves to where another sorts the same, or
-    /// enters without `sort`, and after most edits when `predicate` reads through a relationship. So a list always shows what the query
-    /// would find now.
-    ///
-    /// An enum sorts by its own `<`, in the database when it is a `CaseIterable` raw-value one. Swift sorts by what the database cannot order,
-    /// such as a computed property or a `Comparable` struct. It then reads every value `predicate` selects, whatever the `limit`, which a debug
-    /// build says once. Such a property must read its own value alone, not this context.
-    ///
-    /// It traps as ``fetch(_:id:)`` does. It also traps when the database cannot run `predicate` exactly as Swift does, such as one that
-    /// reads a computed property, when Swift would sort by what a relationship refers to, such as `\.tags.count`, or when `limit` is
-    /// negative. Those are programmer errors, so the first run of the fetch shows them, not a list that is quietly wrong.
-    ///
-    /// Each value comes with the values `properties` of it refer to, read together, so an author of many books is read once:
-    ///
-    ///     let books: [Book] = context.fetch(Book.self, sortedBy: [SortDescriptor(\.title)], limit: 50, including: \.author, \.tags)
+    ///     let books: [Book] = context.fetch(Book.self, including: \.author, \.tags)
     ///     let name: String? = books.first?.author?.name
     ///
-    /// ``fetch(_:id:including:)`` tells what they read.
+    /// A predicate or sort can also read through a relationship, such as `$0.author?.name == "Ann"` or
+    /// `SortDescriptor(\.author?.name)`. Two values compared with `==` are compared by id.
+    ///
+    /// ## Get the best performance
+    ///
+    /// The database filters and sorts by stored properties, and creates indexes for queries that you repeat.
+    ///
+    /// If you sort by a computed property, such as `\.title.count`, every matching value is loaded and sorted in memory, whatever the
+    /// limit. A predicate can't use a computed property, and stops the app with an explanation if it does.
+    ///
+    /// - Parameters:
+    ///   - type: The type of the values.
+    ///   - predicate: The condition that values must meet, or nil for all values.
+    ///   - sort: The order of the results. If it's empty, the order is unspecified.
+    ///   - limit: The maximum number of results, or nil for no limit.
+    ///   - properties: The `@Reference` and `@References` properties to load with each result.
     public func fetch<T: Codable & Identifiable>(
         _ type: T.Type, where predicate: Predicate<Fields<T>>? = nil, sortedBy sort: [SortDescriptor<T>] = [], limit: Int? = nil, including properties: PartialKeyPath<T>...
     ) -> [T] where T.ID: Encodable {
         fetch(type, where: predicate, sortedBy: sort, limit: limit, including: properties)
     }
 
-    /// As ``fetch(_:where:sortedBy:limit:including:)`` with the properties one by one, for a list of them kept elsewhere.
+    /// Returns the values of a type, with an array of relationships to include.
     public func fetch<T: Codable & Identifiable>(
         _ type: T.Type, where predicate: Predicate<Fields<T>>? = nil, sortedBy sort: [SortDescriptor<T>] = [], limit: Int? = nil, including properties: [PartialKeyPath<T>]
     ) -> [T] where T.ID: Encodable {
         fetch(type, where: predicate.map { (predicate: Predicate<Fields<T>>) -> Condition<T> in Self.condition(predicate) }, sortedBy: sort, limit: limit, including: properties)
     }
 
-    /// As ``fetch(_:where:sortedBy:limit:including:)``, for a predicate of Foundation's own, such as `#Predicate<Note> { … }`, whose type is not
-    /// isolated to an actor.
+    /// Returns the values of a type, filtered by a Foundation predicate such as `#Predicate<Note> { … }`.
     @_disfavoredOverload
     public func fetch<T: Codable & Identifiable>(
         _ type: T.Type, where predicate: Predicate<T>?, sortedBy sort: [SortDescriptor<T>] = [], limit: Int? = nil, including properties: PartialKeyPath<T>...
@@ -80,7 +68,7 @@ extension Database.Context {
         fetch(type, where: predicate, sortedBy: sort, limit: limit, including: properties)
     }
 
-    /// As ``fetch(_:where:sortedBy:limit:including:)`` with the properties one by one, for a predicate of Foundation's own.
+    /// Returns the values of a type, filtered by a Foundation predicate, with an array of relationships to include.
     @_disfavoredOverload
     public func fetch<T: Codable & Identifiable>(
         _ type: T.Type, where predicate: Predicate<T>?, sortedBy sort: [SortDescriptor<T>] = [], limit: Int? = nil, including properties: [PartialKeyPath<T>]
@@ -231,25 +219,18 @@ extension Database.Context {
         }
     }
 
-    /// Counts the matching values, as many as a fetch without a limit returns, without decoding them.
+    /// Returns the number of values of a type that meet a condition, without loading them.
     ///
-    /// A value from a server that `type` cannot read does not count, as no fetch returns it. A save or a sync checks each once and keeps
-    /// the answer with it, and a count decodes only those that wait for that. One that only the type's own `init(from:)` refuses counts.
+    ///     let count: Int = context.fetchCount(Note.self, where: #Predicate { !$0.isDone })
     ///
-    ///     let open: Int = context.fetchCount(Note.self, where: #Predicate { !$0.isDone })
-    ///
-    /// The second count of a shape in a launch asks for the index it reads through, as a list fetch does: the values it
-    /// tests for equality, then the first value it orders. A list fetch's index that begins with those serves it.
-    ///
-    /// A view that calls it in its `body` updates, before any save, as a value starts or stops matching.
-    ///
-    /// It traps as ``fetch(_:where:sortedBy:limit:including:)`` does.
+    /// - Parameters:
+    ///   - type: The type of the values.
+    ///   - predicate: The condition that values must meet, or nil to count all values.
     public func fetchCount<T: Codable & Identifiable>(_ type: T.Type, where predicate: Predicate<Fields<T>>? = nil) -> Int where T.ID: Encodable {
         fetchCount(type, where: predicate.map { (predicate: Predicate<Fields<T>>) -> Condition<T> in Self.condition(predicate) })
     }
 
-    /// As ``fetchCount(_:where:)``, for a predicate of Foundation's own, such as `#Predicate<Note> { … }`, whose type is not isolated to
-    /// an actor.
+    /// Returns the number of values of a type that meet a Foundation predicate, such as `#Predicate<Note> { … }`.
     @_disfavoredOverload
     public func fetchCount<T: Codable & Identifiable>(_ type: T.Type, where predicate: Predicate<T>?) -> Int where T.ID: Encodable {
         fetchCount(type, where: predicate.map { (predicate: Predicate<T>) -> Condition<T> in Self.condition(predicate) })

@@ -2,7 +2,7 @@ import Database
 public import Foundation
 
 extension Record where Value: Codable & Identifiable, Value.ID: Codable {
-    /// The records of a list, each read and written by its id, such as those of `$note.tags`:
+    /// The records of a `@References` property, which you use to edit, add and remove related values.
     ///
     ///     @Record var note: Note
     ///
@@ -10,10 +10,7 @@ extension Record where Value: Codable & Identifiable, Value.ID: Codable {
     ///         .onDelete { $note.tags.remove(atOffsets: $0) }
     ///     Button("Add") { $note.tags.insert(Tag(name: "New")) }
     ///
-    /// They are as of when it was read, in order, and each record then follows its own value: as one tag is edited, only what reads that tag
-    /// runs again. It is read-only as a collection, so `filter` and
-    /// `prefix` are Swift's own, on the records: `$note.tags.filter { $0.wrappedValue.isPinned }`. What it can change is what the list holds, by
-    /// ``insert(_:)`` and ``remove(_:)``.
+    /// To filter the collection, read the value of each record, as in `$note.tags.filter { $0.wrappedValue.isPinned }`.
     public struct Collection: @MainActor RandomAccessCollection {
         private let records: [Record]
         private let add: ([Value]) -> Void
@@ -30,28 +27,30 @@ extension Record where Value: Codable & Identifiable, Value.ID: Codable {
         public var endIndex: Int { records.endIndex }
         public subscript(position: Int) -> Record { records[position] }
 
-        /// Adds `value` after the others, and inserts it as given, as `context.insert(_:into:)` does. One in the list keeps its place.
+        /// Adds a value to the end of the relationship, and inserts it into the context.
+        ///
+        /// A value that's already in the collection keeps its place.
         public func insert(_ value: Value) { add([value]) }
 
-        /// As ``insert(_:)`` of each of `values`, in order.
+        /// Adds several values to the end of the relationship, in order.
         public func insert(_ values: [Value]) { add(values) }
 
-        /// Takes `value` out of the list, as `context.remove(_:from:)` does. That deletes it only by the relationship's
-        /// ``DeleteRule/deleteOrphans``, once nothing else refers to it.
+        /// Removes a value from the relationship.
+        ///
+        /// The value itself is kept, unless the relationship's delete rule is `.deleteOrphans` and nothing else refers to it.
         public func remove(_ value: Value) { drop([value]) }
 
-        /// As ``remove(_:)`` of each of `values`.
+        /// Removes several values from the relationship.
         public func remove(_ values: [Value]) { drop(values) }
 
-        /// As ``remove(_:)`` of each at `offsets`, as `onDelete` gives them.
+        /// Removes the values at a set of offsets, such as those that `onDelete(perform:)` provides.
         public func remove(atOffsets offsets: IndexSet) { drop(offsets.map { (offset: Int) -> Value in records[offset].wrappedValue }) }
 
-        /// As ``remove(_:)`` of all.
+        /// Removes every value from the relationship.
         public func removeAll() { drop(records.map(\.wrappedValue)) }
     }
 
-    /// The records of the values that the `@References` property `keyPath` names refers to, in the order they were added. An array
-    /// the value stores itself is a `Binding`, as any other property of it.
+    /// The records of the values that a `@References` property refers to, in the order they were added.
     @_disfavoredOverload
     public subscript<Target: Codable & Identifiable>(dynamicMember keyPath: KeyPath<Value, [Target]>) -> Record<Target>.Collection where Target.ID: Codable {
         let context: Database.Context = context

@@ -1,80 +1,90 @@
 public import Foundation
 public import Versioning
 
-/// A file kept beside a value instead of in its JSON, such as a photo: read as its URL, and changed through its projected value.
+/// A file kept beside a value, such as a photo.
 ///
 ///     struct Note: Codable, Identifiable {
 ///         var id: UUID = UUID()
-///         @Asset<Data> var photo: URL?        // a photo, video or PDF
-///         @Asset<String> var transcript: URL? // a text file
+///         @Asset<Data> var photo: URL?
+///         @Asset<String> var transcript: URL?
 ///     }
 ///
-///     try note.$photo.write(data)             // the bytes
-///     note.$photo.url = photoURL              // or a file you already have
+/// The property is the file's URL. Use the projected value, `$photo`, to read and change the file:
+///
+///     try note.$photo.write(data, withExtension: "jpeg")      // Write the contents,
+///     note.$photo.url = photoURL                              // or use a file you have.
 ///     context.insert(note)
 ///     try await context.save()
 ///
-///     note.photo                              // the file, as `AVPlayer` or `ShareLink` takes it
+///     let url: URL? = note.photo
 ///     let data: Data? = try note.$photo.read()
 ///
-/// `Content` is what the file holds. `Data` is its bytes, `String` its text in UTF-8, a `RawRepresentable` type its raw value when
-/// that is either of these, and any other `Codable` type its JSON.
+/// `Content` is the type of the file's contents:
 ///
-/// Saving copies the file into a folder beside the database and names it for the checksum of its bytes, so the same name always
-/// means the same content. It keeps its extension. The app's own file is left alone, and must stay where it is until the save.
-/// When it is gone by then, the value is saved with the file it had before and a ``Database/Failure/missingFile``. A file named by
-/// a saved value belongs to the database: write or set another to change it.
+/// - `Data` is stored as its bytes.
+/// - `String` is stored as UTF-8 text.
+/// - A `RawRepresentable` type with a `Data` or `String` raw value is stored as that raw value.
+/// - Any other `Codable` type is stored as JSON.
 ///
-/// Two devices that change the file merge as any property does. A `Content` that conforms to `Mergeable` merges what all three
-/// files hold, and between two different files of any other type, this device's stays:
+/// Saving copies the file into a folder beside the database, and keeps its extension. Your original isn't changed, and needs to
+/// stay where it is until the save completes. If it's missing by then, the rest of the value is saved and has the failure
+/// ``Database/Failure/missingFile``. The file of a saved value belongs to the database, so write or set another file instead of
+/// editing it.
 ///
-///     struct Drawing: RawRepresentable, Codable, Mergeable {
-///         var rawValue: Data
-///         func merging(with theirs: Drawing, from base: Drawing) throws(MergeConflict) -> Drawing { … }
-///     }
+/// When two devices change the same file, one version is kept. To combine both, use a `Content` type that conforms to
+/// `Mergeable`.
 ///
-/// It belongs on the stored value itself, not on a struct nested in one. For many files, make a type of one file and hold them
-/// with ``References``.
+/// Declare the property on the stored type itself, not on a type nested inside it. To keep several files with a value, define a
+/// type with one file and refer to it with ``References``.
 @propertyWrapper
 public struct Asset<Content>: Hashable, Sendable, JSONAnnotatable {
-    /// The file, or nil for none. Setting it reads and copies nothing: the save does.
+    /// The location of the file, or nil if there's no file.
+    ///
+    /// Set it to use a file you already have, or to nil to remove the file. The file is copied when the context saves.
     public var url: URL?
 
-    /// No file.
+    /// Creates an asset with no file.
     public init() where Content: Codable { url = nil }
 
     init(file: URL?) { url = file }
 
-    /// The file, or nil for none. It is read-only, as Swift allows no settable wrapper in a `nonisolated` struct: set
-    /// ``url`` of the projected value.
-    public var wrappedValue: URL? { url }
+    /// The location of the file, or nil if there's no file.
+    ///
+    /// To change the file, set ``url`` or call ``write(_:withExtension:)`` on the projected value.
+    public var wrappedValue: URL? {
+        // No setter, as Swift allows no settable wrapper in a `nonisolated` struct.
+        url
+    }
 
-    /// The asset itself, to read or change the file.
+    /// The asset itself, which you use to read and change the file.
     public var projectedValue: Self {
         get { self }
         set { self = newValue }
     }
 
-    /// Reads what the file holds, or returns nil when there is no file.
+    /// Returns the contents of the file, or nil if there's no file.
     ///
-    /// It takes the time the file does, so read a large one off the main actor. `Data` is mapped into memory, so only what is used is loaded.
-    /// - Throws: An error reading the file, such as one that is missing, or not one of `Content`.
+    /// Read large files away from the main actor. `Data` is mapped into memory, so only the parts you use are loaded.
+    ///
+    /// - Throws: An error if the file is missing or can't be converted to `Content`.
     public func read() throws -> Content? where Content: Decodable { try content() }
 
-    /// Writes `content` to a new temporary file, which the save copies.
+    /// Replaces the file with new contents.
     ///
     ///     try note.$photo.write(data, withExtension: "jpeg")
     ///
+    /// The contents are written to a temporary file, which is copied when the context saves.
+    ///
     /// - Parameters:
-    ///   - content: What the file is to hold.
-    ///   - withExtension: The kind of file, of letters and digits. When nil, it is that of the file this one takes the place of. The first
-    ///     has `txt` for text, `json` for JSON, and none for `Data`, whose kind only the app knows.
-    /// - Throws: An error encoding `content` or writing the file, such as a full disk. The file is the one before then.
+    ///   - content: The new contents of the file.
+    ///   - withExtension: The file extension, without a period. If nil, the file keeps the extension of the file it replaces. A first
+    ///     file gets `txt` for text, `json` for JSON and no extension for `Data`.
+    /// - Throws: An error if the contents can't be encoded or written. The asset then keeps its current file.
     public mutating func write(_ content: Content, withExtension: String? = nil) throws where Content: Encodable {
         try replace(with: content, withExtension: withExtension)
     }
 
-    /// Marks the property in the schema of its type, as `"x-asset": true`, or `"x-asset": "mergeable"` for content that merges.
+    /// The annotation that marks the property as a file in the schema of its type.
     public static var annotations: Set<JSONAnnotation> { [.keyword("asset", values: Content.self is any Mergeable.Type ? ["mergeable"] : [])] }
 }
 
@@ -147,14 +157,14 @@ extension Asset: Codable {
 }
 
 extension KeyedDecodingContainer {
-    /// Reads an asset, nil when the JSON has none. Synthesized `Decodable` calls it.
+    /// Decodes an asset, which has no file if the key is missing.
     public func decode<Content>(_ type: Asset<Content>.Type, forKey key: Key) throws -> Asset<Content> {
         try decodeIfPresent(type, forKey: key) ?? Asset(file: nil)
     }
 }
 
 extension KeyedEncodingContainer {
-    /// Leaves out an asset that is nil, as any optional. Synthesized `Encodable` calls it.
+    /// Encodes an asset, and omits the key if there's no file.
     public mutating func encode<Content>(_ value: Asset<Content>, forKey key: Key) throws {
         guard value.url != nil else { return }
         try encodeIfPresent(Optional(value), forKey: key)
@@ -162,15 +172,17 @@ extension KeyedEncodingContainer {
 }
 
 extension Asset: Mergeable {
-    /// The side that changed the file, found by the names of the files alone when the database named them. When both did, their
-    /// contents merge, if they are `Mergeable`.
+    /// Merges two changes to the same file.
+    ///
+    /// If only one side changed the file, that file is kept. If both did, their contents are merged if `Content` conforms to
+    /// `Mergeable`.
     public func merging(with theirs: Asset, from base: Asset) throws(MergeConflict) -> Asset {
         if theirs.isSame(as: base) || isSame(as: theirs) { return self }
         if isSame(as: base) { return theirs }
         return try mergingContent(with: theirs, from: base)
     }
 
-    /// This one when both hold the same bytes, and otherwise their contents merged, if they are `Mergeable`.
+    /// Merges two files that have no earlier version in common.
     public func merging(with theirs: Asset) throws(MergeConflict) -> Asset {
         isSame(as: theirs) ? self : try mergingContent(with: theirs, from: nil)
     }
