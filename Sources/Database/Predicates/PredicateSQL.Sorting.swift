@@ -128,31 +128,66 @@ extension PredicateSQL {
         return isStored
     }
 
+    /// Whether `keyPath`, a property a predicate reads, computes what it reads from the one stored value it looks like, such as `title` for
+    /// `title.isEmpty ? "Untitled" : title`. False for a stored one, and for one that looks like none, which is refused where it is used.
+    static func isComputed(_ keyPath: AnyKeyPath) -> Bool {
+        func isComputed<Root: Decodable>(in type: Root.Type) -> Bool {
+            guard let keyPath: PartialKeyPath<Root> = keyPath as? PartialKeyPath<Root>, MemoryLayout<Root>.offset(of: keyPath) == nil,
+                  let path: JSONRepresentation.Path = JSONRepresentation.Path(keyPath: keyPath) else { return false }
+            return !isStored(keyPath, at: path)
+        }
+        return (type(of: keyPath).rootType as? any Decodable.Type).map { (type: any Decodable.Type) -> Bool in isComputed(in: type) } ?? false
+    }
+
     /// Whether `keyPath` reads what is at `path` of a placeholder of `Stored`, whose JSON `Root` decodes, with each of a few values of `type`
-    /// there, and with each other value beside it changed. A change that it does not take tells nothing.
+    /// there, and with each other value beside it changed, which also tells a `Bool` computed from two. A change that it does not take tells
+    /// nothing. Both sides are compared as they are encoded, so a nil that a type leaves out is one.
     private static func reads<Root: Decodable, Stored: Decodable>(_ keyPath: PartialKeyPath<Root>, a type: Any.Type, at path: JSONRepresentation.Path, of stored: Stored.Type) -> Bool {
         // Decoded as a known type is, so its relationships make nothing, and one that `keyPath` reads is noticed: a ``Placeholder`` is there to
         // be read through one.
         let scope: Database.Relationship.Scope? = Root.self == Stored.self ? Database.Relationship.Scope(isDecoding: true) : nil
         return Database.Relationship.Scope.$current.withValue(scope) { () -> Bool in
             guard let recorded = try? JSONSchema.placeholder(for: stored), let placeholder: any Encodable = recorded.value as? any Encodable, let tree: JSONRepresentation = try? JSONRepresentation(placeholder) else { return true }
-            func isRead(with value: JSONRepresentation, at changed: JSONRepresentation.Path) -> Bool {
-                var edited: JSONRepresentation = tree
-                edited[changed] = value
-                guard let root: Root = try? edited.decode() else { return true }
+            let isOptional: Bool = Swift.type(of: keyPath).valueType is any OptionalType.Type
+            /// Nil when `edited` is no `Stored`.
+            func isRead(in edited: JSONRepresentation) -> Bool? {
+                guard let root: Root = try? edited.decode(), let whole: any Encodable = (root as? Stored ?? (try? edited.decode())) as? any Encodable, let whole: JSONRepresentation = try? JSONRepresentation(whole) else { return nil }
+                // It can't be nil where the stored value is, and could stop the app: `nickname ?? title`, or `nickname!`.
+                if whole[path] ?? .null == .null, !isOptional { return false }
                 let read: JSONRepresentation = (root[keyPath: keyPath] as? any Encodable).flatMap { (value: any Encodable) -> JSONRepresentation? in try? JSONRepresentation(value) } ?? .null
-                return read == edited[path] ?? .null && scope?.read.isEmpty != false
+                return read == whole[path] ?? .null && scope?.read.isEmpty != false
             }
-            let others: [JSONRepresentation] = ([0, 1, -1, 1_000_000] as [Int64]).compactMap { (value: Int64) -> JSONRepresentation? in try? JSONRepresentation(value) } + [.string(""), .string("Other"), .bool(true), .bool(false), .null]
-            return samples(of: unwrapped(type)).allSatisfy { (sample: JSONRepresentation) -> Bool in isRead(with: sample, at: path) }
-                && recorded.scalars.values.allSatisfy { (other: JSONRepresentation.Path) -> Bool in
-                    other == path || others.allSatisfy { (value: JSONRepresentation) -> Bool in isRead(with: value, at: other) }
+            func edited(_ tree: JSONRepresentation, with value: JSONRepresentation, at path: JSONRepresentation.Path) -> JSONRepresentation {
+                var tree: JSONRepresentation = tree
+                tree[path] = value
+                return tree
+            }
+            let others: [JSONRepresentation] = ([0, 1, -1, 1_000_000] as [Int64]).compactMap { (value: Int64) -> JSONRepresentation? in try? JSONRepresentation(value) } + [.string(""), .string("Other"), .bool(true), .bool(false), .null, .array([])]
+            // Every other value, and what holds it, such as an address or a list, but for what holds this one.
+            let places: Set<JSONRepresentation.Path> = Set((recorded.scalars.values + recorded.flags.map(\.path)).flatMap { (place: JSONRepresentation.Path) -> [JSONRepresentation.Path] in
+                (1..<(place.count + 1)).map { (count: Int) -> JSONRepresentation.Path in JSONRepresentation.Path(place.prefix(count)) }
+            }).filter { (place: JSONRepresentation.Path) -> Bool in !path.starts(with: place) }
+            var trees: [JSONRepresentation] = [tree]
+            for sample: JSONRepresentation in samples(of: unwrapped(type)) {
+                let tree: JSONRepresentation = edited(tree, with: sample, at: path)
+                guard let isRead: Bool = isRead(in: tree) else { continue }
+                guard isRead else { return false }
+                // Beside one other value of its own: an `isDone && !title.isEmpty` is false whatever the title, until it is done.
+                if trees.count == 1, sample != .null, tree != trees[0] { trees.append(tree) }
+            }
+            return trees.allSatisfy { (tree: JSONRepresentation) -> Bool in
+                places.allSatisfy { (place: JSONRepresentation.Path) -> Bool in
+                    others.allSatisfy { (value: JSONRepresentation) -> Bool in isRead(in: edited(tree, with: value, at: place)) ?? true }
                 }
+            }
         }
     }
 
-    /// Values of `type`, one that ``orders(_:)`` or ``cases(of:)`` knows, that a property computed from one is likely to change, and nil.
+    /// Values of `type` that a property computed from one is likely to change, and nil.
     private static func samples(of type: Any.Type) -> [JSONRepresentation] {
+        if type == Bool.self { return [.bool(true), .bool(false), .null] }
+        // Sorted, cut short or without some, a list is another.
+        if type is any RangeReplaceableCollection.Type, type != String.self { return [.array(["b", "a", "b"].map(JSONRepresentation.string)), .array([.number("2"), .number("1"), .number("2")]), .array([]), .null] }
         func cases(_ type: any (CaseIterable & Encodable).Type) -> [any Encodable] {
             func all<Value: CaseIterable & Encodable>(_ type: Value.Type) -> [any Encodable] { Array(type.allCases) }
             return all(type)
