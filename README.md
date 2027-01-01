@@ -138,7 +138,7 @@ struct NoteList: View {
 If your app has its own type named `Asset` or `Reference`, put the module's name and two colons before ours:
 
 ```swift
-@Database::Asset var photo: URL?
+@Database::Asset<Data> var photo: URL?
 ```
 
 This requires Swift 6.3. A dot, as in `@Database.Asset`, looks inside the `Database` class instead.
