@@ -10,7 +10,7 @@ import Versioning
 
 /// A store of `Codable` and `Identifiable` values, in a file or in memory.
 ///
-///     let database: Database = try Database(at: URL.documentsDirectory.appending(path: "Notes.db"))
+///     let database: Database = try Database("Notes")
 ///     let context: Database.Context = database.mainContext
 ///
 /// Create one when your app launches, and keep a reference to it for as long as the app runs. Read and change its values through
@@ -22,6 +22,9 @@ import Versioning
 /// You can use a database from any thread. Its file closes when the database and every context created with ``Context/init(_:)``
 /// have been released.
 public final class Database: Sendable {
+    /// The location of the database file, or nil if the database is in memory.
+    public let url: URL?
+
     /// How long a transaction waits for another process's.
     static let busyTimeoutMilliseconds: Int32 = 5_000
     /// The most statements a connection keeps before a list fetch compiles a new one: see
@@ -51,6 +54,33 @@ public final class Database: Sendable {
     /// Where a database in memory keeps its files, found once, as opening one takes little more than finding it.
     private static let temporaryPath: String = URL.temporaryDirectory.path(percentEncoded: false)
 
+    /// Opens the database with a name, and creates it if it doesn't exist.
+    ///
+    ///     let database: Database = try Database("Notes")
+    ///
+    /// The file is in a folder of its own for your app in the Application Support folder, and its name ends in `.database`. On tvOS, the
+    /// folder is in Caches, which the system can empty when it needs space. To find the file, read ``url``. To choose another location,
+    /// such as one that your app shares with an extension, use ``init(at:server:)``.
+    ///
+    /// - Parameters:
+    ///   - name: The name of the file, without a folder or an extension.
+    ///   - server: The server to sync with when you call ``Context/sync()``, or nil if the database doesn't sync.
+    /// - Throws: A ``DatabaseError`` if the file can't be opened, or a Cocoa error if its folder can't be created.
+    public convenience init(_ name: String, server: (any SyncableServer)? = nil) throws {
+        precondition(!name.isEmpty && !name.contains("/"), "\"\(name)\" can't be the name of a database file. To choose its folder, use init(at:).")
+        #if os(tvOS)
+        // The only folder an app can write to there.
+        let directory: FileManager.SearchPathDirectory = .cachesDirectory
+        #else
+        let directory: FileManager.SearchPathDirectory = .applicationSupportDirectory
+        #endif
+        // All the apps of a Mac share Application Support, unless they are sandboxed. A command line tool has no bundle.
+        let app: String = Bundle.main.bundleIdentifier ?? ProcessInfo.processInfo.processName
+        let folder: URL = try FileManager.default.url(for: directory, in: .userDomainMask, appropriateFor: nil, create: true).appending(path: app, directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        try self.init(at: folder.appending(path: name + ".database", directoryHint: .notDirectory), server: server)
+    }
+
     /// Opens the database at a file URL, and creates it if it doesn't exist.
     ///
     /// If you open the database with a server whose ``SyncableServer/name`` differs from the previous one, every value is kept and
@@ -64,7 +94,7 @@ public final class Database: Sendable {
         let path: String = url.path(percentEncoded: false)
         // A URI's path is percent-encoded, so a `?` or `#` in a file's name stays part of it.
         let encoded: String = path.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? path
-        try self.init(path: path, readOnlyURI: "file:\(encoded)?mode=ro", assetsPath: path + ".assets")
+        try self.init(path: path, readOnlyURI: "file:\(encoded)?mode=ro", assetsPath: path + ".assets", url: url)
         connection.withLock { (connection: inout Connection) -> Void in connection.removeUnusedAssets(notedBefore: Date(timeIntervalSinceNow: -Assets.age)) }
         watch(path)
         if let server { open(server) }
@@ -100,7 +130,8 @@ public final class Database: Sendable {
 
     /// Opens the database at `path`, a file's path or a `file:` URI, which a context attaches by `readOnlyURI`; a
     /// context's own drafts open at `":memory:"`, private to their connection, with no URI to attach them by.
-    init(path: String, readOnlyURI: String, assetsPath: String? = nil) throws {
+    init(path: String, readOnlyURI: String, assetsPath: String? = nil, url: URL? = nil) throws {
+        self.url = url
         self.readOnlyURI = readOnlyURI
         self.assetsPath = assetsPath
         var handle: OpaquePointer? = nil

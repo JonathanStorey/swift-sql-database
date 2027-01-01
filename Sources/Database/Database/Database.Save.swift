@@ -28,7 +28,7 @@ extension Database {
                     for schema: Schema in drafts.types.values { try connection.reconcile(schema) }
                     var merged: Changes = Changes()
                     guard !drafts.changed.isEmpty else { return merged }
-                    // What the relationships must follow once every value has merged.
+                    // What the references must follow once every value has merged.
                     var deleted: [(table: String, id: Row.ID)] = []
                     var added: [Row.ID] = []
                     for table: String in drafts.changed {
@@ -40,7 +40,7 @@ extension Database {
                             // The draft may still say why an earlier save failed.
                             let isFailed: Bool = draft.failure != row?.failure
                             if row?.value != draft.value || isFailed { merged.insert(draft.id, in: table, from: draft.value, to: row?.value, isCounted: isFailed) }
-                            if table != Relationship.table {
+                            if table != Reference.table {
                                 if draft.value == nil { deleted.append((table: table, id: draft.id)) }
                             } else if draft.value != nil {
                                 added.append(draft.id)
@@ -48,7 +48,7 @@ extension Database {
                         }
                     }
                     // What this ends, the context never showed.
-                    if !deleted.isEmpty || !added.isEmpty { try connection.settleRelationships(deleted: deleted, added: added, using: drafts.types) }
+                    if !deleted.isEmpty || !added.isEmpty { try connection.settleReferences(deleted: deleted, added: added, using: drafts.types) }
                     return merged
                 })
             } catch let failure as Failure {
@@ -70,7 +70,7 @@ extension Database {
     /// No type is needed, nor asked for. A version is stored as the server sent it, as there is no use in checking what must be
     /// accepted: the app reads it as its type later. Where only one side changed a value, that side is the value. Where both did,
     /// the row keeps the change in `ours`, the server's version in `theirs`, and what both were made from in `base`, for the
-    /// next save or sync of a context that knows the type to merge. Relationships are the library's own type, so they merge here.
+    /// next save or sync of a context that knows the type to merge. References are the library's own type, so they merge here.
     ///
     /// | Stored row | Outcome |
     /// |---|---|
@@ -88,7 +88,7 @@ extension Database {
     /// was sent. A conflict leaves such a version to merge from the version before it, as the server never took what
     /// was sent. A refusal is stamped only while the row still holds what was refused, with no newer version to merge; a
     /// new server version clears any failure. A row left with neither `ours` nor `theirs` is removed.
-    /// - Returns: The relationships it wrote. Where one shares a property that refers to one value with another, only a context that
+    /// - Returns: The references it wrote. Where one shares a property that refers to one value with another, only a context that
     ///   knows the types can tell which goes: see ``Context/reconcile(arrived:)``.
     /// - Throws: A ``DatabaseError``, also for a type whose name no table can have. What is wrong with one record is a ``Failure``
     ///   on its row.
@@ -96,7 +96,7 @@ extension Database {
     func save(_ batch: Batch) throws -> [Row.ID] {
         guard !batch.changes.isEmpty || batch.token != nil else { return [] }
         return try transaction { (connection: inout Connection) throws -> [Row.ID] in
-            // What the relationships must follow once every value is written.
+            // What the references must follow once every value is written.
             var deleted: [(table: String, id: Row.ID)] = []
             var removed: [Data] = []
             var arrived: [Row.ID] = []
@@ -111,13 +111,13 @@ extension Database {
                     if row.value == ancestor || (row.value == nil && row.theirs == nil) {
                         row.ours = nil
                         row.base = nil
-                    } else if row.theirs == ancestor || (row.value == nil && table != Relationship.table) {
+                    } else if row.theirs == ancestor || (row.value == nil && table != Reference.table) {
                         row.base = nil
                     }
                 }
                 // The schema described the value before.
                 if row.value != stored?.value { row.schema = nil }
-                if table == Relationship.table { row = row.resolved(using: Relationship.schema, in: nil) }
+                if table == Reference.table { row = row.resolved(using: Reference.schema, in: nil) }
                 // A file the app has not answered for stays in doubt, but says less than a merge that failed. What the server refused is not
                 // what the app sees once a newer version waits to merge with it: what they come to is sent next.
                 if let refusal, refusal == .missingFile ? row.failure == nil : !row.needsMerge { row.failure = refusal }
@@ -136,7 +136,7 @@ extension Database {
                     if case .failure(let failure) = version { row.failure = failure }
                     return try connection.persist(row, over: stored, in: table)
                 }
-                if table == Relationship.table {
+                if table == Reference.table {
                     if theirs != nil { arrived.append(id) } else if let value: Data = stored?.value { removed.append(value) }
                 } else if theirs == nil, stored != nil {
                     deleted.append((table: table, id: id))
@@ -176,7 +176,7 @@ extension Database {
 
                 case .replacement(let targets, let property, let source, let timestamp, let tag):
                     for (id, theirs): (Row.ID, Data?) in try connection.replacing(property, of: source, with: targets, timestamp: timestamp) {
-                        try receive(.success(theirs), id: id, in: Relationship.table, tag: tag)
+                        try receive(.success(theirs), id: id, in: Reference.table, tag: tag)
                     }
 
                 case .answer(let answer, let upload):
@@ -184,7 +184,7 @@ extension Database {
                     guard let stored: Row = try connection.fetch(id: id, in: upload.type), stored.upload?.key == sent.key else { continue }
                     var row: Row = stored
                     // A deletion that arrived meanwhile waited for this answer, and may now take the value.
-                    if upload.type != Relationship.table, row.tag != sent.tag, row.theirs == nil { deleted.append((table: upload.type, id: id)) }
+                    if upload.type != Reference.table, row.tag != sent.tag, row.theirs == nil { deleted.append((table: upload.type, id: id)) }
                     row.upload = nil
                     let visible: Data = row.value ?? Row.tombstone
                     var refusal: Failure? = nil
@@ -230,7 +230,7 @@ extension Database {
                     try connection.removeTags(of: value)
                 }
             }
-            arrived += try connection.settleRelationships(deleted: deleted, removed: removed)
+            arrived += try connection.settleReferences(deleted: deleted, removed: removed)
             // The token, with the changes it ends.
             if let token: Data? = batch.token { try connection.setServer("token", to: token) }
             return arrived

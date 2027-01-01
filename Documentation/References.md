@@ -1,4 +1,4 @@
-# Relationships
+# References
 
 Connect values to one another, such as a note to its author and tags.
 
@@ -23,11 +23,11 @@ struct Note: Codable, Identifiable {
 }
 ```
 
-Create a note without its relationships, as in `Note(title: "Groceries")`, then add them through a context. Each
-relationship is saved and synced separately from the values it connects, so adding a tag never conflicts with an edit of
+Create a note without its references, as in `Note(title: "Groceries")`, then add them through a context. Each
+reference is saved and synced separately from the values it connects, so adding a tag never conflicts with an edit of
 the note.
 
-In SwiftUI, `@Record` lets you read and change relationships with `$note.author` and `$note.tags`. See
+In SwiftUI, `@Record` lets you read and change references with `$note.author` and `$note.tags`. See
 [SwiftUI](SwiftUI.md#edit-an-author).
 
 ## Give a note an author
@@ -53,14 +53,15 @@ To leave the note without an author, remove the current one. Neither value is de
 context.remove(ann, from: note.author)
 ```
 
-The property is read-only and identifies the relationship. Use `context.fetch(note.author)` to get the author. The
+The property is read-only and identifies the reference. Use `context.fetch(note.author)` to get the author. The
 property itself is nil unless you [include it](#show-authors-in-a-list) when you fetch the note.
 
-You can follow several relationships at once. The result is nil, or an empty array, if the note has no author:
+You can follow several references at once. The result is nil, or an empty array, if the note has no author:
 
 ```swift
 let city: City? = context.fetch(note.author?.city)
 let books: [Book] = context.fetch(note.author?.books)
+let count: Int = context.fetchCount(note.author?.books)
 ```
 
 ## Tag a note
@@ -100,7 +101,7 @@ let names: [String?] = notes.map { $0.author?.name }
 ```
 
 This is much faster than fetching the author of each note separately. You can include properties when you fetch a single
-note or a relationship, too:
+note or a reference, too:
 
 ```swift
 let note: Note? = context.fetch(Note.self, id: id, including: \.author)
@@ -114,7 +115,7 @@ let author: Author? = context.fetch(note.author, including: \.city)
 
 ## Find notes by author or tag
 
-Predicates can read through relationships, at any depth:
+Predicates can read through references, at any depth:
 
 ```swift
 context.fetch(Note.self, where: #Predicate { $0.author == ann })
@@ -129,7 +130,7 @@ context.fetch(Note.self, where: #Predicate { $0.tags.isEmpty })
 Comparing with a value, as in `$0.author == ann`, compares ids, so an older copy of Ann still finds her notes. Swift
 requires `Author` to be `Equatable` for this comparison.
 
-A predicate can't force-unwrap a relationship with `!`, compare two relationships with each other, or read a tag by its
+A predicate can't force-unwrap a reference with `!`, compare two references with each other, or read a tag by its
 index.
 
 ## Sort notes by author
@@ -150,7 +151,7 @@ one of the note's own properties instead.
 
 ## List an author's notes
 
-To use a relationship from both ends, declare a property in each type, and point one at the other with `from:`:
+To use a reference from both ends, declare a property in each type, and point one at the other with `from:`:
 
 ```swift
 struct Author: Codable, Identifiable {
@@ -163,17 +164,17 @@ context.insert(note, into: jane.notes)
 let author: Author? = context.fetch(note.author)        // Jane
 ```
 
-The two properties are one relationship, so a change to either appears in both. Add `from:` to only one of them. Without
-it, the properties are two separate relationships.
+The two properties describe one reference, so a change to either appears in both. Add `from:` to only one of them. Without
+it, the properties are two separate references.
 
-You can combine the two wrappers to describe any relationship:
+You can combine the two wrappers in any way:
 
 - **One to many.** An author has `@References var notes`, and a note has `@Reference var author`.
 - **Many to many.** A note has `@References var tags`, and a tag has `@References var notes`.
 - **One to one.** A person has `@Reference var passport`, and a passport has `@Reference var owner`. Giving the passport
   to another person takes it from the first.
 
-You can add the second property in a later version of your app. Existing relationships are kept.
+You can add the second property in a later version of your app. Existing references are kept.
 
 ## Delete related values
 
@@ -192,7 +193,7 @@ struct Note: Codable, Identifiable {
     @References(deleteRule: .deleteOrphans) var tags: [Tag]
 }
 
-context.delete(Author.self, id: ann.id)
+context.delete(ann)
 try await context.save()
 ```
 
@@ -210,7 +211,7 @@ it. `rollback()` restores everything until then.
 
 ## Understand changes from two devices
 
-Relationships merge without conflicts when people work on the same notes at the same time:
+References merge without conflicts when people work on the same notes at the same time:
 
 - **Each gives the note a different author.** The note has the author that was set last.
 - **Each adds a different tag.** The note has both tags.
@@ -227,9 +228,9 @@ A delete rule runs only on the device where the value is deleted, and what it de
 
 ## Avoid common mistakes
 
-- **Insert a value before its relationships.** Inserting a tag into a note that isn't in the context stops the app.
+- **Insert a value before its references.** Inserting a tag into a note that isn't in the context stops the app.
 - **Use the property itself.** `context.fetch(note.tags)` works, and `context.fetch(note.tags.filter { … })` stops the
   app.
-- **Declare relationships on the stored type,** not on a type nested inside it.
-- **Fetch again after copying a note to a new id.** The copy shares its relationships with the original until you do.
+- **Declare references on the stored type,** not on a type nested inside it.
+- **Fetch again after copying a note to a new id.** The copy shares its references with the original until you do.
 - **State the type in tests.** Write `try #require(context.fetch(note.author) as Author?)`.

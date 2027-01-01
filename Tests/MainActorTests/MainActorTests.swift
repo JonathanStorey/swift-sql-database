@@ -28,7 +28,7 @@ import Testing
         #expect(book.author?.name == "Frank" && book.tags.map(\.name) == ["fiction", "classic"])
     }
 
-    @Test func relationshipsReadFromBothSides() throws {
+    @Test func referencesReadFromBothSides() throws {
         // Fetched outside `#expect`, which would read the property before the context can name it.
         let author: Author? = context.fetch(dune.author)
         let frank: Author = try #require(author)
@@ -55,7 +55,7 @@ import Testing
         #expect(context.fetchCount(Book.self, where: #Predicate { $0.pages > 500 }) == 1)
     }
 
-    @Test func predicatesReadRelationships() {
+    @Test func predicatesReadReferences() {
         #expect(titles(#Predicate { $0.author?.name == "Frank" }) == ["Dune"])
         #expect(titles(#Predicate { $0.tags.contains { $0.name == "classic" } }) == ["Dune"])
         #expect(titles(#Predicate { $0.tags.count == 1 }) == ["Emma"])

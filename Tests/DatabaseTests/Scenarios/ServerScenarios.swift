@@ -27,7 +27,7 @@ import Testing
     let ann: Author = Author(id: 7, name: "Ann")
     let bob: Author = Author(id: 8, name: "Bob")
 
-    /// Whether a server keeps relationships as records, or as columns, which may also check the version they are of.
+    /// Whether a server keeps references as records, or as columns, which may also check the version they are of.
     enum Kind: CaseIterable { case records, columns, checkedColumns }
 
     private func server(_ kind: Kind) async -> any SyncableServer {

@@ -11,7 +11,7 @@ confirmed.
 Open the database with your server, then sync from a context:
 
 ```swift
-let database: Database = try Database(at: url, server: NoteServer())
+let database: Database = try Database("Notes", server: NoteServer())
 try await database.mainContext.sync()
 ```
 
@@ -85,25 +85,25 @@ One refused value doesn't stop the others from syncing. Your app can show the re
 
 ```swift
 for (id, failure): (Note.ID, Database.Failure) in context.failures(of: Note.self) {
-    // Show a message beside the note.
+    print(id, failure.localizedDescription)
 }
 ```
 
 The value is sent again after your app changes or inserts it again. See
 [Handle a save that fails](Context.md#handle-a-save-that-fails).
 
-## Store relationships on the server
+## Store references on the server
 
-Each [relationship](Relationships.md) is an upload of its own. You have two ways to store it:
+Each [reference](References.md) is an upload of its own. You have two ways to store it:
 
 - **As a record,** like any other value. This needs no extra code.
-- **As a column,** such as `author_id`. Read the details from `upload.relationship`, and store its `timestamp` beside the
+- **As a column,** such as `author_id`. Read the details from `upload.reference`, and store its `timestamp` beside the
   column, as a UUID or as text.
 
 If you use a column, pass the current values back when you download the note:
 
 ```swift
-let note: Database.Relationship.End = .init(type: "Note", id: row.id)
+let note: Database.Reference.End = .init(type: "Note", id: row.id)
 batch.insert(
     [.init(type: "Author", id: row.authorID)],
     replacing: "author", of: note, timestamp: row.timestamp, tag: row.etag

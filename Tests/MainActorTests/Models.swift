@@ -1,7 +1,7 @@
 import Foundation
 import Database
 
-// Each side of a two-way relationship is declared once before the type it names and once after, as Swift infers the two in order.
+// Each side of a two-way reference is declared once before the type it names and once after, as Swift infers the two in order.
 
 struct Author: Codable, Identifiable, Equatable {
     var id: UUID = UUID()

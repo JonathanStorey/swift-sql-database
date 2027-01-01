@@ -143,7 +143,7 @@ import Versioning
         #expect(context.fetchCount(Item.self, where: #Predicate { $0.title == "b" }) == 1)
     }
 
-    /// A list through a relationship leaves out what cannot be read too, whether or not a count ran since the last save.
+    /// A list through a reference leaves out what cannot be read too, whether or not a count ran since the last save.
     @Test func aRelatedValueThatCannotBeReadMeetsNoTest() throws {
         try download(0..<1) { (id: Int) -> String in #"{"id":\#(id),"title":"a"}"# }
         let shelf: Shelf = try JSONDecoder().decode(Shelf.self, from: Data(#"{"id":1}"#.utf8))

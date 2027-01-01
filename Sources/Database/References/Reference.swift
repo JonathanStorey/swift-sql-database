@@ -1,4 +1,4 @@
-/// A relationship to one other value.
+/// A reference to one other value.
 ///
 ///     struct Book: Codable, Identifiable {
 ///         var id: UUID = UUID()
@@ -16,12 +16,12 @@
 /// The property is read-only and isn't part of the memberwise initializer. It's nil unless you include it when you fetch the
 /// value, as in `Context.fetch(_:id:including:)`, or read it from a `@Record` in a view.
 ///
-/// A relationship is saved and synced separately from the values it connects, so changing it never conflicts with an edit of
+/// A reference is saved and synced separately from the values it connects, so changing it never conflicts with an edit of
 /// either one.
 ///
 /// ## Refer to a value from both sides
 ///
-/// To reach the same relationship from the other type, declare a property there that names this one with `from:`:
+/// To reach the same reference from the other type, declare a property there that names this one with `from:`:
 ///
 ///     struct Person: Codable, Identifiable {
 ///         var id: UUID = UUID()
@@ -41,28 +41,28 @@
 // other's conformance, which is a circular reference when they are main-actor isolated. Each function of a context requires it.
 @propertyWrapper
 public struct Reference<Target: Identifiable> where Target.ID: Codable {
-    /// The value this belongs to, once a context has inserted or fetched it. A fetched value's relationships share one.
-    let owner: Database.Relationship.Owner
+    /// The value this belongs to, once a context has inserted or fetched it. A fetched value's references share one.
+    let owner: Database.Reference.Owner
     /// The property's name in the value's JSON, or nil in a value made in code, whose `owner` learns it.
     var property: String?
 
-    /// Creates a relationship that keeps the related value when this one is deleted.
+    /// Creates a reference that keeps the related value when this one is deleted.
     public init() {
         // Swift finds it only here, not in an extension.
         owner = Self.declare()
     }
 
-    /// Creates a relationship with a delete rule.
+    /// Creates a reference with a delete rule.
     ///
     ///     @Reference(deleteRule: .deleteOrphans) var cover: Cover?
     ///
     /// - Parameter deleteRule: What happens to the related value when this one is deleted. When two properties describe one
-    ///   relationship, set the rule on the one without `from:`.
+    ///   reference, set the rule on the one without `from:`.
     public init(deleteRule: DeleteRule) {
         owner = Self.declare(deleteRule: deleteRule)
     }
 
-    /// Creates the other side of a relationship that refers to one value.
+    /// Creates the inverse of a `@Reference` property.
     ///
     ///     @Reference(from: \Person.passport) var owner: Person?
     ///
@@ -73,7 +73,7 @@ public struct Reference<Target: Identifiable> where Target.ID: Codable {
         owner = Self.declare(from: inverse)
     }
 
-    /// Creates the other side of a relationship that refers to many values.
+    /// Creates the inverse of a `@References` property.
     ///
     ///     @Reference(from: \Author.books) var author: Author?
     ///
@@ -88,7 +88,7 @@ public struct Reference<Target: Identifiable> where Target.ID: Codable {
     /// In a view's `@Record`, this is always the current related value. Elsewhere, use `Context.fetch(_:including:)` to
     /// read it.
     public var wrappedValue: Target? {
-        guard let scope: Database.Relationship.Scope = Database.Relationship.Scope.current else { return (included ?? live)?.first }
+        guard let scope: Database.Reference.Scope = Database.Reference.Scope.current else { return (included ?? live)?.first }
         return scope.read(self)
     }
 }

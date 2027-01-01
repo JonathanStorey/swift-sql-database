@@ -93,7 +93,7 @@ import Testing
             ("in Swift, 5", { () -> [String] in context.fetch(Book.self, where: #Predicate { !$0.isDone }, sortedBy: [SortDescriptor(\.words, order: .reverse), SortDescriptor(\.rank)], limit: 5, including: \.author, \.tags).map(text) }),
             ("in Swift, live, 6", { () -> [String] in context.fetch(live: Book.self, where: nil, sortedBy: [SortDescriptor(\.words), SortDescriptor(\.id)], limit: 6).map(text) }),
             ("in Swift, listed", { () -> [String] in context.fetch(listing: Book.self, where: nil, sortedBy: [SortDescriptor(\.level), SortDescriptor(\.words.count)], limit: nil).map { "\($0.id)" } }),
-            // As `@Records` reads them, whose relationships are read as its view reads them.
+            // As `@Records` reads them, whose references are read as its view reads them.
             ("live, 5", { () -> [String] in context.fetch(live: Book.self, where: #Predicate { !$0.isDone }, sortedBy: [SortDescriptor(\.rank)], limit: 5).map(text) }),
             ("live", { () -> [String] in context.fetch(live: Book.self, where: nil, sortedBy: [SortDescriptor(\.title, comparator: .lexical), SortDescriptor(\.id)], limit: nil).map(text) }),
             ("listed, 5", { () -> [String] in context.fetch(listing: Book.self, where: #Predicate { !$0.isDone }, sortedBy: [SortDescriptor(\.rank)], limit: 5).map { "\($0.id)" } }),
@@ -267,7 +267,7 @@ import Testing
     }
 
     /// As `@Records` reads them, from the query and from what the context keeps of an edited one.
-    @Test func aLiveListReadsRelationships() throws {
+    @Test func aLiveListReadsReferences() throws {
         context.insert([Book(id: 1, title: "One"), Book(id: 2, title: "Two")])
         let one: Book = try #require(context.fetch(Book.self, id: 1))
         context.insert(Author(id: 1, name: "Ann", city: "Bath"), into: one.author)

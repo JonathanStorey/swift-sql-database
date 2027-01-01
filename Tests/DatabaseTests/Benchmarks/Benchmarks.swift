@@ -615,7 +615,7 @@ struct Benchmarks {
     // MARK: Inserting many
 
     /// Times 1,000 Person rows inserted in one call against one call each, per row, in memory: new, over the same rows stored, and
-    /// again over their drafts. With relationships, see `ReferenceBenchmarks`.
+    /// again over their drafts. With references, see `ReferenceBenchmarks`.
     @Test func insertPeople() throws {
         let people: [Person] = (0..<1_000).map { (index: Int) -> Person in
             var person: Person = DatabaseTests.person

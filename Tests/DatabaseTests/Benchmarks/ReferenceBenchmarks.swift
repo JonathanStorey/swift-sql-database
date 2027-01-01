@@ -4,7 +4,7 @@ import Testing
 
 /// What a `@Reference` costs: on a type that has one, and on the one lookup behind each read, as links grow.
 extension Benchmarks {
-    @Suite struct Relationships {
+    @Suite struct ReferenceBenchmarks {
         struct Author: Codable, Equatable, Identifiable, Sendable {
             var id: UUID = UUID()
             var name: String
@@ -47,7 +47,7 @@ extension Benchmarks {
             @Reference(from: \First.second) var first: First?
         }
 
-        /// Inserting, saving and fetching a value with `name`, against the same value with fewer relationships, none linked.
+        /// Inserting, saving and fetching a value with `name`, against the same value with fewer references, none linked.
         static func values<T: Codable & Identifiable & Sendable>(_ name: String, _ make: (Int) -> T) throws where T.ID == UUID {
             let values: [T] = (0..<1_000).map(make)
             let count: Double = Double(values.count)
@@ -239,7 +239,7 @@ extension Benchmarks {
             Benchmark.check("\(name): delete with its articles, save, per article", nanoseconds: Benchmark.nanoseconds(deletion) / Double(size))
             #expect(context.fetchCount(Article.self) == 1)
             #expect(context.fetchCount(Topic.self) == 1)
-            #expect(context.fetchCount(Database.Relationship.self) == 1)
+            #expect(context.fetchCount(Database.Reference.self) == 1)
         }
 
         struct Note: Codable, Equatable, Identifiable, Sendable {
@@ -366,7 +366,7 @@ extension Benchmarks {
                 }
             }
             Benchmark.check("\(name): replace and save, one per save", nanoseconds: replace / 100)
-            #expect(context.fetchCount(Database.Relationship.self) == count)
+            #expect(context.fetchCount(Database.Reference.self) == count)
 
             // An author no book refers to, then those every hundredth book does.
             let strangers: [Author] = (0..<100).map { Author(name: "Stranger \($0)") }
@@ -376,7 +376,7 @@ extension Benchmarks {
             Benchmark.check("\(name): delete a value with no links", nanoseconds: Benchmark.nanoseconds(unlinked) / 100)
             let linked: Duration = try clock.measure { for author: Author in authors { context.delete(Author.self, id: author.id) }; try context.save() }
             Benchmark.check("\(name): delete the authors, per link", nanoseconds: Benchmark.nanoseconds(linked) / each)
-            #expect(context.fetchCount(Database.Relationship.self) == 0)
+            #expect(context.fetchCount(Database.Reference.self) == 0)
         }
     }
 }

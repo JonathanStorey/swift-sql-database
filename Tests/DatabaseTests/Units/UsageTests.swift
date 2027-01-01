@@ -12,6 +12,43 @@ import Testing
         var label: String { title.uppercased() }
     }
 
+    /// Merges by its own rule, with no import but that of the package.
+    struct Likes: RawRepresentable, Codable, Equatable, Mergeable {
+        var rawValue: Int
+
+        func merging(with theirs: Likes, from base: Likes) throws(MergeConflict) -> Likes {
+            try merging(with: theirs, from: base, using: .rawValue(.sum()))
+        }
+    }
+
+    struct Post: Codable, Equatable, Identifiable {
+        var id: Int
+        var likes: Likes
+    }
+
+    @Test func anAppMergesByItsOwnRule() async throws {
+        let database: Database = try Database()
+        let context: Database.Context = database.mainContext
+        let other: Database.Context = Database.Context(database)
+        context.insert(Post(id: 1, likes: Likes(rawValue: 10)))
+        try await context.save()
+        #expect(other.fetch(Post.self, id: 1)?.likes.rawValue == 10)
+        context.insert(Post(id: 1, likes: Likes(rawValue: 12)))
+        other.insert(Post(id: 1, likes: Likes(rawValue: 15)))
+        try await context.save()
+        try await other.save()
+        #expect(Database.Context(database).fetch(Post.self) == [Post(id: 1, likes: Likes(rawValue: 17))])
+    }
+
+    /// Each says what happened, and not the number of its case.
+    @Test func failuresDescribeThemselves() {
+        let failures: [Database.Failure] = [
+            .missingFile, .schemaMismatch, .invalidData, .serverMergeConflict, .deletedOnServer, .permissionDenied, .serverValidationFailed, .recordTooLarge, .serverRejected,
+        ]
+        let descriptions: Set<String> = Set(failures.map { (failure: any Error) -> String in failure.localizedDescription })
+        #expect(descriptions.count == failures.count && descriptions.allSatisfy { (description: String) -> Bool in description.contains("item") })
+    }
+
     /// As a sheet does, which has only the context of the view that opens it.
     @Test func aContextMadeFromAnothersContainerKeepsItsDraftsToItself() async throws {
         let database: Database = try Database()
@@ -43,9 +80,26 @@ import Testing
         #expect(context.failure(of: Task.self, id: task.id) == nil)
         #expect(context.failures(of: Task.self).isEmpty)
 
-        context.delete(Task.self, id: task.id)
+        context.delete(task)
         try await context.save()
         #expect(Database.Context(database).fetch(Task.self).isEmpty)
+    }
+
+    /// It is kept between launches, in a folder of this app's own, and `url` tells where.
+    @Test func aDatabaseOpensByName() async throws {
+        let name: String = "Usage \(UUID().uuidString)?#%20"
+        var database: Database? = try Database(name)
+        let url: URL = try #require(database?.url)
+        defer { for path: String in ["", "-wal", "-shm", ".assets"] { try? FileManager.default.removeItem(atPath: url.path(percentEncoded: false) + path) } }
+        #expect(url.lastPathComponent == name + ".database" && FileManager.default.fileExists(atPath: url.path(percentEncoded: false)))
+        #expect(url.deletingLastPathComponent().lastPathComponent == Bundle.main.bundleIdentifier ?? ProcessInfo.processInfo.processName)
+        let task: Task = Task(title: "Groceries")
+        database?.mainContext.insert(task)
+        try await database?.mainContext.save()
+        database = nil
+        let again: Database = try Database(name)
+        #expect(again.mainContext.fetch(Task.self) == [task])
+        #expect(try Database(at: url).url == url && Database().url == nil)
     }
 
     /// An app closes a file by letting go of its database: a context of its own keeps the file open until it goes too.
@@ -190,18 +244,18 @@ import Testing
         #expect(try context.fetch(Page.self, id: page.id)?.$scan.read() == Data([1, 2]))
     }
 
-    /// What a server's own package does with an upload and a relationship, with no more than an app sees.
+    /// What a server's own package does with an upload and a reference, with no more than an app sees.
     @Test func aServerReadsUploads() {
         func request(for upload: Database.Upload) -> String {
             switch upload.change {
             case .insert(let json): "POST \(upload.type) \(json) \(upload.key)"
             case .update(let json, let tag): "PUT \(upload.type)/\(upload.id) \(json) \(tag)"
-            case .delete(let tag): "DELETE \(upload.type)/\(upload.id) \(tag) \(upload.relationship?.property ?? "")"
+            case .delete(let tag): "DELETE \(upload.type)/\(upload.id) \(tag) \(upload.reference?.property ?? "")"
             }
         }
         // Only the database makes an upload, so that this compiles is the test.
         _ = request(for:)
-        let relationship: Database.Relationship = Database.Relationship(source: .init(type: "Errand", id: "E1"), property: "assignee", target: .init(type: "Person", id: "P1"))
-        #expect(relationship.target.id == "P1")
+        let reference: Database.Reference = Database.Reference(source: .init(type: "Errand", id: "E1"), property: "assignee", target: .init(type: "Person", id: "P1"))
+        #expect(reference.target.id == "P1")
     }
 }

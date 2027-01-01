@@ -13,7 +13,6 @@
 import Database
 import Foundation
 import Synchronization
-import Versioning
 
 //: ## What is stored
 //: Any `Codable` and `Identifiable` type, as it is.
@@ -74,7 +73,7 @@ final class MemoryServer: SyncableServer {
 
     struct State {
         /// The records, by type and id, in the order they last changed.
-        var records: [(key: Database.Relationship.End, record: Record)] = []
+        var records: [(key: Database.Reference.End, record: Record)] = []
         var files: [String: URL] = [:]
         var version: Int = 0
         var isOffline: Bool = false
@@ -100,7 +99,7 @@ final class MemoryServer: SyncableServer {
 
     func fetchChanges(_ session: Database.Session) async throws {
         let start: Int = Self.version(try await session.token)
-        let page: (records: [(key: Database.Relationship.End, record: Record)], files: [String: URL], version: Int) = try state.withLock { (state: inout State) in
+        let page: (records: [(key: Database.Reference.End, record: Record)], files: [String: URL], version: Int) = try state.withLock { (state: inout State) in
             if state.isOffline { throw Offline() }
             return (records: state.records.filter { $0.record.version > start }, files: state.files, version: state.version)
         }
@@ -127,7 +126,7 @@ final class MemoryServer: SyncableServer {
     private func save(_ upload: Database.Upload) throws -> Database.Upload.Answer {
         try state.withLock { (state: inout State) throws -> Database.Upload.Answer in
             if state.isOffline { throw Offline() }
-            let key: Database.Relationship.End = Database.Relationship.End(type: upload.type, id: upload.id)
+            let key: Database.Reference.End = Database.Reference.End(type: upload.type, id: upload.id)
             let index: Int? = state.records.firstIndex { $0.key == key }
             let live: Record? = index.flatMap { state.records[$0].record.json == nil ? nil : state.records[$0].record }
             let (json, tag): (String?, Data?) = switch upload.change {
@@ -223,7 +222,7 @@ try await step("Save") { try await context.save() }
 check(context.fetch(Book.self, id: emma.id)?.pages == 512, "The edit is saved")
 
 await step("Delete Emma, then change our mind with rollback()") {
-    context.delete(Book.self, id: emma.id)
+    context.delete(emma)
     context.rollback()
 }
 check(context.fetch(Book.self, id: emma.id) != nil, "Emma is still there")
@@ -251,9 +250,9 @@ await step("The same through the index") {
 let count: Int = await step("Count the books whose title has \"99\"") { context.fetchCount(Book.self, where: #Predicate { $0.title.contains("99") }) }
 check(count == shelf.filter { $0.title.contains("99") }.count, "Swift counts the same, \(count)")
 
-//: ## 4. Relationships
+//: ## 4. References
 
-chapter("Relationships")
+chapter("References")
 let jane: Author = Author(name: "Jane")
 let fiction: Tag = Tag(id: "fiction")
 let classic: Tag = Tag(id: "classic")
@@ -266,7 +265,7 @@ try await step("Give Emma an author and two tags") {
 }
 check(context.fetch(emma.author)?.name == "Jane", "Emma's author is Jane")
 check(context.fetch(emma.tags).map(\.id) == ["fiction", "classic"], "Its tags are in the order they were added")
-check(context.fetch(jane.books).map(\.title) == ["Emma"], "Jane's books are the same relationship from the other side")
+check(context.fetch(jane.books).map(\.title) == ["Emma"], "Jane's books are the same reference from the other side")
 check(context.fetchCount(emma.tags) == 2, "Counting them decodes none")
 let byJane: [Book] = await step("Find books by the author's name") { context.fetch(Book.self, where: #Predicate { $0.author?.name == "Jane" }) }
 check(byJane.map(\.title) == ["Emma"], "It finds Emma")
@@ -283,7 +282,7 @@ try await step("Tag another book \"classic\"") {
     try await context.save()
 }
 try await step("Delete Jane, whose books go with her: .cascade") {
-    context.delete(Author.self, id: jane.id)
+    context.delete(jane)
     try await context.save()
 }
 check(context.fetch(Book.self, id: emma.id) == nil, "Emma went with Jane")
@@ -343,7 +342,7 @@ try await step("One changes the title, the other the pages") {
 let merged: Book? = context.fetch(Book.self, id: book.id)
 check(merged?.title == "Persuasion, a novel" && merged?.pages == 249, "Both changes are there")
 await step("One deletes it while the other edits it") {
-    other.delete(Book.self, id: book.id)
+    other.delete(book)
     book.pages = 300
     context.insert(book)
 }

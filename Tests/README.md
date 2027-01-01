@@ -88,8 +88,8 @@ BENCHMARK=1 BENCHMARK_BASELINE=/tmp/base.json swift test -c release -Xswiftc -en
 
 - `MergeBenchmarks.swift`: A three-way merge per document: an edit, a reinsert, unknown fields, arrays of 10, 100 and 1,000 identified elements, nested containers, and resolving a mixed-schema server merge.
 - `SaveMemoryBenchmarks.swift`: `streamingSaveMemory`: 2,500 downloaded notes of 100 KiB (about 250 MB) staged in a context and saved to a file. The peak resident memory may grow by less than a tenth of the payload during the save, and its growth is printed. A save that buffers the page again fails.
-- `ReferenceBenchmarks.swift`: What a `@Reference` and a `@References` cost. `holdingReferences`: insert, fetch by id and list, per value, of a type with none, one, one with `from:`, and three. `insertingLinked(isTogether:)`: 1,000 values with an author, inserted in one call or one each, and saved. `pairing(count:)`: relate, fetch and replace from either side of a pair. `linking(count:)`: relate, save, fetch, replace, and delete with and without relationships, in memory with 100, 10,000 and 100,000 of them, which should cost the same. `listing(size:)`: `@References` of 10, 1,000 and 10,000 values, per value: add, save, fetch and count, the lists of many owners read one at a time and together, an owner fetched with its list, and items fetched with and without their owners. `ruling(size:)`: delete a value with 100, 1,000 and 10,000 it cascades to, per value, which should grow far slower than their number, and take out one that many share. `selecting(count:)`: predicates through a relationship, and counts of them, among 1,000 and 20,000 notes, before and after their indexes.
-- `ReadingGrid.swift`: Every kind of fetch, 24 conditions in 5 shapes, with no index, another's and its own, with and without drafts. Each is read every way SQLite can: the table, each index, and each way its condition can be written. `everyWayFindsTheSame` runs with every test, on 400 notes, and compares what each way finds. `theQuickestWayIsChosen`, with `BENCHMARK=1`, times them on 20,000 notes, and those that read no relationship on 20,000 of 1.5 KB, and prints each fetch that takes half as long again as the quickest way and 0.1 ms more. It takes about four and a half minutes on Linux, and fails on no time.
+- `ReferenceBenchmarks.swift`: What a `@Reference` and a `@References` cost. `holdingReferences`: insert, fetch by id and list, per value, of a type with none, one, one with `from:`, and three. `insertingLinked(isTogether:)`: 1,000 values with an author, inserted in one call or one each, and saved. `pairing(count:)`: relate, fetch and replace from either side of a pair. `linking(count:)`: relate, save, fetch, replace, and delete with and without references, in memory with 100, 10,000 and 100,000 of them, which should cost the same. `listing(size:)`: `@References` of 10, 1,000 and 10,000 values, per value: add, save, fetch and count, the lists of many owners read one at a time and together, an owner fetched with its list, and items fetched with and without their owners. `ruling(size:)`: delete a value with 100, 1,000 and 10,000 it cascades to, per value, which should grow far slower than their number, and take out one that many share. `selecting(count:)`: predicates through a reference, and counts of them, among 1,000 and 20,000 notes, before and after their indexes.
+- `ReadingGrid.swift`: Every kind of fetch, 24 conditions in 5 shapes, with no index, another's and its own, with and without drafts. Each is read every way SQLite can: the table, each index, and each way its condition can be written. `everyWayFindsTheSame` runs with every test, on 400 notes, and compares what each way finds. `theQuickestWayIsChosen`, with `BENCHMARK=1`, times them on 20,000 notes, and those that read no reference on 20,000 of 1.5 KB, and prints each fetch that takes half as long again as the quickest way and 0.1 ms more. It takes about four and a half minutes on Linux, and fails on no time.
 - `Benchmarking.swift`: `Benchmark`: the reference, recording, and the comparison.
 
 ## Scenarios
@@ -100,7 +100,7 @@ Each scenario plays a story with a `TestServer` and one or more `TestDevice`s.
 change feed with sequence tokens, and an idempotency key kept for each save. A scenario can make it write as another device or
 app version, refuse a save, act in the middle of a sync (`whileFetching`, `whileSending`), send small pages, and fail at random
 (`faults`, the same each time for a seed). It keeps the files of assets, sends them back with every value, one at a time or not at all
-(`files`), and fails a scenario when a value names a file it was never sent. `ColumnServer` keeps the same service's relationships as columns.
+(`files`), and fails a scenario when a value names a file it was never sent. `ColumnServer` keeps the same service's references as columns.
 
 A device holds a `Database` in memory or on a file, opened with that server, and the context the app edits in. Its operations are
 what an app does: `insert`, `edit`, `delete`, the drafting forms `draft`, `draftEdit`, `save`, and `sync`, `learn` and
@@ -215,8 +215,8 @@ base branch as `Scenario <name>`. A test with arguments keeps one entry per argu
 - `linksSurviveARelaunch`: on a file.
 - `onePassportGivenToTwoPeopleGoesToTheLast`: a `LinkedPerson` and a `LinkedPassport` pair with `from:`, linked from either side. Both sides show the same everywhere, and deleting the winner leaves none.
 - `devicesPairingAtRandomConverge(seed:)`: three devices pair, part, delete and sync at random from either side, then agree.
-- `aRelationshipMergesInALaunchThatMadeNone`: one removed here and made again elsewhere, in a launch that has changed no relationship.
-- `predicatesSelectWhatFetchesShow(seed:)`: three devices change and sync at random, and every predicate through a relationship, `||` included, selects what its fetch shows, saved or not.
+- `aReferenceMergesInALaunchThatMadeNone`: one removed here and made again elsewhere, in a launch that has changed no reference.
+- `predicatesSelectWhatFetchesShow(seed:)`: three devices change and sync at random, and every predicate through a reference, `||` included, selects what its fetch shows, saved or not.
 - `devicesLinkingAtRandomConverge(seed:)`: three devices link, clear, delete and sync at random, then agree.
 
 ### Linking lists (`LinkedShelf` and `LinkedFilm`, one to many, and `LinkedFilm` and `LinkedGenre`, many to many, through `@References`)
@@ -234,9 +234,9 @@ base branch as `Scenario <name>`. A test with arguments keeps one entry per argu
 - `aBookGivenToADeletedAuthorStays(phoneFirst:)`: written elsewhere meanwhile, it stays with no author.
 - `aBookMovedElsewhereGoesWithItsDeletion(phoneFirst:)`: the rule deleted the book itself, whichever device syncs first.
 - `aBookMovedBeforeTheDeletionStays`: the move had arrived, so the author no longer had it.
-- `aTagUsedWhileItWasAnOrphanGoes(phoneFirst:)`: and leaves no relationship to nothing.
+- `aTagUsedWhileItWasAnOrphanGoes(phoneFirst:)`: and leaves no reference to nothing.
 - `aBookEditedElsewhereWaitsForTheApp(phoneFirst:)`: an edit against a rule's deletion waits as any does.
-- `anAuthorKeptHasTheirBooks(phoneFirst:isKept:)`: a deletion in doubt gives the relationships back if the app keeps the author, and not one it took away before.
+- `anAuthorKeptHasTheirBooks(phoneFirst:isKept:)`: a deletion in doubt gives the references back if the app keeps the author, and not one it took away before.
 - `aBookGivenAwayMeanwhileDoesNotComeBack(phoneFirst:)`: it stays with its new author.
 - `devicesDeletingAtRandomConverge(seed:isReliable:)`: three devices relate, move, edit, delete, resolve and sync at random, then agree, also over a network that fails, in small pages, with apps that quit.
 
@@ -245,7 +245,7 @@ base branch as `Scenario <name>`. A test with arguments keeps one entry per argu
 - `whatIsSavedDuringASyncGoesWithIt`
 - `aConflictIsMergedWithinOneSync`
 - `answersLostWithTheAppCountOnce`
-- `aBookDeletedBeforeItsAnswerTakesItsRelationships`
+- `aBookDeletedBeforeItsAnswerTakesItsReferences`
 - `aServerThatLostItsDataIsFilledAgain`
 - `devicesSyncingAtOnceCountEveryLike`: four devices on files, each in a task of its own.
 - `anAppThatNeverWaitsForItsSyncsLosesNothing`: an app that edits without a pause while its syncs run.
@@ -312,7 +312,7 @@ base branch as `Scenario <name>`. A test with arguments keeps one entry per argu
 
 ### At volume (1,000 values, on files)
 - `aThousandNotesReachASecondDeviceOnFiles`: one save, upload and download of 1,000 notes.
-- `aThousandLinkedFilmsReachASecondDeviceOnFiles`: 1,000 films with 3,000 relationships, inserted in one call.
+- `aThousandLinkedFilmsReachASecondDeviceOnFiles`: 1,000 films with 3,000 references, inserted in one call.
 - `theFirstPageAfterAThousandWaitingMergesShowsThemMerged`: 1,000 merges waiting on a type not used yet, settled in memory by the first page and on disk by the next save or sync.
 
 ### Converging (seeded random operations, then settling until quiet)
@@ -354,15 +354,15 @@ later or in reverse, relaunch, a newer app saving a field this one lacks), then 
 - `CheckedRowsTests`: What a save or a sync keeps of whether a type reads each stored value, so that a count leaves out the others and decodes nothing.
 - `OtherProcessTests`: One file opened twice, as an app and its extension do. Each is told exactly what the other saved, also when saves cross, more were made than the file keeps, or random ones of both mix.
 - `SaveObservationTests`: Who is told of a save, a sync and a rollback, in every context: what reads a value that changed, and no other. Random changes in three contexts and from a server check that no read of any kind misses one.
-- `EditObservationTests`: Who is told of what before any save, in that context: of an edit, only what read the value by its id or through a relationship, and of a value or relationship more or less, lists and counts too. Also `hasChanges`, a save that fails and a rollback.
+- `EditObservationTests`: Who is told of what before any save, in that context: of an edit, only what read the value by its id or through a reference, and of a value or reference more or less, lists and counts too. Also `hasChanges`, a save that fails and a rollback.
 - `ViewTests`: On macOS, SwiftUI views and a property wrapper that read the main context from the environment.
-- `RecordTests`, in `DatabaseUITests`: On macOS, `@Record` in real views: what it shows, also of its relationships, writes and ignores.
-- `DeleteRuleTests`: `deleteRule:`: each rule, what keeps a value, moves within a save, rings, values never saved, types a launch has not used, relationships older than `from:`, what `.cascade` needs, values deleted and inserted again before a save, and random changes against a model.
-- `ReferenceTests`: `@Reference`: which value a relationship belongs to, its id, relating, replacing, removing, deletions, ids of every kind, both sides of a pair with `from:`, misuse, and random changes against a model.
-- `ReferencesTests`: `@References`: order, removing, one to many and many to many from both sides, counting, reading many values' relationships together, competing relationships, those older than `from:`, a relaunch, a long list, many threads, and random changes against a model.
-- `IncludingTests`: `including:`, on a fetch by id, of a list and of a relationship: what each named property reads, drafts and saved values, both sides, what is left out, and equality.
-- `LiveTests`: The live values behind `@Record`: what their relationships read, at any depth, whom each reading is told of, and what they do not keep.
-- `RelatedPredicateTests`: predicates that read through `@Reference` and `@References`, each against the same test in Swift over the context's own fetches: ids of every kind, both sides, several relationships deep, drafts, waiting merges, pages read in either direction, the indexes they ask for, and what is refused.
+- `RecordTests`, in `DatabaseUITests`: On macOS, `@Record` in real views: what it shows, also of its references, writes and ignores.
+- `DeleteRuleTests`: `deleteRule:`: each rule, what keeps a value, moves within a save, rings, values never saved, types a launch has not used, references older than `from:`, what `.cascade` needs, values deleted and inserted again before a save, and random changes against a model.
+- `ReferenceTests`: `@Reference`: which value a reference belongs to, its id, relating, replacing, removing, deletions, ids of every kind, both sides of a pair with `from:`, misuse, and random changes against a model.
+- `ReferencesTests`: `@References`: order, removing, one to many and many to many from both sides, counting, reading many values' references together, competing references, those older than `from:`, a relaunch, a long list, many threads, and random changes against a model.
+- `IncludingTests`: `including:`, on a fetch by id, of a list and of a reference: what each named property reads, drafts and saved values, both sides, what is left out, and equality.
+- `LiveTests`: The live values behind `@Record`: what their references read, at any depth, whom each reading is told of, and what they do not keep.
+- `RelatedPredicateTests`: predicates that read through `@Reference` and `@References`, each against the same test in Swift over the context's own fetches: ids of every kind, both sides, several references deep, drafts, waiting merges, pages read in either direction, the indexes they ask for, and what is refused.
 - `RefreshTests`: `Context.refresh()`, the merge behind it: each of its rules, held copies, and random refreshes.
 - `RowTests`: `Row` built from a value, its id, and its sync states.
 - `SaveTests`: `Context.save()`: merging drafts in one transaction, tombstones, waiting merges, and saves that write nothing.
@@ -371,7 +371,7 @@ later or in reverse, relaunch, a newer app saving a field this one lacks), then 
 - `StreamingSaveTests`: A server's batch that fails and is saved again, with its token, and many contexts saving at once.
 - `UsageTests`: The public surface alone, through a plain `import Database`, as an app uses it.
 - `SyncTests`: Downloads, merges waiting on a type, uploads and confirmations, in a server's batches.
-- `UploadTests`: The changes a server is given to save, of values and relationships.
-- `ServerScenarios`, in `Scenarios`: Databases syncing through a `SyncableServer`, one that keeps relationships as records and one
+- `UploadTests`: The changes a server is given to save, of values and references.
+- `ServerScenarios`, in `Scenarios`: Databases syncing through a `SyncableServer`, one that keeps references as records and one
   that keeps them as columns, written with the public surface alone, one story at a time and at random over a network that fails.
 - `UUIDTests`: Reading and writing a `UUID`'s text, against Foundation.

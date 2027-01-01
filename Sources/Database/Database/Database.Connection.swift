@@ -40,7 +40,7 @@ extension Database {
         var stamped: [String: UUID] = [:]
         /// On a context's drafts, the values a `.deleteOrphans` property let go of, unless the app inserted or related them since. A save
         /// deletes each that nothing refers to: see ``Context/deleteOrphans(drafts:)``. Emptied with the drafts.
-        var released: Set<Relationship.End> = []
+        var released: Set<Reference.End> = []
         /// On a context's drafts, each list and count fetched, which follows the edits made since: see ``Context/Followed``.
         var followed: [Context.Query: any Context.Followed] = [:]
         /// On a context's drafts, what it followed until there was too much, whose readers the next edit tells.
@@ -51,7 +51,7 @@ extension Database {
         /// On a context's drafts, the container's `data_version` when each table's rows were last settled, so a list
         /// fetch settles again only after the container commits.
         var checked: [String: Int64] = [:]
-        /// As ``checked``, for a count or a predicate through a relationship, which has what the type cannot read settled as no value too.
+        /// As ``checked``, for a count or a predicate through a reference, which has what the type cannot read settled as no value too.
         var hiding: [String: Int64] = [:]
         /// On a context's drafts, the names of the indexes fetches built on each table of the container, read once after it commits:
         /// see ``Context/builtIndexes(on:drafts:)``.
@@ -175,7 +175,7 @@ extension Database.Connection {
         }
     }
 
-    /// Binds text as TEXT, whatever it spells, or NULL for nil: an id as a relationship holds it, or a name.
+    /// Binds text as TEXT, whatever it spells, or NULL for nil: an id as a reference holds it, or a name.
     func bind(text: String?, to statement: OpaquePointer, at index: Int32) throws {
         try check(text.map { (text: String) -> Int32 in sqlite3_bind_text(statement, index, text, Int32(text.utf8.count), Self.transient) } ?? sqlite3_bind_null(statement, index))
     }

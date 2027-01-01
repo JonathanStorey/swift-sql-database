@@ -10,7 +10,7 @@ import Testing
 import Versioning
 
 /// Predicates that read through `@Reference` and `@References`, each against the same test written with the context's own fetch of
-/// the relationship, over ids of every kind, both sides, drafts, and what a server sends.
+/// the reference, over ids of every kind, both sides, drafts, and what a server sends.
 @Suite struct RelatedPredicateTests {
     struct Address: Codable, Equatable, Sendable {
         var city: String
@@ -79,7 +79,7 @@ import Versioning
 
     static let names: [String] = ["Ann", "Bo", "café", "cafe\u{301}", "Zoë", ""]
 
-    /// A library whose relationships are drawn at random, saved, with some then changed in drafts when `isDrafted`.
+    /// A library whose references are drawn at random, saved, with some then changed in drafts when `isDrafted`.
     static func library(isDrafted: Bool, seed: UInt64 = 7) throws -> Database {
         let database: Database = try Database()
         let context: Database.Context = database.mainContext
@@ -165,20 +165,20 @@ import Versioning
         }
     }
 
-    /// A relationship under an id that no relationship has, as only a server can write, is none, however it is read.
-    @Test func aRelationshipUnderAnotherIDIsNone() throws {
+    /// A reference under an id that no reference has, as only a server can write, is none, however it is read.
+    @Test func aReferenceUnderAnotherIDIsNone() throws {
         let database: Database = try Database()
         let context: Database.Context = database.mainContext
         let book: Book = Book(title: "Emma", pages: 1)
         context.insert(book)
         context.insert(Tag(id: "a", name: "A"))
         try context.save()
-        let relationship: Database.Relationship = Database.Relationship(
+        let reference: Database.Reference = Database.Reference(
             source: .init(type: Database.tableName(for: Book.self), id: book.id.uuidString), property: "tags", target: .init(type: Database.tableName(for: Tag.self), id: "a"))
-        let json: String = String(decoding: try JSONEncoder().encode(relationship), as: UTF8.self)
-        for (id, count): (String, Int) in [("not-a-uuid", 0), ("sixteen-letters!", 0), (relationship.id.uuidString, 1)] {
+        let json: String = String(decoding: try JSONEncoder().encode(reference), as: UTF8.self)
+        for (id, count): (String, Int) in [("not-a-uuid", 0), ("sixteen-letters!", 0), (reference.id.uuidString, 1)] {
             var batch: Database.Batch = Database.Batch()
-            batch.insert(json: json, type: Database.Relationship.table, id: id, tag: Data([1]))
+            batch.insert(json: json, type: Database.Reference.table, id: id, tag: Data([1]))
             try database.save(batch)
             let tags: [Tag] = context.fetch(book.tags)
             let counted: Int = context.fetchCount(book.tags)
@@ -228,9 +228,9 @@ import Versioning
         try Self.check(#Predicate<Author> { $0.books.allSatisfy { some.contains($0.id) } }, in: context) { context.fetch($0.books).allSatisfy { some.contains($0.id) } }
     }
 
-    /// Relationships as a server can leave them before a save settles them: two of a side that refers to one value, where only the
+    /// References as a server can leave them before a save settles them: two of a side that refers to one value, where only the
     /// newest counts though its value has not arrived, and one pair related from both sides.
-    @Test func unsettledRelationships() throws {
+    @Test func unsettledReferences() throws {
         let database: Database = try Database()
         let context: Database.Context = database.mainContext
         let books: [Book] = (0..<4).map { Book(title: "\($0)", pages: $0) }
@@ -240,7 +240,7 @@ import Versioning
         // Drafts are tested one by one, so only saved values are listed.
         try context.save()
         func relate(_ source: (type: String, id: String), _ property: String, _ target: (type: String, id: String), added: Double) {
-            context.insert(Database.Relationship(source: .init(type: source.type, id: source.id), property: property, target: .init(type: target.type, id: target.id), timestamp: try! Timestamp(Date(timeIntervalSinceReferenceDate: added))))
+            context.insert(Database.Reference(source: .init(type: source.type, id: source.id), property: property, target: .init(type: target.type, id: target.id), timestamp: try! Timestamp(Date(timeIntervalSinceReferenceDate: added))))
         }
         let (book, author, tag): (String, String, String) = (Database.tableName(for: Book.self), Database.tableName(for: Author.self), Database.tableName(for: Tag.self))
         // The missing author's id sorts before and after the other's, and is the older and the newer.
@@ -269,7 +269,7 @@ import Versioning
             #expect(context.fetch(Book.self, where: #Predicate { ids.contains($0.id) }).count == 1)
             #expect(context.fetch(Author.self, where: #Predicate { $0.books.contains { $0.id == id } }).count <= 1)
         }
-        // Beside an id each relationship is tested alone, and one in a relationship's own test leaves its list.
+        // Beside an id each reference is tested alone, and one in a reference's own test leaves its list.
         #expect(try PredicateSQL(#Predicate<Author> { $0.id == 1 && $0.books.count > 2 }, on: Database.Connection.document).choices.isEmpty)
         #expect(try PredicateSQL(#Predicate<Author> { $0.books.contains { $0.id == id } }, on: Database.Connection.document).choices.count == 1)
         #expect(!database.indexes.withLock { (requests: inout Database.IndexRequests) -> Bool in requests.asked.keys.contains { $0.contains("'$.id'") } })
@@ -349,14 +349,14 @@ import Versioning
             try Self.check(#Predicate<Author> { $0.books.count > 2 }, in: context) { context.fetch($0.books).count > 2 }
             try Self.check(#Predicate<Author> { $0.books.isEmpty }, in: context) { context.fetch($0.books).isEmpty }
             try Self.check(#Predicate<Book> { $0.tags.contains { $0.rank > 2 && $0.rank < 5 } }, in: context) { try tags($0).contains { $0.rank > 2 && $0.rank < 5 } }
-            // Tests that also read the value the relationship is of.
+            // Tests that also read the value the reference is of.
             try Self.check(#Predicate<Book> { book in book.tags.contains { $0.name == book.title } }, in: context) { book in try tags(book).contains { $0.name == book.title } }
             try Self.check(#Predicate<Book> { book in book.tags.allSatisfy { $0.rank < book.pages } }, in: context) { book in try tags(book).allSatisfy { $0.rank < book.pages } }
             try Self.check(#Predicate<Book> { book in book.words.contains { word in book.tags.contains { $0.name == word } } }, in: context) { book in try book.words.contains { word in try tags(book).contains { $0.name == word } } }
             try Self.check(#Predicate<Author> { author in author.books.contains { book in book.tags.contains { $0.rank * 5 > author.age && $0.rank < book.pages } } }, in: context) { author in
                 try context.fetch(author.books).contains { book in try tags(book).contains { $0.rank * 5 > author.age && $0.rank < book.pages } }
             }
-            // From the side with `from:`, which the relationship ends at.
+            // From the side with `from:`, which the reference ends at.
             try Self.check(#Predicate<Book> { $0.shelf?.name == "Bo" }, in: context) { context.fetch($0.shelf)?.name == "Bo" }
             let shelf: Shelf = Shelf(id: .max - 1, name: "")
             try Self.check(#Predicate<Book> { $0.shelf == shelf }, in: context) { context.fetch($0.shelf)?.id == shelf.id }
@@ -427,7 +427,7 @@ import Versioning
         #expect(isWalking())
     }
 
-    /// The second fetch through a relationship asks for an index on what it tests of the other type, and the next save makes it.
+    /// The second fetch through a reference asks for an index on what it tests of the other type, and the next save makes it.
     @Test func otherTypeIsIndexed() throws {
         let database: Database = try Self.library(isDrafted: false)
         let context: Database.Context = database.mainContext
@@ -508,7 +508,7 @@ import Versioning
         }
     }
 
-    /// Before any relationship, or any value of the other type, is saved.
+    /// Before any reference, or any value of the other type, is saved.
     @Test func nothingThere() throws {
         let database: Database = try Database()
         let context: Database.Context = database.mainContext

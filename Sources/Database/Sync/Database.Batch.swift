@@ -14,7 +14,7 @@ extension Database {
             /// The server's version of a value, as JSONB, its deletion for nil, or why it cannot be read, with the files that came with it.
             case download(Result<Data?, Failure>, type: String, id: String, tag: Data, assets: [String: URL] = [:])
             case answer(Upload.Answer, upload: Upload)
-            case replacement(targets: [Relationship.End], property: String, source: Relationship.End, timestamp: Timestamp, tag: Data)
+            case replacement(targets: [Reference.End], property: String, source: Reference.End, timestamp: Timestamp, tag: Data)
             /// Forgets the tag of one value, or for nil of every value, and the token.
             case removal((type: String, id: String)?)
         }
@@ -46,37 +46,37 @@ extension Database {
             changes.append(.download(isValue ? .success(theirs) : .failure(.invalidData), type: type, id: id, tag: tag, assets: assets))
         }
 
-        /// Adds a relationship that the server stores as a record.
+        /// Adds a reference that the server stores as a record.
         ///
-        ///     let author: Database.Relationship = Database.Relationship(source: book, property: "author", target: ann, timestamp: timestamp)
+        ///     let author: Database.Reference = Database.Reference(source: book, property: "author", target: ann, timestamp: timestamp)
         ///     batch.insert(author, tag: etag)
         ///
-        /// If your server stores the JSON of the relationship, you can use ``insert(json:type:id:tag:assets:)`` instead. If it stores
-        /// relationships as columns, use ``insert(_:replacing:of:timestamp:tag:)``.
-        public mutating func insert(_ relationship: Relationship, tag: Data) {
-            let theirs: Data? = try? JSONBEncoder().encode(relationship)
-            changes.append(.download(theirs == nil ? .failure(.invalidData) : .success(theirs), type: Relationship.table, id: relationship.id.uuidString, tag: tag))
+        /// If your server stores the JSON of the reference, you can use ``insert(json:type:id:tag:assets:)`` instead. If it stores
+        /// references as columns, use ``insert(_:replacing:of:timestamp:tag:)``.
+        public mutating func insert(_ reference: Reference, tag: Data) {
+            let theirs: Data? = try? JSONBEncoder().encode(reference)
+            changes.append(.download(theirs == nil ? .failure(.invalidData) : .success(theirs), type: Reference.table, id: reference.id.uuidString, tag: tag))
         }
 
-        /// Replaces everything that a property refers to, for a server that stores relationships as columns such as `author_id`.
+        /// Replaces everything that a property refers to, for a server that stores references as columns such as `author_id`.
         ///
-        ///     let book: Database.Relationship.End = .init(type: "Book", id: row.id)
+        ///     let book: Database.Reference.End = .init(type: "Book", id: row.id)
         ///     batch.insert(
         ///         [.init(type: "Author", id: row.authorID)],
         ///         replacing: "author", of: book, timestamp: row.timestamp, tag: row.etag
         ///     )
         ///
-        /// Call this for every relationship of each value you download, including empty ones. Relationships created on this device that
+        /// Call this for every reference property of each value you download, including empty ones. References created on this device that
         /// haven't been uploaded yet are kept.
         ///
         /// - Parameters:
         ///   - targets: The related values, in order. Pass an empty array if there are none.
-        ///   - property: The name of the property. When both types have a property for the relationship, use the one without `from:`.
+        ///   - property: The name of the property. When both types have a property for the reference, use the one without `from:`.
         ///   - source: The value that the property belongs to.
-        ///   - timestamp: The latest ``Relationship/timestamp`` uploaded for this property. Store it as a UUID or as text, because a rounded
-        ///     date loses the order of relationships.
+        ///   - timestamp: The latest ``Reference/timestamp`` uploaded for this property. Store it as a UUID or as text, because a rounded
+        ///     date loses the order of references.
         ///   - tag: The server's identifier for this version, or empty data if it has none.
-        public mutating func insert(_ targets: [Relationship.End], replacing property: String, of source: Relationship.End, timestamp: Timestamp, tag: Data) {
+        public mutating func insert(_ targets: [Reference.End], replacing property: String, of source: Reference.End, timestamp: Timestamp, tag: Data) {
             changes.append(.replacement(targets: targets, property: property, source: source, timestamp: timestamp, tag: tag))
         }
 

@@ -19,7 +19,7 @@ protocol SQLExpression {
     var conjunction: (lhs: Any, rhs: Any)? { get }
     /// The sides of an `||`, each of which an index can serve there.
     var disjunction: (lhs: Any, rhs: Any)? { get }
-    /// The sides of a `??`, which a comparison with a constant takes apart when the left is reached through a relationship.
+    /// The sides of a `??`, which a comparison with a constant takes apart when the left is reached through a reference.
     var coalesced: (base: any SQLExpression, fallback: any SQLExpression)? { get }
     /// What this counts, when it is a `count`.
     var counted: Any? { get }
@@ -32,10 +32,10 @@ protocol SQLExpression {
     var constant: PredicateSQL.Constant? { get }
     /// The id of the constant this is, when it is a whole value, as rows keep it.
     var id: Database.Row.ID? { get }
-    /// Whether this is an optional chain, such as `$0.author?.name`, which can pass through a relationship.
+    /// Whether this is an optional chain, such as `$0.author?.name`, which can pass through a reference.
     var isChain: Bool { get }
     /// As ``PredicateSQL/holding(_:as:for:unwrapping:where:)``, for what this chains from, with what it reads there given to `test`.
-    /// Nil when it chains from no relationship.
+    /// Nil when it chains from no reference.
     func holding(in query: inout PredicateSQL, for purpose: PredicateSQL.Purpose, where test: (inout PredicateSQL, any SQLExpression, String) throws -> [String]) throws -> String?
 }
 
@@ -246,7 +246,7 @@ extension PredicateExpressions.KeyPath: SQLExpression {
 extension PredicateExpressions.OptionalFlatMap: SQLExpression {
     /// Gives the transform's variable the value `wrapped` wraps, read through the same JSON, and returns what `wrapped` reads.
     private func unwrap(_ wrapped: Any, in query: inout PredicateSQL) -> PredicateSQL.Read? {
-        // A relationship's value is in no JSON of this one.
+        // A reference's value is in no JSON of this one.
         guard let wrapped = query.read(wrapped), let scope = query.scopes[wrapped.variable], (try? query.relation(wrapped)) == nil else { return nil }
         /// `keyPath`, from a value of `type`, from the optional that holds one.
         func chained<Value>(_ keyPath: AnyKeyPath, on type: Value.Type) -> AnyKeyPath? {
@@ -491,7 +491,7 @@ extension PredicateExpressions.Negation: SQLExpression {
 
 extension PredicateExpressions.NilCoalesce: SQLExpression {
     func sql(in query: inout PredicateSQL) throws -> String {
-        // `if let` in a predicate is `?? false`: `== true` then, which finds what a relationship holds once and not for each value.
+        // `if let` in a predicate is `?? false`: `== true` then, which finds what a reference holds once and not for each value.
         if let lhs = lhs as? any SQLExpression, lhs.isChain, case .bool(let fallback)? = (rhs as? any SQLExpression)?.constant?.json,
            let equal: String = try query.relatedEquality(lhs, PredicateExpressions.Value(!fallback), of: Bool?.self) {
             return fallback ? "(NOT \(equal))" : equal

@@ -2,7 +2,7 @@
 import Foundation
 import Testing
 
-/// `fetch(_:live:)`, behind `@Record`: values whose relationships read what they refer to now. On the main thread, as views are.
+/// `fetch(_:live:)`, behind `@Record`: values whose references read what they refer to now. On the main thread, as views are.
 @MainActor @Suite struct LiveTests {
     typealias Author = ReferencesTests.Author
     typealias Book = ReferencesTests.Book
@@ -45,7 +45,7 @@ import Testing
         #expect(tags.allSatisfy { (tag: Tag) -> Bool in tag.books.map(\.title) == ["Emma"] })
     }
 
-    /// The same copy, as a relationship changes. What it stores stays as fetched.
+    /// The same copy, as a reference changes. What it stores stays as fetched.
     @Test func followsEachChange() throws {
         let live: Book = try live()
         context.insert(Author(id: 1, name: "Ann B"))
@@ -118,9 +118,9 @@ import Testing
     @Test(arguments: [false, true]) func readsAndRelatesAtAPlace(isSaved: Bool) throws {
         if isSaved { try context.save() }
         let live: Book = try live()
-        let place: Database.Relationship.Place = try #require(Database.Relationship.place { () -> Author? in live.author })
+        let place: Database.Reference.Place = try #require(Database.Reference.place { () -> Author? in live.author })
         // The same one from any copy of the book, whatever it refers to now.
-        let named: Database.Relationship.Place = try #require(Database.Relationship.place { () -> Author? in book.author })
+        let named: Database.Reference.Place = try #require(Database.Reference.place { () -> Author? in book.author })
         #expect(place.id == named.id && place.side == named.side)
         func author() -> Author? { context.fetch(at: place) }
         #expect(author()?.name == "Ann" && author()?.books.first?.tags.count == 2)
@@ -137,14 +137,14 @@ import Testing
         context.delete(Book.self, id: book.id)
         context.insert(Author(id: 3), at: place)
         #expect(author() == nil && context.fetch(Author.self, id: 3) == nil && context.fetch(Book.self, id: book.id) == nil)
-        let unknown: Database.Relationship.Place? = Database.Relationship.place { () -> Author? in Book(title: "New").author }
+        let unknown: Database.Reference.Place? = Database.Reference.place { () -> Author? in Book(title: "New").author }
         #expect(unknown == nil)
     }
 
     /// A parent that only names the author for its child is not told of it, and the child is.
     @Test func namingAPlaceReadsNothing() throws {
         let live: Book = try live()
-        let place: Database.Relationship.Place = try #require(Database.Relationship.place { () -> Author? in live.author })
+        let place: Database.Reference.Place = try #require(Database.Reference.place { () -> Author? in live.author })
         // Nor is one that only asks whether there is one, until there is another or none.
         func isAskerTold(by change: () -> Void) throws -> Bool {
             let watch: Watch = try Watch { _ = context.fetch(at: place, isFollowed: false) as Author? }
@@ -156,7 +156,7 @@ import Testing
         #expect(try isAskerTold { context.delete(Author.self, id: 3) })
         #expect(try isAskerTold { context.insert(Author(id: 1, name: "Ann"), at: place) })
         func told(by change: () -> Void) throws -> [Bool] {
-            let parent: Watch = try Watch { _ = Database.Relationship.place { () -> Author? in live.author } }
+            let parent: Watch = try Watch { _ = Database.Reference.place { () -> Author? in live.author } }
             let child: Watch = try Watch { _ = context.fetch(at: place) as Author? }
             change()
             return [parent.isTold, child.isTold]

@@ -30,7 +30,7 @@ import Versioning
 ///   `Date`s and `UUID`s), and a constant list's `contains(_:)`.
 /// - `String`'s `contains(_:)`, `starts(with:)` and, on Apple platforms, `localizedStandardContains(_:)`, through the
 ///   SQL functions of the same names that ``register(on:)`` adds.
-/// - relationships, any number deep: ``Reference``'s value through `?.`, as `$0.author?.name == "Ann"`, and against `nil`, and
+/// - references, any number deep: ``Reference``'s value through `?.`, as `$0.author?.name == "Ann"`, and against `nil`, and
 ///   ``References``' `contains(where:)`, `allSatisfy(_:)`, `count` and `isEmpty`, each as the context's own fetch of them reads.
 ///   A whole value on the other side of one, as in `$0.author == ann` or `$0.tags.contains(tag)`, is compared by its id alone.
 ///
@@ -50,7 +50,7 @@ struct PredicateSQL {
     var arguments: [any Sendable] = []
     /// The predicate's input type, such as `Note`, which each error names.
     private let input: Any.Type
-    /// The types the context knows, the input's and all it refers to among them, whose relationships the predicate can read.
+    /// The types the context knows, the input's and all it refers to among them, whose references the predicate can read.
     let types: [String: Database.Schema]
     /// Where each variable's value is.
     var scopes: [PredicateExpressions.VariableID: Scope] = [:]
@@ -78,30 +78,30 @@ struct PredicateSQL {
     /// For an `||` with ``alternatives``, how `condition` spells it, to search their indexes, and how it is spelled to test each value
     /// read some other way instead: see ``Database/Context/way(through:where:orderedBy:limit:isCount:drafts:)``.
     private var page: (searched: String, walked: String)? = nil
-    /// The table of each type the predicate reads through a relationship, once for each test it makes of it, with the columns of the index that
+    /// The table of each type the predicate reads through a reference, once for each test it makes of it, with the columns of the index that
     /// serves the test.
     var related: [(table: String, columns: [String])] = []
     /// Whether it tests which of two texts comes first. Beside an accent stored as a scalar of its own, Swift's `<` contradicts itself, so only
     /// SQL tells what it selects: see ``Swift/String/compareComposed(_:_:)``.
     var ordersText: Bool = false
-    /// The queries for the related values that meet a test, each of their ids as a relationship holds them, which `condition` reads as
+    /// The queries for the related values that meet a test, each of their ids as a reference holds them, which `condition` reads as
     /// `found0` and on. A query names each once, however many times it spells the condition.
     var found: [String] = []
-    /// The relationships it reads, each with its other side, by the name ``shown(_:)`` a query gives the pairs of each.
-    private(set) var links: [String: (side: Database.Relationship.Side, inverse: Database.Relationship.Side?)] = [:]
-    /// Each test of the predicate's own relationships, as `condition` spells it, which lists every value that meets it first, with that
+    /// The references it reads, each with its other side, by the name ``shown(_:)`` a query gives the pairs of each.
+    private(set) var links: [String: (side: Database.Reference.Side, inverse: Database.Reference.Side?)] = [:]
+    /// Each test of the predicate's own references, as `condition` spells it, which lists every value that meets it first, with that
     /// list's query, and as it can be spelled instead, to test each value a query comes to: see
-    /// ``Database/Context/way(through:where:orderedBy:limit:isCount:drafts:)``. One `isWhole` lists from every relationship of the property, as
+    /// ``Database/Context/way(through:where:orderedBy:limit:isCount:drafts:)``. One `isWhole` lists from every reference of the property, as
     /// nothing says which could meet it.
     var choices: [(listed: String, list: String, tested: String, isWhole: Bool)] = []
-    /// The variable whose stored values an index can keep: the predicate's own, or inside a relationship's test the related
+    /// The variable whose stored values an index can keep: the predicate's own, or inside a reference's test the related
     /// value's. Nil without a predicate.
     var variable: PredicateExpressions.VariableID?
-    /// Whether what is being written is a relationship's test, a subquery of its own.
+    /// Whether what is being written is a reference's test, a subquery of its own.
     var isRelated: Bool = false
     /// Whether the query is sorted and limited: see ``init(_:on:isPage:)``.
     private var isPage: Bool = false
-    /// The outermost ``Scope/level`` read so far, by which a relationship's test learns whether it reads more than the related value.
+    /// The outermost ``Scope/level`` read so far, by which a reference's test learns whether it reads more than the related value.
     var reach: Int = .max
     /// The last test written of a value's own id.
     var idTest: String? = nil
@@ -145,8 +145,8 @@ struct PredicateSQL {
             level: 0
         )
         condition = try terms(of: expression).joined(separator: " AND ")
-        // Where few values are left to test, testing each costs less than listing all that meet a test of a relationship. An equality
-        // may leave many, so there it is only so against a list read from every relationship.
+        // Where few values are left to test, testing each costs less than listing all that meet a test of a reference. An equality
+        // may leave many, so there it is only so against a list read from every reference.
         let isEach: [Bool] = choices.map { (choice: (listed: String, list: String, tested: String, isWhole: Bool)) -> Bool in isByID || choice.isWhole && !equalities.isEmpty }
         for (choice, isEach): ((listed: String, list: String, tested: String, isWhole: Bool), Bool) in zip(choices, isEach) where isEach {
             condition = condition.replacingOccurrences(of: choice.listed, with: choice.tested)
@@ -171,7 +171,7 @@ extension PredicateSQL {
     /// The one row whose id is bound to `?1`, by whoever steps the query.
     static var id: PredicateSQL { PredicateSQL(condition: "id = ?1") }
 
-    /// The same rows, by testing each value a query comes to for its relationships, rather than listing those that meet the test first.
+    /// The same rows, by testing each value a query comes to for its references, rather than listing those that meet the test first.
     var testingEach: PredicateSQL {
         var query: PredicateSQL = self
         for (listed, _, tested, _): (String, String, String, Bool) in choices { query.condition = query.condition.replacingOccurrences(of: listed, with: tested) }
@@ -188,8 +188,8 @@ extension PredicateSQL {
         return query
     }
 
-    /// The name of the pairs of `side`, whose other side is `inverse`, which a query then has: see ``Database/Relationship/pairs(of:inverse:)``.
-    @discardableResult mutating func join(_ side: Database.Relationship.Side, inverse: Database.Relationship.Side?) -> String {
+    /// The name of the pairs of `side`, whose other side is `inverse`, which a query then has: see ``Database/Reference/pairs(of:inverse:)``.
+    @discardableResult mutating func join(_ side: Database.Reference.Side, inverse: Database.Reference.Side?) -> String {
         links[Self.shown(side)] = (side: side, inverse: inverse)
         return Self.shown(side)
     }
@@ -214,15 +214,15 @@ extension PredicateSQL {
         let prefix: JSONRepresentation.Path
         /// The SQL holding the variable's value: the row's JSONB, or an element `json_each` reads.
         var document: String
-        /// The SQL of the row's id, when the variable is a whole value, whose relationships can be read.
+        /// The SQL of the row's id, when the variable is a whole value, whose references can be read.
         var id: String? = nil
         /// How many subqueries deep the variable is: 0 for the predicate's own.
         let level: Int
     }
 
-    /// A relationship an expression reads: the property and its other side, the table of the type it refers to, and the SQL of the id
+    /// A reference an expression reads: the property and its other side, the table of the type it refers to, and the SQL of the id
     /// of the value it is of, with that value's ``Scope/level``.
-    typealias Relation = (side: Database.Relationship.Side, inverse: Database.Relationship.Side?, target: String, id: String, level: Int)
+    typealias Relation = (side: Database.Reference.Side, inverse: Database.Reference.Side?, target: String, id: String, level: Int)
 
     /// A stored value an expression reads: the variable it starts from, and the key path from that variable's value.
     typealias Read = (variable: PredicateExpressions.VariableID, keyPath: AnyKeyPath)
@@ -355,7 +355,7 @@ extension PredicateSQL {
         guard let read, read.variable == variable, constant?.isConstant ?? true else { return nil }
         let unwrapped: Any.Type = Self.unwrapped(type)
         guard unwrapped != Decimal.self, unwrapped == String.self || !(unwrapped is any TextArray.Type) else { return nil }
-        // An index spells the columns without the name a relationship's query gives the row.
+        // An index spells the columns without the name a reference's query gives the row.
         let value: String? = isRelated
             ? (try? stored(read)).flatMap { (_, path: JSONRepresentation.Path) -> String? in try? self.value(at: path, in: Database.Connection.document) }
             : try? sql(of: read)

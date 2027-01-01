@@ -14,7 +14,7 @@ struct Note: Codable, Identifiable {
     var isDone: Bool = false
 }
 
-let database: Database = try Database(at: URL.documentsDirectory.appending(path: "Notes.db"))
+let database: Database = try Database("Notes")
 let context: Database.Context = database.mainContext
 
 context.insert(Note(title: "Groceries"))
@@ -44,7 +44,7 @@ let open: [Note] = context.fetch(Note.self, where: #Predicate { !$0.isDone }, so
 - **[Working with a context](Documentation/Context.md).** Insert, fetch, count, delete and save. Import in the
   background, offer a Cancel button and handle a failed save.
 - **[SwiftUI](Documentation/SwiftUI.md).** Show and edit values with `@Record` and `@Records`.
-- **[Relationships](Documentation/Relationships.md).** Give a note an author and tags, and choose what a deletion does
+- **[References](Documentation/References.md).** Give a note an author and tags, and choose what a deletion does
   to them.
 - **[Storing files](Documentation/Files.md).** Keep photos, recordings and documents beside your values with `@Asset`.
 - **[Merging changes](Documentation/Merging.md).** See what happens when two people edit the same note, and customize it.
@@ -79,7 +79,7 @@ import DatabaseUI
 import SwiftUI
 
 @main struct NotesApp: App {
-    private let database: Database = try! Database(at: URL.documentsDirectory.appending(path: "Notes.db"))
+    private let database: Database = try! Database("Notes")
 
     var body: some Scene {
         WindowGroup {
@@ -89,7 +89,9 @@ import SwiftUI
 }
 ```
 
-For previews and tests, `Database()` opens an empty database in memory.
+The file is in your app's folder in Application Support, and `database.url` tells you where. To choose another place, such
+as a folder that your app shares with a widget, use `Database(at: url)`. For previews and tests, `Database()` opens an
+empty database in memory.
 
 ### Change a value and save it
 
@@ -120,6 +122,16 @@ struct NoteList: View {
     }
 }
 ```
+
+### Resolve a name that your app also uses
+
+If your app has its own type named `Asset` or `Reference`, put the module's name and two colons before ours:
+
+```swift
+@Database::Asset var photo: URL?
+```
+
+This requires Swift 6.3. A dot, as in `@Database.Asset`, looks inside the `Database` class instead.
 
 ## Requirements
 

@@ -126,7 +126,7 @@ let notes: [Note] = context.fetch(Note.self, where: #Predicate { $0.photo == nil
 
 ## Add several photos to a note
 
-Define a type with one photo, and relate any number of them to the note with [`@References`](Relationships.md):
+Define a type with one photo, and relate any number of them to the note with [`@References`](References.md):
 
 ```swift
 struct Photo: Codable, Identifiable {
@@ -158,8 +158,8 @@ that it hasn't delivered, and clears when the file arrives.
 
 ## Move or back up a database
 
-Files are stored in a folder beside the database, named for it: `Notes.db` keeps its files in `Notes.db.assets`. Move or
-copy the two together.
+Files are stored in a folder beside the database, named for it: `Notes.database` keeps its files in
+`Notes.database.assets`. To find them, read `database.url`. Move or copy the two together.
 
 ## Merge two versions of a file
 

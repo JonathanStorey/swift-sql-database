@@ -85,7 +85,7 @@ import Versioning
         Set(Database.Context(database).fetch(type).map(\.id))
     }
 
-    func relationships() throws -> Int { Database.Context(database).fetchCount(Database.Relationship.self) }
+    func references() throws -> Int { Database.Context(database).fetchCount(Database.Reference.self) }
 
     // MARK: Rules
 
@@ -97,7 +97,7 @@ import Versioning
         context.delete(Author.self, id: 1)
         try context.save()
         #expect(try ids(Tag.self) == ["quill"])
-        #expect(try relationships() == 0)
+        #expect(try references() == 0)
     }
 
     /// The books go, their chapters after them, and then the tags nothing else has.
@@ -120,18 +120,18 @@ import Versioning
         #expect(context.fetch(Book.self).map(\.id) == ["c"])
         #expect(context.fetchCount(Chapter.self) == 0)
         #expect(context.fetchCount(Tag.self) == 3)
-        #expect(context.fetchCount(Database.Relationship.self) == 2)
+        #expect(context.fetchCount(Database.Reference.self) == 2)
         #expect(try ids(Book.self).count == 3)
         try context.save()
         #expect(try ids(Author.self) == [2])
         #expect(try ids(Book.self) == ["c"])
         #expect(try ids(Chapter.self).isEmpty)
         #expect(try ids(Tag.self) == ["shared"])
-        #expect(try relationships() == 2)
+        #expect(try references() == 2)
         context.delete(Author.self, id: 2)
         try context.save()
         #expect(try ids(Tag.self).isEmpty)
-        #expect(try relationships() == 0)
+        #expect(try references() == 0)
     }
 
     @Test func cascadeFollowsAPair() throws {
@@ -183,7 +183,7 @@ import Versioning
         context.delete(Folder.self, id: 99)
         try context.save()
         #expect(try ids(Folder.self).isEmpty)
-        #expect(try relationships() == 0)
+        #expect(try references() == 0)
     }
 
     @Test func orphansGoWhenTakenOut() throws {
@@ -268,7 +268,7 @@ import Versioning
         context.delete(Book.self, id: "b")
         try context.save()
         #expect(try ids(Tag.self).isEmpty)
-        #expect(try relationships() == 0)
+        #expect(try references() == 0)
     }
 
     /// A tag never related, or only taken out of a draft, is no orphan.
@@ -284,7 +284,7 @@ import Versioning
         #expect(try ids(Tag.self) == ["alone", "new"])
     }
 
-    /// A tag's one-sided relationships do not keep it, but another's do, and so does its own once that one refers back.
+    /// A tag's one-sided references do not keep it, but another's do, and so does its own once that one refers back.
     @Test func whatKeepsAValue() throws {
         let tags: [Tag] = ["liked", "likes", "both"].map { (id: String) -> Tag in Tag(id: id) }
         for tag: Tag in tags { context.insert(tag) }
@@ -312,7 +312,7 @@ import Versioning
         #expect(try ids(Chapter.self) == [chapter.id])
     }
 
-    /// What a value refers to keeps it when that refers back, as either side shows the relationship.
+    /// What a value refers to keeps it when that refers back, as either side shows the reference.
     @Test func whatRefersBackKeepsAValue() throws {
         let note: Note = Note(id: 1)
         let (box, topic): (Box, Topic) = (Box(id: 1), Topic(id: 1))
@@ -329,20 +329,20 @@ import Versioning
     /// Two devices gave one book to different authors, and all of it arrived before the app used any of the types. The book is
     /// the last one's, so it does not go with the first.
     @Test func cascadeLeavesWhatAnotherAuthorWasGivenSince() throws {
-        typealias End = Database.Relationship.End
+        typealias End = Database.Reference.End
         let (authors, books): (String, String) = (Database.tableName(for: Author.self), Database.tableName(for: Book.self))
         let server: Inbox = Inbox(database)
         for id: Int in 1...2 {
             try server.insert(json: "{\"id\": \(id)}", id: Database.Row.ID(id: id), tag: Data([1]), type: authors)
-            let relationship: Database.Relationship = Database.Relationship(source: End(type: authors, id: "\(id)"), property: "books", target: End(type: books, id: "a"), timestamp: try! Timestamp(Date(timeIntervalSinceReferenceDate: Double(id))))
-            try server.insert(json: String(decoding: JSONEncoder().encode(relationship), as: UTF8.self), id: relationship.id.uuidString, tag: Data([1]), type: Database.Relationship.table)
+            let reference: Database.Reference = Database.Reference(source: End(type: authors, id: "\(id)"), property: "books", target: End(type: books, id: "a"), timestamp: try! Timestamp(Date(timeIntervalSinceReferenceDate: Double(id))))
+            try server.insert(json: String(decoding: JSONEncoder().encode(reference), as: UTF8.self), id: reference.id.uuidString, tag: Data([1]), type: Database.Reference.table)
         }
         server.insert(json: "{\"id\": \"a\"}", id: "a", tag: Data([1]), type: books)
         try server.save()
         context.delete(Author.self, id: 1)
         try context.save()
         #expect(try ids(Book.self) == ["a"])
-        #expect(try relationships() == 1)
+        #expect(try references() == 1)
         context.delete(Author.self, id: 2)
         try context.save()
         #expect(try ids(Book.self).isEmpty)
@@ -362,7 +362,7 @@ import Versioning
         try context.save()
         #expect(try ids(Author.self).isEmpty)
         #expect(try ids(Book.self) == ["a"])
-        #expect(try relationships() == 0)
+        #expect(try references() == 0)
     }
 
     /// Made, related and deleted between saves, an author takes the books as one saved first does.
@@ -376,7 +376,32 @@ import Versioning
         context.delete(Author.self, id: 1)
         try context.save()
         #expect(try ids(Book.self).isEmpty)
-        #expect(try relationships() == 0)
+        #expect(try references() == 0)
+    }
+
+    /// A value, or several at once, goes as one by its id does: by its rules, with no regard to what else the value given holds.
+    @Test(arguments: [false, true]) func deletingValuesRunsTheirRules(isSaved: Bool) throws {
+        let database: Database = try Database()
+        let context: Database.Context = Database.Context(database)
+        let authors: [Author] = (1...3).map { (id: Int) -> Author in Author(id: id) }
+        context.insert(authors)
+        for author: Author in authors { context.insert([Book(id: "\(author.id)a"), Book(id: "\(author.id)b")], into: author.books) }
+        if isSaved { try context.save() }
+        context.delete([Author]())
+        #expect(context.fetchCount(Author.self) == 3 && context.fetchCount(Book.self) == 6)
+        // The second goes with the first author, and is given again.
+        let book: Book = Book(id: "1a")
+        context.delete(Author(id: 1))
+        context.delete([book, book])
+        #expect(context.fetch(Author.self, sortedBy: [SortDescriptor(\.id)]).map(\.id) == [2, 3] && context.fetchCount(Book.self) == 4)
+        context.rollback()
+        #expect(context.fetchCount(Author.self) == (isSaved ? 3 : 0) && context.fetchCount(Book.self) == (isSaved ? 6 : 0))
+        guard isSaved else { return }
+        context.delete(Array(authors[1...]))
+        #expect(context.fetch(Author.self).map(\.id) == [1] && Set(context.fetch(Book.self).map(\.id)) == ["1a", "1b"])
+        try context.save()
+        let other: Database.Context = Database.Context(database)
+        #expect(other.fetch(Author.self).map(\.id) == [1] && other.fetchCount(Book.self) == 2)
     }
 
     @Test func rollingBackDeletesNothing() throws {
@@ -410,7 +435,7 @@ import Versioning
         #expect(throws: Database.Failure.schemaMismatch) { try late.save() }
         #expect(try ids(Book.self) == ["a"])
         #expect(try ids(Author.self) == [1])
-        #expect(try relationships() == 1)
+        #expect(try references() == 1)
     }
 
     struct Named: Codable, Identifiable, Sendable { var id: Int; var name: String }
@@ -439,7 +464,7 @@ import Versioning
             #expect(context.fetchCount(Chapter.self) == 0)
             #expect(context.fetchCount(Tag.self) == 0)
             #expect(context.fetchCount(Cover.self) == 0)
-            #expect(context.fetchCount(Database.Relationship.self) == 0)
+            #expect(context.fetchCount(Database.Reference.self) == 0)
         }
     }
 
@@ -465,22 +490,22 @@ import Versioning
         }
     }
 
-    /// A relationship saved before the app had both sides starts at the side that has the `from:` now.
-    @Test func rulesFollowARelationshipOlderThanFrom() throws {
+    /// A reference saved before the app had both sides starts at the side that has the `from:` now.
+    @Test func rulesFollowAReferenceOlderThanFrom() throws {
         context.insert(Author(id: 1))
         context.insert(Book(id: "a"))
         context.insert(Tag(id: "x"))
-        typealias End = Database.Relationship.End
+        typealias End = Database.Reference.End
         let book: End = End(type: Database.tableName(for: Book.self), id: "a")
-        context.insert(Database.Relationship(source: book, property: "author", target: End(type: Database.tableName(for: Author.self), id: "1")))
-        context.insert(Database.Relationship(source: End(type: Database.tableName(for: Tag.self), id: "x"), property: "books", target: book))
+        context.insert(Database.Reference(source: book, property: "author", target: End(type: Database.tableName(for: Author.self), id: "1")))
+        context.insert(Database.Reference(source: End(type: Database.tableName(for: Tag.self), id: "x"), property: "books", target: book))
         try context.save()
-        #expect(try relationships() == 2)
+        #expect(try references() == 2)
         context.delete(Author.self, id: 1)
         try context.save()
         #expect(try ids(Book.self).isEmpty)
         #expect(try ids(Tag.self).isEmpty)
-        #expect(try relationships() == 0)
+        #expect(try references() == 0)
     }
 
     /// A book edited, and one made, in the save that deletes their author.
@@ -522,11 +547,11 @@ import Versioning
     }
 
     @Test func aTypeSaysItsRules() throws {
-        let book: Database.Relationship.Properties = try Database.Relationship.properties(of: Book.self)
+        let book: Database.Reference.Properties = try Database.Reference.properties(of: Book.self)
         #expect(book.mapValues(\.deleteRule) == ["author": .nullify, "chapters": .cascade, "tags": .deleteOrphans, "cover": .deleteOrphans])
-        #expect(try Database.Relationship.properties(of: Folder.self).mapValues(\.deleteRule) == ["folders": .cascade, "parent": .nullify])
-        #expect(try Database.Relationship.properties(of: Person.self).mapValues(\.deleteRule) == ["passport": .cascade])
-        #expect(try Database.Relationship.properties(of: Mixed.self).mapValues(\.deleteRule) == ["plain": .nullify, "tags": .deleteOrphans])
+        #expect(try Database.Reference.properties(of: Folder.self).mapValues(\.deleteRule) == ["folders": .cascade, "parent": .nullify])
+        #expect(try Database.Reference.properties(of: Person.self).mapValues(\.deleteRule) == ["passport": .cascade])
+        #expect(try Database.Reference.properties(of: Mixed.self).mapValues(\.deleteRule) == ["plain": .nullify, "tags": .deleteOrphans])
     }
 
     struct Label: Codable, Identifiable, Sendable { var id: String }
@@ -570,15 +595,15 @@ import Versioning
     /// Only a value with one owner may go with it.
     @Test func cascadeNeedsOneOwner() throws {
         for type: any Decodable.Type in [Shared.self, Many.self] {
-            let error: DatabaseError? = #expect(throws: DatabaseError.self) { _ = try Database.Relationship.properties(of: type) }
+            let error: DatabaseError? = #expect(throws: DatabaseError.self) { _ = try Database.Reference.properties(of: type) }
             #expect(error?.message.contains("must belong to one") == true)
         }
     }
 
     // MARK: Deleted and inserted again
 
-    /// Its relationships end from both sides, saved or not, while those made since stay.
-    @Test(arguments: [true, false], [true, false]) func aValueInsertedAgainStartsWithNoRelationships(isSaved: Bool, isTogether: Bool) throws {
+    /// Its references end from both sides, saved or not, while those made since stay.
+    @Test(arguments: [true, false], [true, false]) func aValueInsertedAgainStartsWithNoReferences(isSaved: Bool, isTogether: Bool) throws {
         let (quill, fiction): (Tag, Tag) = (Tag(id: "quill"), Tag(id: "fiction"))
         let topic: Topic = Topic(id: 1)
         context.insert(topic)
@@ -611,7 +636,7 @@ import Versioning
             #expect(context.fetch(other.like).isEmpty)
             try context.save()
         }
-        #expect(try relationships() == 2)
+        #expect(try references() == 2)
     }
 
     /// Each rule runs as if the deletion had been saved first.
@@ -634,7 +659,7 @@ import Versioning
         #expect(try ids(Book.self) == ["kept", "c"])
         #expect(try ids(Chapter.self).isEmpty)
         #expect(try ids(Tag.self) == ["shared"])
-        #expect(try relationships() == 3)
+        #expect(try references() == 3)
     }
 
     /// A folder in itself, and in the one it holds.
@@ -653,7 +678,7 @@ import Versioning
         }
         try context.save()
         #expect(try ids(Folder.self) == [1, 3])
-        #expect(try relationships() == 0)
+        #expect(try references() == 0)
     }
 
     @Test func rollbackTakesTheDeletionBack() throws {
@@ -669,7 +694,7 @@ import Versioning
         context.insert(author)
         try context.save()
         #expect(context.fetch(author.books).map(\.id) == ["a"])
-        #expect(try relationships() == 1)
+        #expect(try references() == 1)
     }
 
     /// Values deleted and inserted again in one save leave what they do with a save between, whatever is changed next.
@@ -709,7 +734,7 @@ import Versioning
             }
             func seen(_ context: Database.Context) throws -> [Set<String>] {
                 [Set(context.fetch(Author.self).map { "\($0.id)" }), Set(context.fetch(Book.self).map(\.id)), Set(context.fetch(Chapter.self).map { "\($0.id)" }),
-                 Set(context.fetch(Tag.self).map(\.id)), Set(context.fetch(Cover.self).map { "\($0.id)" }), Set(context.fetch(Database.Relationship.self).map { "\($0.id)" })]
+                 Set(context.fetch(Tag.self).map(\.id)), Set(context.fetch(Cover.self).map { "\($0.id)" }), Set(context.fetch(Database.Reference.self).map { "\($0.id)" })]
             }
             #expect(try seen(context) == seen(other), "step \(step)")
         }
@@ -748,7 +773,7 @@ import Versioning
         #expect(try ids(Book.self) == (way == 3 ? [] : ["a"]))
         #expect(try ids(Chapter.self).isEmpty)
         #expect(try ids(Tag.self).isEmpty)
-        #expect(try relationships() == (isRelated ? 1 : 0))
+        #expect(try references() == (isRelated ? 1 : 0))
     }
 
     /// What is given to a book that went with its author stays without it, and a book given to something is inserted again.
@@ -774,7 +799,7 @@ import Versioning
         #expect(try ids(Chapter.self).contains(chapter.id) == (way == 1))
         #expect(context.fetch(book.author) == nil)
         #expect(context.fetchCount(book.tags) == (way == 2 ? 1 : 0))
-        #expect(try relationships() == (way == 2 ? 1 : 0))
+        #expect(try references() == (way == 2 ? 1 : 0))
     }
 
     /// So does an orphan, let go of with the value or by the app, but not one inserted before that.
@@ -800,7 +825,7 @@ import Versioning
         try context.save()
         #expect(try ids(Tag.self) == (isBefore ? [] : ["t"]))
         #expect(try ids(Cover.self) == (isBefore ? [] : [1]))
-        #expect(try relationships() == 0)
+        #expect(try references() == 0)
     }
 
     /// Deletions and changes in any order leave what they do with a save after each deletion, whether or not what was deleted comes back.
@@ -857,7 +882,7 @@ import Versioning
             func seen(_ context: Database.Context) throws -> Set<String> {
                 Set(context.fetch(Author.self).map { "author \($0.id)" } + context.fetch(Book.self).map(\.id) + context.fetch(Chapter.self).map { "chapter \($0.id.uuid.15)" } + context.fetch(Tag.self).map(\.id))
             }
-            func related(_ context: Database.Context) throws -> Set<UUID> { Set(context.fetch(Database.Relationship.self).map(\.id)) }
+            func related(_ context: Database.Context) throws -> Set<UUID> { Set(context.fetch(Database.Reference.self).map(\.id)) }
             #expect(try seen(context) == seen(other), "step \(step), owners \(owners), \(changes)")
             #expect(try related(context) == related(other), "step \(step), owners \(owners), \(changes)")
         }
@@ -896,7 +921,7 @@ import Versioning
                 context.remove(Book(id: book), from: value.books)
                 if authorOf[book] == author { authorOf[book] = nil }
             default:
-                // The save, with a deletion before some, as one made earlier hides what a relationship then finds.
+                // The save, with a deletion before some, as one made earlier hides what a reference then finds.
                 var gone: Set<String> = []
                 if Bool.random(using: &random) {
                     context.delete(Author.self, id: author)
@@ -911,7 +936,7 @@ import Versioning
                 books.subtract(gone)
                 for book: String in gone { authorOf[book] = nil }
                 let left: Set<[String]> = tagged.filter { (pair: [String]) -> Bool in !gone.contains(pair[0]) }
-                // Let go of by this save: a relationship saved before, or one of a deleted book.
+                // Let go of by this save: a reference saved before, or one of a deleted book.
                 for pair: [String] in saved.union(tagged).subtracting(left) where saved.contains(pair) || gone.contains(pair[0]) {
                     if !left.contains(where: { $0[1] == pair[1] }) { tags.remove(pair[1]) }
                 }
@@ -920,7 +945,7 @@ import Versioning
                 #expect(try ids(Author.self) == authors, "step \(step)")
                 #expect(try ids(Book.self) == books, "step \(step)")
                 #expect(try ids(Tag.self) == tags, "step \(step)")
-                #expect(try relationships() == authorOf.count + tagged.count, "step \(step)")
+                #expect(try references() == authorOf.count + tagged.count, "step \(step)")
                 guard try ids(Tag.self) == tags, try ids(Book.self) == books else { return }
             }
         }

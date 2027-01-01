@@ -43,14 +43,14 @@ extension Database {
         /// Read or copy each file before you answer the upload. The JSON contains the name of every file, such as
         /// `"<value>/<checksum>.asset.jpg"`. Files with the same name have the same contents, so you can skip one that the server already has.
         public let assets: [String: URL]
-        /// The relationship that this upload saves or deletes, or nil if it's for one of your app's values.
+        /// The reference that this upload saves or deletes, or nil if it's for one of your app's values.
         ///
-        ///     if let relationship: Database.Relationship = upload.relationship {
-        ///         // relationship.source, .property and .target describe the connection.
+        ///     if let reference: Database.Reference = upload.reference {
+        ///         // reference.source, .property and .target describe it.
         ///     }
         ///
-        /// Your server can store a relationship as a record like any other. Use this property to store it as a column instead.
-        public let relationship: Relationship?
+        /// Your server can store a reference as a record like any other. Use this property to store it as a column instead.
+        public let reference: Reference?
         /// What the server's answer is recorded against: the id of the row, and what it has in flight.
         let pending: (id: Row.ID, upload: Row.Upload)
 
@@ -66,10 +66,10 @@ extension Database {
             // Never handed out: a value deleted before the server has it leaves nothing to upload.
             case (nil, nil): return nil
             }
-            // A deletion says nothing of its value, so the version it deletes tells which values a relationship was between:
+            // A deletion says nothing of its value, so the version it deletes tells which values a reference was between:
             // `base` once the server moved on, and `theirs` until then.
             let document: Data? = upload.sent == Row.tombstone ? row.base ?? row.theirs : upload.sent
-            relationship = type == Relationship.table ? document.flatMap { (document: Data) -> Relationship? in try? JSONBDecoder().decode(Relationship.self, from: document) } : nil
+            reference = type == Reference.table ? document.flatMap { (document: Data) -> Reference? in try? JSONBDecoder().decode(Reference.self, from: document) } : nil
             key = upload.key
             self.type = type
             id = row.id

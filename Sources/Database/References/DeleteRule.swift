@@ -14,7 +14,7 @@
 ///     context.delete(Author.self, id: ann.id)     // Deletes her books too.
 ///     try await context.save()                    // Deletes the tags that only her books used.
 ///
-/// The deleted value's relationships always end with it, whatever the rule. Until you save, ``Database/Context/rollback()``
+/// The deleted value's references always end with it, whatever the rule. Until you save, ``Database/Context/rollback()``
 /// restores everything.
 ///
 /// A rule runs only on the device where the value is deleted. The deletions it makes sync like any other.

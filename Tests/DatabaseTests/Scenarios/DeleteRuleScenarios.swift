@@ -66,16 +66,16 @@ extension Scenarios {
         }
 
         /// Syncs until both have heard everything, the phone first or last, then checks that they show `library` and hold the
-        /// same relationships as the server, each between two values that are there.
+        /// same references as the server, each between two values that are there.
         static func settle(_ server: TestServer, _ phone: TestDevice, _ mac: TestDevice, phoneFirst: Bool, _ library: Set<String>) async throws {
             for _ in 0..<4 { for device: TestDevice in phoneFirst ? [phone, mac] : [mac, phone] { try await device.sync() } }
             #expect(try phone.library() == library)
             #expect(try mac.library() == library)
             let live: Set<TestServer.Key> = server.live
-            let held: [Database.Relationship] = try phone.relationships()
-            #expect(try Set(mac.relationships().map(\.id)) == Set(held.map(\.id)))
-            #expect(live.count { (key: TestServer.Key) -> Bool in key.type == Database.Relationship.table } == held.count)
-            for end: Database.Relationship.End in held.flatMap({ [$0.source, $0.target] }) { #expect(live.contains(end)) }
+            let held: [Database.Reference] = try phone.references()
+            #expect(try Set(mac.references().map(\.id)) == Set(held.map(\.id)))
+            #expect(live.count { (key: TestServer.Key) -> Bool in key.type == Database.Reference.table } == held.count)
+            for end: Database.Reference.End in held.flatMap({ [$0.source, $0.target] }) { #expect(live.contains(end)) }
             for device: TestDevice in [phone, mac] { #expect(try device.waiting().isEmpty) }
         }
 
@@ -182,7 +182,7 @@ extension Scenarios {
             }
         }
 
-        /// A tag deleted as an orphan while another book gets it goes, and the book does not keep a relationship to nothing.
+        /// A tag deleted as an orphan while another book gets it goes, and the book does not keep a reference to nothing.
         @Test(arguments: [true, false]) func aTagUsedWhileItWasAnOrphanGoes(phoneFirst: Bool) async throws {
             try await Scenarios.play(variant: "\(phoneFirst)") {
                 let (server, phone, mac): (TestServer, TestDevice, TestDevice) = try await Self.library()
@@ -237,7 +237,7 @@ extension Scenarios {
                 for device: TestDevice in [phone, mac] { try await device.sync() }
                 phone.app.delete(LinkedAuthor.self, id: "ann")
                 try phone.save()
-                #expect(try phone.relationships().isEmpty)
+                #expect(try phone.references().isEmpty)
                 mac.app.insert(LinkedAuthor(id: "ann", name: "Ann"))
                 try mac.save()
                 for device: TestDevice in [phone, mac, phone] { try await device.sync() }
@@ -277,7 +277,7 @@ extension Scenarios {
 
         /// Three devices relate, move, edit, delete and sync at random, settling what waits for the app at random too, then agree.
         ///
-        /// On a network that fails, small pages part relationships from their values, syncs end anywhere in between, and apps quit.
+        /// On a network that fails, small pages part references from their values, syncs end anywhere in between, and apps quit.
         @Test(arguments: 1...24 as ClosedRange<UInt64>, [true, false]) func devicesDeletingAtRandomConverge(seed: UInt64, isReliable: Bool) async throws {
             try await Scenarios.play(variant: "seed \(seed)\(isReliable ? "" : ", unreliable")", iterations: 5) {
                 var random: SeededGenerator = SeededGenerator(state: seed)
@@ -331,12 +331,12 @@ extension Scenarios {
                 #expect(seen.count == 1, "devices show \(seen)")
                 for device: TestDevice in devices {
                     #expect(try device.waiting().isEmpty)
-                    #expect(try Set(device.relationships().map(\.id)) == Set(devices[0].relationships().map(\.id)))
+                    #expect(try Set(device.references().map(\.id)) == Set(devices[0].references().map(\.id)))
                 }
                 // Between values that are there, each book with one author.
                 let values: Set<String> = Set(try devices[0].library().compactMap { (line: String) -> String? in line.split(separator: ":").first.map(String.init) })
-                for relationship: Database.Relationship in try devices[0].relationships() {
-                    #expect(values.contains(relationship.source.id) && values.contains(relationship.target.id), "\(relationship.source.id) \(relationship.property) \(relationship.target.id)")
+                for reference: Database.Reference in try devices[0].references() {
+                    #expect(values.contains(reference.source.id) && values.contains(reference.target.id), "\(reference.source.id) \(reference.property) \(reference.target.id)")
                 }
             }
         }

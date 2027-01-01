@@ -27,26 +27,26 @@ extension Record where Value: Codable & Identifiable, Value.ID: Codable {
         public var endIndex: Int { records.endIndex }
         public subscript(position: Int) -> Record { records[position] }
 
-        /// Adds a value to the end of the relationship, and inserts it into the context.
+        /// Adds a value to the end of the property, and inserts it into the context.
         ///
         /// A value that's already in the collection keeps its place.
         public func insert(_ value: Value) { add([value]) }
 
-        /// Adds several values to the end of the relationship, in order.
+        /// Adds several values to the end of the property, in order.
         public func insert(_ values: [Value]) { add(values) }
 
-        /// Removes a value from the relationship.
+        /// Removes a value from the property.
         ///
-        /// The value itself is kept, unless the relationship's delete rule is `.deleteOrphans` and nothing else refers to it.
+        /// The value itself is kept, unless the property's delete rule is `.deleteOrphans` and nothing else refers to it.
         public func remove(_ value: Value) { drop([value]) }
 
-        /// Removes several values from the relationship.
+        /// Removes several values from the property.
         public func remove(_ values: [Value]) { drop(values) }
 
         /// Removes the values at a set of offsets, such as those that `onDelete(perform:)` provides.
         public func remove(atOffsets offsets: IndexSet) { drop(offsets.map { (offset: Int) -> Value in records[offset].wrappedValue }) }
 
-        /// Removes every value from the relationship.
+        /// Removes every value from the property.
         public func removeAll() { drop(records.map(\.wrappedValue)) }
     }
 

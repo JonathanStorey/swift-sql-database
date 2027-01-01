@@ -123,7 +123,7 @@ for a new search.
 
 ## Show an author and tags
 
-Relationships of a `@Record` or `@Records` value are loaded as your view reads them, at any depth:
+References of a `@Record` or `@Records` value are loaded as your view reads them, at any depth:
 
 ```swift
 struct NoteRow: View {
@@ -141,7 +141,7 @@ Each read fetches the values again. To use `note.tags` more than once in a `body
 how many there are, use `context.fetchCount(note.tags)`.
 
 A note that you fetch from the context yourself has no related values unless you
-[include them](Relationships.md#show-authors-in-a-list).
+[include them](References.md#show-authors-in-a-list).
 
 ## Edit an author
 
@@ -161,7 +161,7 @@ struct NoteEditor: View {
 }
 ```
 
-To put this in a reusable view that doesn't know about notes, declare an optional `@Record` and pass it the relationship:
+To put this in a reusable view that doesn't know about notes, declare an optional `@Record` and pass it the reference:
 
 ```swift
 struct AuthorSection: View {
@@ -182,11 +182,11 @@ AuthorSection(author: note.author)
 
 Assigning a new author inserts it and relates it to the note.
 
-Pass the relationship itself, as in `note.author`, where `note` is a `@Record`. Passing nil, a separately fetched author
+Pass the reference itself, as in `note.author`, where `note` is a `@Record`. Passing nil, a separately fetched author
 or a longer path such as `note.author?.city` stops the app with an explanation.
 
-Removing an author from a note doesn't delete the author, unless the relationship uses the
-[delete rule](Relationships.md#delete-related-values) `.deleteOrphans`.
+Removing an author from a note doesn't delete the author, unless the reference uses the
+[delete rule](References.md#delete-related-values) `.deleteOrphans`.
 
 ## Choose an author from a list
 
@@ -279,7 +279,7 @@ To use another animation, or none, wrap the edit in `withAnimation`:
 
 ```swift
 Button("Delete", role: .destructive) {
-    withAnimation(.snappy) { context.delete(Note.self, id: note.id) }
+    withAnimation(.snappy) { context.delete(note) }
 }
 
 Button("Add") {

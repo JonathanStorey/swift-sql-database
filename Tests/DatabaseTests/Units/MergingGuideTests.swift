@@ -1,7 +1,6 @@
 @testable import Database
 import Foundation
 import Testing
-import Versioning
 
 /// What `Documentation/Merging.md` says of two contexts that edit one note: `first` saves before `later` does.
 @MainActor @Suite struct MergingGuideTests {

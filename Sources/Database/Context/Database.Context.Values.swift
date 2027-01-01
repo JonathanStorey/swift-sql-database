@@ -7,7 +7,7 @@ public import Foundation
 import Synchronization
 import Versioning
 
-// The compiler tries overloads in the order of their files, so the `fetch` of a relationship, in Database.Context.Relationships.swift,
+// The compiler tries overloads in the order of their files, so the `fetch` of a reference, in Database.Context.References.swift,
 // must sort before these. The other way, `context.fetch(book.author) == nil` in a longer condition takes it five times as long to compile.
 
 extension Database.Context {
@@ -25,13 +25,13 @@ extension Database.Context {
     ///
     /// ## Load related values
     ///
-    /// To load the values that each result refers to, name the relationships to include. This is much faster than fetching them
+    /// To load the values that each result refers to, name the references to include. This is much faster than fetching them
     /// separately for each result:
     ///
     ///     let books: [Book] = context.fetch(Book.self, including: \.author, \.tags)
     ///     let name: String? = books.first?.author?.name
     ///
-    /// A predicate or sort can also read through a relationship, such as `$0.author?.name == "Ann"` or
+    /// A predicate or sort can also read through a reference, such as `$0.author?.name == "Ann"` or
     /// `SortDescriptor(\.author?.name)`. Two values compared with `==` are compared by id.
     ///
     /// ## Get the best performance
@@ -53,7 +53,7 @@ extension Database.Context {
         fetch(type, where: predicate, sortedBy: sort, limit: limit, including: properties)
     }
 
-    /// Returns the values of a type, with an array of relationships to include.
+    /// Returns the values of a type, with an array of references to include.
     public func fetch<T: Codable & Identifiable>(
         _ type: T.Type, where predicate: Predicate<Fields<T>>? = nil, sortedBy sort: [SortDescriptor<T>] = [], limit: Int? = nil, including properties: [PartialKeyPath<T>]
     ) -> [T] where T.ID: Encodable {
@@ -68,7 +68,7 @@ extension Database.Context {
         fetch(type, where: predicate, sortedBy: sort, limit: limit, including: properties)
     }
 
-    /// Returns the values of a type, filtered by a Foundation predicate, with an array of relationships to include.
+    /// Returns the values of a type, filtered by a Foundation predicate, with an array of references to include.
     @_disfavoredOverload
     public func fetch<T: Codable & Identifiable>(
         _ type: T.Type, where predicate: Predicate<T>?, sortedBy sort: [SortDescriptor<T>] = [], limit: Int? = nil, including properties: [PartialKeyPath<T>]
@@ -153,7 +153,7 @@ extension Database.Context {
         var condition: PredicateSQL? = try translate(predicate, of: type, isPage: !sort.isEmpty && limit != nil)
         var order: [String] = sort.compactMap { (descriptor: SortDescriptor<T>) -> String? in
             if let term: String = descriptor.sql(on: Database.Connection.document) { return term }
-            // A sort through a relationship joins it, as a predicate does, so without one it is of one that selects every value.
+            // A sort through a reference joins it, as a predicate does, so without one it is of one that selects every value.
             var query: PredicateSQL = condition ?? PredicateSQL(condition: "1")
             let types: [String: Database.Schema] = drafts.connection.withLock { (drafts: inout Database.Connection) -> [String: Database.Schema] in
                 _ = drafts.types[type]
@@ -189,7 +189,7 @@ extension Database.Context {
                 let list: List<T> = register(query, drafts: &drafts) { () -> List<T> in
                     // A value alone does not tell what a predicate reads of another, so its own type is one it cannot follow then.
                     let read: [String] = condition?.related.map(\.table) ?? []
-                    let included: [String] = properties.isEmpty ? [] : schema.relationships.values.map(\.target)
+                    let included: [String] = properties.isEmpty ? [] : schema.references.values.map(\.target)
                     return List(matches: Self.matches(predicate, as: condition), sortedBy: sort, isInSwift: isInSwift, limit: limit, including: properties, for: use, related: Set(read.isEmpty ? included : [table] + read + included),
                                 hasObjects: schema.hasObjects || included.contains { (target: String) -> Bool in types[target]?.hasObjects ?? false })
                 }
@@ -202,10 +202,10 @@ extension Database.Context {
                 return try drafts.snapshot { (drafts: inout Database.Connection) throws -> Bool in
                     let schema: Database.Schema = try update(type, drafts: &drafts)
                     for (related, _): (String, [String]) in condition?.related ?? [] { if let schema: Database.Schema = drafts.types[related] { try update(schema, hidesUnreadable: true, drafts: &drafts) } }
-                    let scope: Database.Relationship.Scope? = schema.relationships.isEmpty ? nil : Database.Relationship.Scope.$current.withValue(use == .live ? Database.Relationship.Scope(live: self) : nil) { () -> Database.Relationship.Scope in
-                        Database.Relationship.Scope(value: (type: schema.table, id: "", relationships: schema.relationships), isDecoding: true)
+                    let scope: Database.Reference.Scope? = schema.references.isEmpty ? nil : Database.Reference.Scope.$current.withValue(use == .live ? Database.Reference.Scope(live: self) : nil) { () -> Database.Reference.Scope in
+                        Database.Reference.Scope(value: (type: schema.table, id: "", references: schema.references), isDecoding: true)
                     }
-                    let isFar: Bool = try Database.Relationship.Scope.$current.withValue(scope) { () throws -> Bool in
+                    let isFar: Bool = try Database.Reference.Scope.$current.withValue(scope) { () throws -> Bool in
                         try Self.forEachValue(of: type, in: schema.table, where: condition, orderedBy: order, limit: isInSwift && limit != 0 ? nil : limit, drafts: &drafts) { (_: Database.Row.ID, value: T) -> Void in values.append(value) }
                     }
                     if isInSwift { values = try list.sorted(values) }
@@ -258,7 +258,7 @@ extension Database.Context {
     }
 
     /// The schema of `type`, with the container's rows waiting to merge settled for a list fetch.
-    /// With `hidesUnreadable`, for what only SQLite reads, such as a count or what a predicate tests through a relationship, what
+    /// With `hidesUnreadable`, for what only SQLite reads, such as a count or what a predicate tests through a reference, what
     /// its type cannot read is settled as no value too.
     func update<T: Codable>(_ type: T.Type, hidesUnreadable: Bool = false, drafts: inout Database.Connection) throws -> Database.Schema {
         let schema: Database.Schema = drafts.types[type]
@@ -367,7 +367,7 @@ extension Database.Context {
         let predicate: PredicateSQL? = way.predicate
         let arguments: [any Sendable] = predicate?.arguments ?? []
 
-        // Drafts and settled rows are few, so their relationships are tested one by one rather than listed once more.
+        // Drafts and settled rows are few, so their references are tested one by one rather than listed once more.
         let eachTest: String = drafted || settled ? Self.test(predicate?.testingEach) : way.test
         let sorted: String = order.isEmpty ? "" : " ORDER BY " + order.joined(separator: ", ") + ", id"
         // The limit's parameter follows the predicate's constants, the same one wherever it is spelled.
@@ -461,7 +461,7 @@ extension Database.Context {
     /// - A count reads an index alone when one holds all it tests, and never opens a value.
     /// - An equality searches its index. A range, or an `||`, does when it finds at most a fifth of the table, and a range also where
     ///   its values follow the order they were added in.
-    /// - A page of the first few in an index's order walks it, testing each value, unless its `||` or its test of a relationship finds
+    /// - A page of the first few in an index's order walks it, testing each value, unless its `||` or its test of a reference finds
     ///   so few that sorting them is quicker: where their number squared is the limit times how many values there are. The 50 newest
     ///   notes with a label a few have are found by listing those few. When a quarter have it, the walk stops after about 200.
     /// - Any other fetch reads the table, or an index that holds all it tests, as one on the title does for
@@ -500,7 +500,7 @@ extension Database.Context {
             isServed = try predicate.alternatives.allSatisfy { (columns: [String]) throws -> Bool in try isIndexed(columns, of: table, drafts: &drafts) }
         }
 
-        // The first few of a sort an index gives, or any few whose relationships are tested, which stop as soon as they are found.
+        // The first few of a sort an index gives, or any few whose references are tested, which stop as soon as they are found.
         var isPage: Bool = false
         if limit != nil, let first: String = Database.indexColumns(sortedBy: order).first {
             isPage = try isIndexed((predicate?.equalities ?? []) + [first], of: table, drafts: &drafts) || isIndexed([first], of: table, drafts: &drafts)
@@ -512,7 +512,7 @@ extension Database.Context {
                 if isPage, isServed, try count("SELECT 1 FROM \(shown) WHERE \(query.condition)", query, limit: most + 1) <= most { return indexed(query) }
                 let walking: PredicateSQL = isPage ? query.walking ?? query : query
                 // A test that must fail, as `isEmpty` is, usually does for few, and is made of each, as is one whose list is read
-                // from every relationship, which counting it would read too.
+                // from every reference, which counting it would read too.
                 let isListed: Bool = try walking.choices.contains { (choice: (listed: String, list: String, tested: String, isWhole: Bool)) throws -> Bool in
                     try !choice.isWhole && !walking.condition.contains("(NOT " + choice.listed) && count(choice.list, walking, limit: most + 1) <= most
                 }
@@ -523,7 +523,7 @@ extension Database.Context {
                 // Every value is one of the page, so there are none to go past.
                 if predicate == nil { return indexed(nil) }
                 // Drafts and settled rows are read whole before the first, which says nothing of how far the walk went.
-                // Testing a relationship of each takes more.
+                // Testing a reference of each takes more.
                 var steps: Double = all * (predicate?.choices.isEmpty ?? true ? 1 : 40)
                 // Those of the page itself are no sign of a long way: each takes about 15, and 45 where it may have a draft.
                 steps += min(Double(limit), all) * (drafts.changed.contains(table) || drafts.settled.contains(table) ? 60 : 20)
@@ -575,7 +575,7 @@ extension Database.Context {
         (predicate, #"container."\#(table)" AS shown"#, test(predicate?.walking ?? predicate, isIndexed: false), nil, nil)
     }
 
-    /// The `WITH` that gives `predicate` what it reads through relationships, each table and each relationship by its ``PredicateSQL/shown(_:)``
+    /// The `WITH` that gives `predicate` what it reads through references, each table and each reference by its ``PredicateSQL/shown(_:)``
     /// name as the context shows it, or nothing for a predicate that reads none.
     ///
     /// A table is written into the query where it is used, so an index serves it as it would the table itself. What a test found is
@@ -583,21 +583,21 @@ extension Database.Context {
     private static func related(to predicate: PredicateSQL?, drafts: inout Database.Connection) throws -> String {
         guard let predicate, !predicate.links.isEmpty else { return "" }
         let document: String = Database.Connection.document
-        var tables: [String] = [Database.Relationship.table]
+        var tables: [String] = [Database.Reference.table]
         for (related, _): (String, [String]) in predicate.related {
             if !tables.contains(related) { tables.append(related) }
         }
         let shown: [String] = try tables.map { (table: String) throws -> String in
-            let isRelationship: Bool = table == Database.Relationship.table
-            let isServed: Bool = try !isRelationship && predicate.related.contains { (related: String, columns: [String]) throws -> Bool in
+            let isReference: Bool = table == Database.Reference.table
+            let isServed: Bool = try !isReference && predicate.related.contains { (related: String, columns: [String]) throws -> Bool in
                 try related == table && !columns.isEmpty && isIndexed([columns[0]], of: table, drafts: &drafts)
             }
-            // Only one with both ends, under a `UUID`, is a relationship.
-            let columns: String = isRelationship ? #"id, "source.type", "source.id", property, "target.type", "target.id", timestamp"# : "id, ours, theirs"
-            let test: String = isRelationship ? #"typeof("source.id") = 'text' AND typeof("target.id") = 'text' AND typeof(id) = 'blob' AND length(id) = 16"# : PredicateSQL.isValue(isServed ? document : "+" + document)
+            // Only one with both ends, under a `UUID`, is a reference.
+            let columns: String = isReference ? #"id, "source.type", "source.id", property, "target.type", "target.id", timestamp"# : "id, ours, theirs"
+            let test: String = isReference ? #"typeof("source.id") = 'text' AND typeof("target.id") = 'text' AND typeof(id) = 'blob' AND length(id) = 16"# : PredicateSQL.isValue(isServed ? document : "+" + document)
             var hiding: [String] = []
             var arms: [String] = []
-            for source: String in [drafts.changed.contains(table) ? #"main."\#(table)""# : nil, drafts.settled.contains(table) && !isRelationship ? #"temp."\#(table).settled""# : nil, #"container."\#(table)""#].compactMap({ $0 }) {
+            for source: String in [drafts.changed.contains(table) ? #"main."\#(table)""# : nil, drafts.settled.contains(table) && !isReference ? #"temp."\#(table).settled""# : nil, #"container."\#(table)""#].compactMap({ $0 }) {
                 // A table not made yet holds nothing.
                 guard try drafts.statement(ifTablesExist: "SELECT 1 FROM \(source)") != nil else { continue }
                 arms.append("SELECT \(columns) FROM \(source) AS held WHERE " + (hiding.map { (source: String) -> String in "NOT EXISTS (SELECT 1 FROM \(source) AS other WHERE other.id = held.id)" } + [test]).joined(separator: " AND "))
@@ -607,8 +607,8 @@ extension Database.Context {
             return "\(PredicateSQL.shown(table))(\(columns)) AS NOT MATERIALIZED (\(arms.joined(separator: " UNION ALL ")))"
         }
         // Sorted, so that the same query is spelled the same, and its statement kept.
-        let links: [String] = predicate.links.sorted { $0.key < $1.key }.map { (name: String, link: (side: Database.Relationship.Side, inverse: Database.Relationship.Side?)) -> String in
-            "\(name)(near, far) AS NOT MATERIALIZED (\(Database.Relationship.pairs(of: link.side, inverse: link.inverse)))"
+        let links: [String] = predicate.links.sorted { $0.key < $1.key }.map { (name: String, link: (side: Database.Reference.Side, inverse: Database.Reference.Side?)) -> String in
+            "\(name)(near, far) AS NOT MATERIALIZED (\(Database.Reference.pairs(of: link.side, inverse: link.inverse)))"
         }
         let found: [String] = predicate.found.enumerated().map { (index: Int, sql: String) -> String in "found\(index) AS MATERIALIZED (\(sql))" }
         return "WITH " + (shown + links + found).joined(separator: ", ") + " "
@@ -637,8 +637,8 @@ extension Database.Context {
         var skipped: Int = 0
         var count: Int = 0
         let decoder: JSONBDecoder = JSONBDecoder(assetsDirectory: drafts.assetsDirectory)
-        // Told each row it reads, when the type has relationships.
-        let scope: Database.Relationship.Scope? = Database.Relationship.Scope.current
+        // Told each row it reads, when the type has references.
+        let scope: Database.Reference.Scope? = Database.Reference.Scope.current
         var way: Way = try way(through: table, where: predicate, orderedBy: order, limit: limit, drafts: &drafts)
         var isFar: Bool = false
         reading: while let statement: OpaquePointer = try list(table, by: way, orderedBy: order, limit: bound, selecting: Database.Connection.document + ", id", drafts: &drafts) {
@@ -683,7 +683,7 @@ extension Database.Context {
         return isFar
     }
 
-    /// Runs `body` on each value of `type` a context shows in `table` whose id is one of `ids`, as a relationship holds them, in their
+    /// Runs `body` on each value of `type` a context shows in `table` whose id is one of `ids`, as a reference holds them, in their
     /// order and with the id's place, or on nil for one it does not show. `body` checks that a value has that id.
     ///
     ///     try drafts.forEachValue(of: Tag.self, ids: ["fiction", "classic"], in: "Tag") { (_: Int, tag: Tag?) in … }
@@ -692,7 +692,7 @@ extension Database.Context {
     /// find each again by its id.
     static func forEachValue<T: Decodable>(of type: T.Type, ids: [String], in table: String, drafts: inout Database.Connection, _ body: (Int, T?) -> Void) throws {
         let decoder: JSONBDecoder = JSONBDecoder(assetsDirectory: drafts.assetsDirectory)
-        let scope: Database.Relationship.Scope? = Database.Relationship.Scope.current
+        let scope: Database.Reference.Scope? = Database.Reference.Scope.current
         try forEachRow(ids: ids, in: table, selecting: Database.Connection.document, drafts: &drafts) { (index: Int, row: OpaquePointer?) -> Void in
             scope?.value?.id = ids[index]
             // As in `forEachValue(of:in:where:orderedBy:limit:_:)`.
@@ -701,7 +701,7 @@ extension Database.Context {
         }
     }
 
-    /// Runs `body` on the row of each of `ids`, as a relationship holds them, that a context shows in `table`, or on nil for none: the
+    /// Runs `body` on the row of each of `ids`, as a reference holds them, that a context shows in `table`, or on nil for none: the
     /// statement ``list(_:by:orderedBy:limit:selecting:drafts:)`` makes, on that row.
     private static func forEachRow(ids: [String], in table: String, selecting: String, drafts: inout Database.Connection, _ body: (Int, OpaquePointer?) -> Void) throws {
         guard let statement: OpaquePointer = try list(table, by: way(through: table, where: .id, drafts: &drafts), orderedBy: [], limit: nil, selecting: selecting, drafts: &drafts) else {

@@ -88,7 +88,7 @@ extension Database {
             true
             #endif
         }
-        /// As ``saved``, what a count of all track: how many values and relationships there are, whatever an edit makes of one.
+        /// As ``saved``, what a count of all track: how many values and references there are, whatever an edit makes of one.
         var count: Void { registrar.access(self, keyPath: \.count) }
 
         /// Creates a context with its own drafts.
@@ -354,14 +354,14 @@ extension Database.Context {
     /// The value is a draft until you save. Inserting replaces every property, so fetch the latest version before you edit a value
     /// you've kept for a while.
     ///
-    /// Inserting a value that you deleted creates it again, without its previous relationships. To undo the deletion instead, call
+    /// Inserting a value that you deleted creates it again, without its previous references. To undo the deletion instead, call
     /// ``rollback()``.
     public func insert<T: Codable & Identifiable>(_ value: T) where T.ID: Encodable {
         precondition(container.isOpen, "The database is closed.")
         let (id, ours): Encoded = encode(value, using: learn(T.self))
-        edit { (drafts: inout Database.Connection) -> (values: [Database.Relationship.End], isCounted: Bool) in
+        edit { (drafts: inout Database.Connection) -> (values: [Database.Reference.End], isCounted: Bool) in
             let schema: Database.Schema = drafts.types[T.self]
-            return (values: [Database.Relationship.End(type: schema.table, id: id)], isCounted: Self.insert(ours: ours, id: id, using: schema, drafts: &drafts))
+            return (values: [Database.Reference.End(type: schema.table, id: id)], isCounted: Self.insert(ours: ours, id: id, using: schema, drafts: &drafts))
         }
     }
 
@@ -376,13 +376,13 @@ extension Database.Context {
         // Encoded first, as a value's own `encode(to:)` may use the context.
         let schema: Database.Schema = learn(T.self)
         let encoded: [Encoded] = values.map { (value: T) -> Encoded in encode(value, using: schema) }
-        edit { (drafts: inout Database.Connection) throws -> (values: [Database.Relationship.End], isCounted: Bool) in
+        edit { (drafts: inout Database.Connection) throws -> (values: [Database.Reference.End], isCounted: Bool) in
             var isCounted: Bool = false
             // One transaction for all they read and write. Nothing throws once it writes, as `snapshot(_:)` asks.
             try drafts.snapshot { (drafts: inout Database.Connection) throws -> Void in
                 for (id, ours): Encoded in encoded where Self.insert(ours: ours, id: id, using: schema, drafts: &drafts) { isCounted = true }
             }
-            return (values: encoded.map { (value: Encoded) -> Database.Relationship.End in Database.Relationship.End(type: schema.table, id: value.id) }, isCounted: isCounted)
+            return (values: encoded.map { (value: Encoded) -> Database.Reference.End in Database.Reference.End(type: schema.table, id: value.id) }, isCounted: isCounted)
         }
     }
 
@@ -400,32 +400,55 @@ extension Database.Context {
         // Built only for a type with files.
         let directory: URL? = schema.assets.isEmpty ? nil : container.assetsDirectory
         do {
-            guard !schema.relationships.isEmpty else { return (id: id, ours: try JSONBEncoder(assetsDirectory: directory).encode(value)) }
-            // Encoding tells each relationship which value it belongs to.
-            let scope: Database.Relationship.Scope = Database.Relationship.Scope(value: (type: schema.table, id: id, relationships: schema.relationships))
-            let ours: Data = try Database.Relationship.Scope.$current.withValue(scope) { () throws -> Data in try JSONBEncoder(assetsDirectory: directory).encode(value) }
+            guard !schema.references.isEmpty else { return (id: id, ours: try JSONBEncoder(assetsDirectory: directory).encode(value)) }
+            // Encoding tells each reference which value it belongs to.
+            let scope: Database.Reference.Scope = Database.Reference.Scope(value: (type: schema.table, id: id, references: schema.references))
+            let ours: Data = try Database.Reference.Scope.$current.withValue(scope) { () throws -> Data in try JSONBEncoder(assetsDirectory: directory).encode(value) }
             return (id: id, ours: ours)
         } catch {
             preconditionFailure("A \(T.self) cannot be stored: \(error)")
         }
     }
 
+    /// Deletes a value.
+    ///
+    ///     context.delete(note)
+    ///
+    /// Only the value's id matters, so you can pass an older copy. The value and its references disappear from this context right away,
+    /// and from the database when you save. Depending on the ``DeleteRule`` of its references, related values are deleted too. Until you
+    /// save, ``rollback()`` restores all of them.
+    public func delete<T: Codable & Identifiable>(_ value: T) where T.ID: Encodable { delete(T.self, ids: CollectionOfOne(value.id)) }
+
+    /// Deletes several values.
+    ///
+    ///     context.delete(notes)
+    ///
+    /// This is faster than deleting the values one at a time.
+    public func delete<T: Codable & Identifiable>(_ values: [T]) where T.ID: Encodable { delete(T.self, ids: values.lazy.map(\.id)) }
+
     /// Deletes the value with an id.
     ///
     ///     context.delete(Note.self, id: note.id)
     ///
-    /// The value and its relationships disappear from this context right away, and from the database when you save. Depending on the
-    /// ``DeleteRule`` of its relationships, related values are deleted too. Until you save, ``rollback()`` restores all of them.
+    /// The value and its references disappear from this context right away, and from the database when you save. Depending on the
+    /// ``DeleteRule`` of its references, related values are deleted too. Until you save, ``rollback()`` restores all of them.
     ///
     /// If there's no value with this id, this method does nothing.
-    public func delete<T: Codable & Identifiable>(_ type: T.Type, id: T.ID) where T.ID: Encodable {
+    public func delete<T: Codable & Identifiable>(_ type: T.Type, id: T.ID) where T.ID: Encodable { delete(type, ids: CollectionOfOne(id)) }
+
+    /// Drafts the deletion of the value of `type` with each of `ids`, all written together.
+    private func delete<T: Codable & Identifiable>(_ type: T.Type, ids: some Collection<T.ID>) where T.ID: Encodable {
         precondition(container.isOpen, "The database is closed.")
-        let key: Database.Row.ID = Database.Row.ID(key: id, of: type)
+        guard !ids.isEmpty else { return }
+        // Encoded first, as an id's own `encode(to:)` may use the context.
+        let keys: [Database.Row.ID] = ids.map { (id: T.ID) -> Database.Row.ID in Database.Row.ID(key: id, of: type) }
         let schema: Database.Schema = learn(type)
-        edit { (drafts: inout Database.Connection) throws -> (values: [Database.Relationship.End], isCounted: Bool) in
+        edit { (drafts: inout Database.Connection) throws -> (values: [Database.Reference.End], isCounted: Bool) in
             // One transaction, as in `insert(_:)` of several.
-            let deleted: [Database.Relationship.End] = try drafts.snapshot { (drafts: inout Database.Connection) throws -> [Database.Relationship.End] in
-                try Self.delete(Database.Relationship.End(type: schema.table, id: key), drafts: &drafts)
+            let deleted: [Database.Reference.End] = try drafts.snapshot { (drafts: inout Database.Connection) throws -> [Database.Reference.End] in
+                try keys.flatMap { (key: Database.Row.ID) throws -> [Database.Reference.End] in
+                    try Self.delete(Database.Reference.End(type: schema.table, id: key), drafts: &drafts)
+                }
             }
             return (values: deleted, isCounted: true)
         }
@@ -439,14 +462,14 @@ extension Database.Context {
     public func fetch<T: Codable & Identifiable>(_ type: T.Type, id: T.ID) -> T? where T.ID: Encodable {
         read { () throws -> T? in
             let key: Database.Row.ID = Database.Row.ID(key: id, of: type)
-            register(Database.Relationship.End(type: Database.tableName(for: type), id: key))
+            register(Database.Reference.End(type: Database.tableName(for: type), id: key))
             let decoded: T? = try drafts.connection.withLock { (drafts: inout Database.Connection) throws -> T? in try value(of: type, key: key, drafts: &drafts) }
             // A mismatched server envelope must never return another ID.
             return decoded?.id == id ? decoded : nil
         }
     }
 
-    /// The value of `type` with `key`, its relationships told which value they belong to: the one read behind
+    /// The value of `type` with `key`, its references told which value they belong to: the one read behind
     /// ``fetch(_:id:)`` and ``fetch(_:including:)``, whose callers check its id.
     func value<T: Codable>(of type: T.Type, key: Database.Row.ID, drafts: inout Database.Connection) throws -> sending T? {
         let schema: Database.Schema = drafts.types[type]
@@ -455,13 +478,13 @@ extension Database.Context {
         let draft: Database.Row? = drafts.changed.contains(schema.table) ? try drafts.fetch(id: key, in: schema.table) : nil
         guard let row: Database.Row = try draft ?? drafts.fetch(id: key, in: schema.table, of: "container") else { return nil }
         let directory: URL? = drafts.assetsDirectory
-        guard !schema.relationships.isEmpty else {
+        guard !schema.references.isEmpty else {
             // Decoded here from the row's bytes alone, so nothing else holds it, though the compiler counts it with `type`.
             nonisolated(unsafe) let value: T? = draft == nil ? row.read(type, using: schema, in: directory) : try? row.decode(type, assetsDirectory: directory)
             return value
         }
         // Decoded here from the row's bytes alone, so nothing else holds it, which the compiler cannot see through a closure.
-        nonisolated(unsafe) let value: T? = Database.Relationship.Scope.$current.withValue(Database.Relationship.Scope(value: (type: schema.table, id: key, relationships: schema.relationships), isDecoding: true)) { () -> T? in
+        nonisolated(unsafe) let value: T? = Database.Reference.Scope.$current.withValue(Database.Reference.Scope(value: (type: schema.table, id: key, references: schema.references), isDecoding: true)) { () -> T? in
             draft == nil ? row.read(type, using: schema, in: directory) : try? row.decode(type, assetsDirectory: directory)
         }
         return value
@@ -478,7 +501,7 @@ extension Database.Context {
     public func failure<T: Codable & Identifiable>(of type: T.Type, id: T.ID) -> Database.Failure? where T.ID: Encodable {
         read { () throws -> Database.Failure? in
             let key: Database.Row.ID = Database.Row.ID(key: id, of: type)
-            register(Database.Relationship.End(type: Database.tableName(for: type), id: key))
+            register(Database.Reference.End(type: Database.tableName(for: type), id: key))
             return try drafts.connection.withLock { (drafts: inout Database.Connection) throws -> Database.Failure? in try failure(of: type, key: key, drafts: &drafts) }
         }
     }
@@ -543,7 +566,7 @@ extension Database.Context {
         do {
             let now: Date = Date()
             // The app keeps it, whatever let go of it before.
-            if !drafts.released.isEmpty, ours != Database.Row.tombstone { drafts.released.remove(Database.Relationship.End(type: schema.table, id: id)) }
+            if !drafts.released.isEmpty, ours != Database.Row.tombstone { drafts.released.remove(Database.Reference.End(type: schema.table, id: id)) }
             // A draft already kept: only its value changes, in one statement. A table with no drafts holds none.
             let isDrafted: Bool = drafts.changed.contains(schema.table)
             if isDrafted {

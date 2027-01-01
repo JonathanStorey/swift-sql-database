@@ -2,7 +2,7 @@ import Foundation
 @testable import Database
 import Testing
 
-/// `including:`, on each fetch that takes it: values fetched with the values its relationships refer to.
+/// `including:`, on each fetch that takes it: values fetched with the values its references refer to.
 @Suite struct IncludingTests {
     typealias Author = ReferencesTests.Author
     typealias Book = ReferencesTests.Book
@@ -118,7 +118,7 @@ import Testing
         let foundation: Predicate<Book> = Foundation.Predicate<Book> { PredicateExpressions.build_Equal(lhs: PredicateExpressions.build_KeyPath(root: PredicateExpressions.build_Arg($0), keyPath: \.title), rhs: PredicateExpressions.build_Arg("Persuasion")) }
         #expect(context.fetch(Book.self, where: foundation, including: \.author, \.tags) == [books[1]])
         #expect(context.fetch(Book.self, where: foundation, including: shown) == [books[1]])
-        // A predicate through the relationship it includes.
+        // A predicate through the reference it includes.
         #expect(context.fetch(Book.self, where: #Predicate { $0.author == nil }, including: \.author).map(\.id) == [alone.id])
         // Nothing named, or nothing found.
         #expect(context.fetch(Book.self, sortedBy: byTitle) == [book, other, alone])
@@ -141,9 +141,9 @@ import Testing
         #expect(context.fetch(Author.self, id: 1, including: \.books)?.books.map(\.title) == ["Emma"] + books.map(\.title))
     }
 
-    // MARK: Relationships
+    // MARK: References
 
-    @Test func aRelationshipReadsTheNextLevel() throws {
+    @Test func aReferenceReadsTheNextLevel() throws {
         let author: Author? = context.fetch(book.author, including: \.books)
         #expect(author?.name == "Ann" && author?.books.map(\.id) == [book.id])
         let tags: [Tag] = context.fetch(book.tags, including: \.books)
@@ -160,11 +160,11 @@ import Testing
 
     // MARK: What it leaves as it was
 
-    @Test func thePropertyStillNamesTheRelationship() throws {
+    @Test func thePropertyStillNamesTheReference() throws {
         let full: Book = try fetch(\.author)
         #expect(context.fetch(full.author)?.name == "Ann")
         let author: Author = try #require(full.author)
-        // An included value knows its own relationships.
+        // An included value knows its own references.
         #expect(context.fetch(author.books).map(\.id) == [book.id])
         context.insert(Author(id: 2, name: "Bob"), into: full.author)
         // It is a value, so only another fetch shows the change.

@@ -9,12 +9,12 @@ extension PredicateSQL {
     ///     // "Tag shown"
     static func shown(_ table: String) -> String { "\"\(table) shown\"" }
 
-    /// As that, for the pairs of values `side` relates: see ``Database/Relationship/pairs(of:inverse:)``.
+    /// As that, for the pairs of values `side` relates: see ``Database/Reference/pairs(of:inverse:)``.
     ///
     ///     // "Book.author shown"
-    static func shown(_ side: Database.Relationship.Side) -> String { "\"\(side.type).\(side.property) shown\"" }
+    static func shown(_ side: Database.Reference.Side) -> String { "\"\(side.type).\(side.property) shown\"" }
 
-    /// What a relationship is read for: whether a value it refers to meets a test, a value read from the one it refers to, how many
+    /// What a reference is read for: whether a value it refers to meets a test, a value read from the one it refers to, how many
     /// it refers to, or whether so many as the SQL says, such as `> ?1`, which none must not be.
     enum Purpose { case test, value, count, counts(String) }
 
@@ -22,10 +22,10 @@ extension PredicateSQL {
     /// or, for ``Purpose/value``, the one value read.
     typealias RelatedTest = (inout PredicateSQL, String) throws -> [String]
 
-    /// What a key path from a whole value reads: a relationship, by its type's table and its property, the value's id, or anything else.
-    private enum Kind { case relationship(table: String, property: String), id, other }
+    /// What a key path from a whole value reads: a reference, by its type's table and its property, the value's id, or anything else.
+    private enum Kind { case reference(table: String, property: String), id, other }
 
-    /// What each key path looked up so far reads. Each lookup of a relationship makes a placeholder, which costs more than many
+    /// What each key path looked up so far reads. Each lookup of a reference makes a placeholder, which costs more than many
     /// queries, and what it finds never changes.
     private static let kinds: Mutex<[AnyKeyPath: Kind]> = Mutex([:])
 
@@ -39,41 +39,41 @@ extension PredicateSQL {
             if let type = type as? any Identifiable.Type, let path: JSONRepresentation.Path = JSONRepresentation.Path(keyPath: keyPath), !path.isEmpty, path == Self.idPath(of: type) { return .id }
             guard Self.unwrapped(value) is any Identifiable.Type || value is any IdentifiableArray.Type else { return .other }
             // Reading the property of a placeholder names it, as an autoclosure given to a context does.
-            let placeholder: T = try Database.Relationship.declarations(of: type).value
-            let reading: Database.Relationship.Scope = Database.Relationship.Scope()
-            _ = Database.Relationship.Scope.$current.withValue(reading) { () -> Any in placeholder[keyPath: keyPath] }
+            let placeholder: T = try Database.Reference.declarations(of: type).value
+            let reading: Database.Reference.Scope = Database.Reference.Scope()
+            _ = Database.Reference.Scope.$current.withValue(reading) { () -> Any in placeholder[keyPath: keyPath] }
             // The `first` of many reads the property too.
             guard reading.read.count == 1, let property: String = reading.read[0].property, Swift.type(of: reading.read[0]).isToOne == value is any OptionalType.Type else { return .other }
-            return .relationship(table: Database.tableName(for: type), property: property)
+            return .reference(table: Database.tableName(for: type), property: property)
         }
         let kind: Kind = try (type(of: read.keyPath).rootType as? any Codable.Type).map { (root: any Codable.Type) throws -> Kind in try find(in: root) } ?? .other
         Self.kinds.withLock { (kinds: inout [AnyKeyPath: Kind]) -> Void in kinds[read.keyPath] = kind }
         return (kind, id, scope.level)
     }
 
-    /// The relationship `read` reads, as the context's `types` tell of it, or nil when it reads something else.
+    /// The reference `read` reads, as the context's `types` tell of it, or nil when it reads something else.
     func relation(_ read: Read) throws -> Relation? {
-        guard let (kind, id, level): (Kind, String, Int) = try kind(of: read), case .relationship(let table, let property) = kind,
-              let declared: Database.Relationship.Properties.Value = types[table]?.relationships[property] else { return nil }
+        guard let (kind, id, level): (Kind, String, Int) = try kind(of: read), case .reference(let table, let property) = kind,
+              let declared: Database.Reference.Properties.Value = types[table]?.references[property] else { return nil }
         guard types[declared.target] != nil else { throw unsupported(because: "reads \(table).\(property), and \(declared.target) cannot be stored") }
-        let side: Database.Relationship.Side = (type: table, property: property, isToOne: declared.isToOne)
+        let side: Database.Reference.Side = (type: table, property: property, isToOne: declared.isToOne)
         return (side: side, inverse: types.inverse(of: side), target: declared.target, id: id, level: level)
     }
 
-    /// Whether a value `expression` refers to meets `test`, which reads it as `variable`, for a relationship's property or one
+    /// Whether a value `expression` refers to meets `test`, which reads it as `variable`, for a reference's property or one
     /// reached through others, such as `$0.author?.publisher`. For another `purpose`, the value `test` writes, or how many
-    /// there are that meet it. Nil when `expression` reads no relationship.
+    /// there are that meet it. Nil when `expression` reads no reference.
     ///
     ///     // $0.author?.name == "Ann":
     ///     // found0: SELECT row_text(r0.id) AS id FROM "Author shown" AS r0 WHERE (coalesce(r0.ours, r0.theirs) ->> '$.name') IS ?1 COLLATE SWIFT
     ///     // shown.id IN (SELECT row_key(near) FROM "Book.author shown" WHERE far IN (SELECT id FROM found0))
     ///
     /// The values that meet a test are found once, then those that refer to them, both through an index. Only a test that also
-    /// reads the value the relationship is of runs for each value, over its own relationships.
+    /// reads the value the reference is of runs for each value, over its own references.
     ///
-    /// Which values are related, ``Database/Relationship/pairs(of:inverse:)`` says. One whose value has not arrived does not count.
+    /// Which values are related, ``Database/Reference/pairs(of:inverse:)`` says. One whose value has not arrived does not count.
     ///
-    /// `unwrapping` gives `variable` an optional that is no relationship, when one is reached through a relationship.
+    /// `unwrapping` gives `variable` an optional that is no reference, when one is reached through a reference.
     mutating func holding(
         _ expression: Any, as variable: PredicateExpressions.VariableID?, for purpose: Purpose = .test,
         unwrapping: (inout PredicateSQL, Any) -> Bool = { (_: inout PredicateSQL, _: Any) -> Bool in false }, where test: RelatedTest
@@ -145,10 +145,10 @@ extension PredicateSQL {
         return listed
     }
 
-    /// Whether `side` equals `other`, a constant, when `side` reads through a relationship, or is a related value or its id. Nil
+    /// Whether `side` equals `other`, a constant, when `side` reads through a reference, or is a related value or its id. Nil
     /// for any other two.
     ///
-    /// Two whole values are equal here when their ids are, as a relationship refers to a value and not to a version of it.
+    /// Two whole values are equal here when their ids are, as a reference refers to a value and not to a version of it.
     mutating func relatedEquality(_ side: any SQLExpression, _ constant: any SQLExpression, of type: Any.Type) throws -> String? {
         if let read = side.read(in: &self) {
             guard let (kind, id, level): (Kind, String, Int) = try kind(of: read) else { return nil }
@@ -161,9 +161,9 @@ extension PredicateSQL {
                 // A row is found by the bytes of its id, where `String`'s `==` can match others.
                 guard let json: JSONRepresentation = constant.constant?.json, Self.isKey(json) else { return nil }
                 return try matches(id, Database.Row.ID(id: json), read: read)
-            case .relationship:
+            case .reference:
                 if constant.constant?.json == .null { return try holding(side, as: nil) { (_: inout PredicateSQL, _: String) -> [String] in [] }.map { (held: String) -> String in "(NOT \(held))" } }
-                guard let key: Database.Row.ID = constant.id else { throw unsupported(because: "compares a relationship with a \(type) that has no id") }
+                guard let key: Database.Row.ID = constant.id else { throw unsupported(because: "compares a reference with a \(type) that has no id") }
                 return try holding(side, as: nil) { (query: inout PredicateSQL, id: String) throws -> [String] in try [query.matches(id, key)] }
             }
         }
@@ -183,11 +183,11 @@ extension PredicateSQL {
         return held.map { (held: String) -> String in isNil ? "(NOT \(held))" : held }
     }
 
-    /// Whether `side`, how many values a relationship refers to, compares by `symbol` with `constant`. Nil for any other two.
+    /// Whether `side`, how many values a reference refers to, compares by `symbol` with `constant`. Nil for any other two.
     ///
     ///     // $0.labels.count > 2: shown.id IN (SELECT row_key(near) FROM found1 GROUP BY near HAVING count(DISTINCT far) > ?1)
     ///
-    /// The relationships are counted together, and a value with none is in no group, so a test that none meets finds those that fail.
+    /// The references are counted together, and a value with none is in no group, so a test that none meets finds those that fail.
     mutating func relatedCount(_ side: any SQLExpression, _ symbol: String, _ constant: any SQLExpression) throws -> String? {
         guard let counted: Any = side.counted, case .number(let text)? = constant.constant?.json, let number: Int64 = Int64(text) else { return nil }
         let symbols: [String: (isMet: Bool, opposite: String)] = ["=": (0 == number, "!="), "!=": (0 != number, "="), "<": (0 < number, ">="), "<=": (0 <= number, ">"), ">": (0 > number, "<="), ">=": (0 >= number, "<")]

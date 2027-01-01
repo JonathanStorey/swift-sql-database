@@ -58,7 +58,7 @@ import Versioning
         let upload: Database.Upload = try #require(try pending().first)
         #expect(upload.type == "UploadTests.Book")
         #expect(upload.id == book.id.uuidString)
-        #expect(upload.relationship == nil)
+        #expect(upload.reference == nil)
         #expect(upload.assets.isEmpty)
         #expect(upload.change == .insert(json: #"{"id":"\#(book.id.uuidString)","title":"Emma","added":1.5}"#))
         // A plain decoder reads it, a date included.
@@ -133,26 +133,26 @@ import Versioning
         #expect(try Database.Upload(type: "Author", row: row)?.change == .insert(json: json))
     }
 
-    // MARK: Relationships
+    // MARK: References
 
-    /// A relationship is an upload of its own beside the values it relates, which never mention it, and its deletion still tells
+    /// A reference is an upload of its own beside the values it relates, which never mention it, and its deletion still tells
     /// which they were, also once the server deleted it too.
-    @Test func aRelationshipIsAnUploadOfItsOwn() throws {
+    @Test func aReferenceIsAnUploadOfItsOwn() throws {
         let jane: Author = Author(id: 7, name: "Jane")
         let book: Book = Book(title: "Emma")
         app.insert(book)
         app.insert(jane, into: book.author)
         try app.save()
         let uploads: [Database.Upload] = try upload(as: "1")
-        #expect(uploads.count == 3 && uploads.count { $0.relationship != nil } == 1)
-        let upload: Database.Upload = try #require(uploads.first { $0.relationship != nil })
-        let relationship: Database.Relationship = try #require(upload.relationship)
-        #expect(relationship.property == "author")
-        #expect(upload.id == relationship.id.uuidString)
-        #expect(relationship.source == Database.Relationship.End(type: "UploadTests.Book", id: book.id.uuidString))
-        #expect(relationship.target == Database.Relationship.End(type: "UploadTests.Author", id: "7"))
+        #expect(uploads.count == 3 && uploads.count { $0.reference != nil } == 1)
+        let upload: Database.Upload = try #require(uploads.first { $0.reference != nil })
+        let reference: Database.Reference = try #require(upload.reference)
+        #expect(reference.property == "author")
+        #expect(upload.id == reference.id.uuidString)
+        #expect(reference.source == Database.Reference.End(type: "UploadTests.Book", id: book.id.uuidString))
+        #expect(reference.target == Database.Reference.End(type: "UploadTests.Author", id: "7"))
         // Its ends name their values as the uploads of those do.
-        for end: Database.Relationship.End in [relationship.source, relationship.target] {
+        for end: Database.Reference.End in [reference.source, reference.target] {
             #expect(uploads.contains { $0.type == end.type && $0.id == end.id })
         }
 
@@ -165,31 +165,31 @@ import Versioning
             }
             let deletion: Database.Upload = try #require(try pending().first)
             #expect(deletion.change == .delete(tag: Data("1".utf8)))
-            #expect(deletion.relationship?.id == relationship.id)
-            #expect(deletion.relationship?.source == relationship.source && deletion.relationship?.target == relationship.target)
+            #expect(deletion.reference?.id == reference.id)
+            #expect(deletion.reference?.source == reference.source && deletion.reference?.target == reference.target)
         }
     }
 
-    /// A server that keeps only a column, such as `author_id`, makes the same relationship again from it.
-    @Test func aRelationshipMadeAgainIsRead() throws {
+    /// A server that keeps only a column, such as `author_id`, makes the same reference again from it.
+    @Test func aReferenceMadeAgainIsRead() throws {
         let book: Book = Book(title: "Emma")
         let tag: Data = Data("1".utf8)
-        let relationship: Database.Relationship = Database.Relationship(source: .init(type: "UploadTests.Book", id: book.id.uuidString), property: "author", target: .init(type: "UploadTests.Author", id: "7"))
-        let again: Database.Relationship = Database.Relationship(source: relationship.source, property: "author", target: relationship.target)
-        #expect(relationship.id == again.id)
+        let reference: Database.Reference = Database.Reference(source: .init(type: "UploadTests.Book", id: book.id.uuidString), property: "author", target: .init(type: "UploadTests.Author", id: "7"))
+        let again: Database.Reference = Database.Reference(source: reference.source, property: "author", target: reference.target)
+        #expect(reference.id == again.id)
         try inbox.insert(json: JSONRepresentation(book).description, id: book.id.uuidString, tag: tag, type: "UploadTests.Book")
         inbox.insert(json: #"{"id":7,"name":"Jane"}"#, id: "7", tag: tag, type: "UploadTests.Author")
-        try inbox.insert(json: JSONRepresentation(relationship).description, id: relationship.id.uuidString, tag: tag, type: Database.Relationship.table)
+        try inbox.insert(json: JSONRepresentation(reference).description, id: reference.id.uuidString, tag: tag, type: Database.Reference.table)
         try inbox.save()
         let fetched: Book = try #require(app.fetch(Book.self, id: book.id))
         #expect(app.fetch(fetched.author) == Author(id: 7, name: "Jane"))
     }
 
-    /// A record under a relationship's name that is not one is no relationship, rather than an error.
-    @Test func whatIsNotARelationshipReadsAsNone() throws {
+    /// A record under a reference's name that is not one is no reference, rather than an error.
+    @Test func whatIsNotAReferenceReadsAsNone() throws {
         let sent: Data = try JSONBEncoder().encode(parsing: "{}")
         let row: Database.Row = Database.Row(id: "x", schema: nil, modified: Date(), ours: sent, upload: Database.Row.Upload(key: UUID(), tag: nil, creates: true, sent: sent))
-        #expect(try #require(try Database.Upload(type: Database.Relationship.table, row: row)).relationship == nil)
+        #expect(try #require(try Database.Upload(type: Database.Reference.table, row: row)).reference == nil)
     }
 
     /// A newer version from the server arrives before it refuses an edit: what the two merge to is shown everywhere, and sent next.

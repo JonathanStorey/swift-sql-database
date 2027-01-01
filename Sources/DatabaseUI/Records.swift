@@ -120,13 +120,13 @@ extension Records {
         public func insert(_ values: [Value]) { source.context.insert(values) }
 
         /// Deletes a value from the context.
-        public func delete(_ value: Value) { source.context.delete(Value.self, id: value.id) }
+        public func delete(_ value: Value) { source.context.delete(value) }
 
         /// Deletes several values from the context.
-        public func delete(_ values: [Value]) { for value: Value in values { delete(value) } }
+        public func delete(_ values: [Value]) { source.context.delete(values) }
 
         /// Deletes the values at a set of offsets, such as those that `onDelete(perform:)` provides.
-        public func delete(atOffsets offsets: IndexSet) { for offset: Int in offsets { source.context.delete(Value.self, id: records[offset].id) } }
+        public func delete(atOffsets offsets: IndexSet) { source.context.delete(offsets.map { (offset: Int) -> Value in records[offset].wrappedValue }) }
     }
 }
 
