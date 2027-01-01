@@ -38,8 +38,8 @@ import Versioning
     let bob: Author = Author(id: 2, name: "Bob")
     let tags: [Tag] = ["fiction", "classic", "short", "funny"].map { (id: String) -> Tag in Tag(id: id) }
 
-    static func relationships(_ database: Database) throws -> [Database.Relationship] {
-        Database.Context(database).fetch(Database.Relationship.self)
+    static func relationships(_ database: Database) throws -> [Database.Reference] {
+        Database.Context(database).fetch(Database.Reference.self)
     }
 
     // MARK: Inserting many
@@ -165,22 +165,22 @@ import Versioning
         context.insert(tags[0])
         try context.save()
         #expect(context.fetchCount(book.tags) == 0)
-        typealias End = Database.Relationship.End
+        typealias End = Database.Reference.End
         let holder: End = End(type: Database.tableName(for: Book.self), id: book.id.uuidString)
         let kind: String = Database.tableName(for: Tag.self)
         let other: Database.Context = Database.Context(database)
-        other.insert(Database.Relationship(source: holder, property: "tags", target: End(type: kind, id: tags[0].id)))
+        other.insert(Database.Reference(source: holder, property: "tags", target: End(type: kind, id: tags[0].id)))
         // As a device that knew only `Tag.books` would have made it.
-        other.insert(Database.Relationship(source: End(type: kind, id: tags[0].id), property: "books", target: holder))
+        other.insert(Database.Reference(source: End(type: kind, id: tags[0].id), property: "books", target: holder))
         try other.save()
         #expect(context.fetch(book.tags) == [tags[0]])
         #expect(context.fetchCount(book.tags) == 1)
 
-        let missing: Database.Relationship = Database.Relationship(source: holder, property: "tags", target: End(type: kind, id: "missing"))
+        let missing: Database.Reference = Database.Reference(source: holder, property: "tags", target: End(type: kind, id: "missing"))
         let json: String = String(decoding: try JSONEncoder().encode(missing), as: UTF8.self)
         let server: Inbox = Inbox(database)
-        server.insert(json: json, id: missing.id.uuidString, tag: Data([1]), type: Database.Relationship.table)
-        server.insert(json: json, id: "no UUID", tag: Data([1]), type: Database.Relationship.table)
+        server.insert(json: json, id: missing.id.uuidString, tag: Data([1]), type: Database.Reference.table)
+        server.insert(json: json, id: "no UUID", tag: Data([1]), type: Database.Reference.table)
         try server.save()
         #expect(try Self.relationships(database).count > 2)
         #expect(context.fetch(book.tags) == [tags[0]])
@@ -424,11 +424,11 @@ import Versioning
     // MARK: Both sides
 
     @Test func aTypeTellsItsOtherSides() throws {
-        let book: Database.Relationship.Properties = try Database.Relationship.properties(of: Book.self)
+        let book: Database.Reference.Properties = try Database.Reference.properties(of: Book.self)
         #expect(book.mapValues(\.inverse) == ["author": "books", "tags": nil])
         #expect(book.mapValues(\.isToOne) == ["author": true, "tags": false])
-        #expect(try Database.Relationship.properties(of: Tag.self).mapValues(\.inverse) == ["books": "tags"])
-        #expect(try Database.Relationship.properties(of: Person.self).mapValues(\.inverse) == ["follows": nil, "followers": "follows"])
+        #expect(try Database.Reference.properties(of: Tag.self).mapValues(\.inverse) == ["books": "tags"])
+        #expect(try Database.Reference.properties(of: Person.self).mapValues(\.inverse) == ["follows": nil, "followers": "follows"])
     }
 
     @Test(arguments: [true, false]) func oneAuthorHasManyBooks(isFirst: Bool) throws {
@@ -455,7 +455,7 @@ import Versioning
         }
         #expect(try Self.relationships(database).count == 3)
         // The link starts at the side without `from:`, whichever made it.
-        #expect(try Self.relationships(database).allSatisfy { (relationship: Database.Relationship) -> Bool in relationship.source.type == Database.tableName(for: Author.self) && relationship.property == "books" })
+        #expect(try Self.relationships(database).allSatisfy { (relationship: Database.Reference) -> Bool in relationship.source.type == Database.tableName(for: Author.self) && relationship.property == "books" })
         if isFirst { context.remove(ann, from: books[0].author) } else { context.remove(books[0], from: ann.books) }
         try context.save()
         #expect(context.fetch(ann.books) == [books[2]])
@@ -509,9 +509,9 @@ import Versioning
         for author: Author in [ann, bob] { context.insert(author) }
         context.insert(book)
         for (id, seconds): (Int, Double) in [(1, 1), (2, 2)] {
-            let source: Database.Relationship.End = Database.Relationship.End(type: Database.tableName(for: Author.self), id: "\(id)")
-            let target: Database.Relationship.End = Database.Relationship.End(type: Database.tableName(for: Book.self), id: book.id.uuidString)
-            context.insert(Database.Relationship(source: source, property: "books", target: target, timestamp: try! Timestamp(Date(timeIntervalSince1970: seconds))))
+            let source: Database.Reference.End = Database.Reference.End(type: Database.tableName(for: Author.self), id: "\(id)")
+            let target: Database.Reference.End = Database.Reference.End(type: Database.tableName(for: Book.self), id: book.id.uuidString)
+            context.insert(Database.Reference(source: source, property: "books", target: target, timestamp: try! Timestamp(Date(timeIntervalSince1970: seconds))))
         }
         #expect(context.fetch(book.author) == bob)
         try context.save()
@@ -554,10 +554,10 @@ import Versioning
     }
 
     @Test func aFromThatNamesNoOtherSideThrows() throws {
-        #expect(try Database.Relationship.properties(of: Plain.self).mapValues(\.isToOne) == ["tags": false, "author": true])
-        #expect(try Database.Relationship.properties(of: Step.self).mapValues(\.inverse) == ["next": nil, "previous": "next"])
-        #expect(throws: DatabaseError.self) { try Database.Relationship.properties(of: Stranger.self) }
-        #expect(throws: DatabaseError.self) { try Database.Relationship.properties(of: Computed.self) }
+        #expect(try Database.Reference.properties(of: Plain.self).mapValues(\.isToOne) == ["tags": false, "author": true])
+        #expect(try Database.Reference.properties(of: Step.self).mapValues(\.inverse) == ["next": nil, "previous": "next"])
+        #expect(throws: DatabaseError.self) { try Database.Reference.properties(of: Stranger.self) }
+        #expect(throws: DatabaseError.self) { try Database.Reference.properties(of: Computed.self) }
     }
 
     // MARK: Contexts and deletions

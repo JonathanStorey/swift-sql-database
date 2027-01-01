@@ -8,7 +8,7 @@ extension Database.Context {
     func notify(_ changed: Database.Changes, hadChanges: Bool? = nil) {
         let (hasTurned, told): (Bool, Told?) = drafts.connection.withLock { (drafts: inout Database.Connection) -> (Bool, Told?) in
             // A list that cannot be read says so where it is fetched.
-            let told: Told? = changed.values.flatMap { (values: Set<Database.Relationship.End>) -> Told? in try? follow(Array(values), isCounted: changed.isCounted, drafts: &drafts) }
+            let told: Told? = changed.values.flatMap { (values: Set<Database.Reference.End>) -> Told? in try? follow(Array(values), isCounted: changed.isCounted, drafts: &drafts) }
             if told == nil { drafts.forgetFollowed() }
             return (hadChanges.map { (hadChanges: Bool) -> Bool in hadChanges != !drafts.changed.isEmpty } ?? false, told)
         }
@@ -26,7 +26,7 @@ extension Database.Context {
     func notify<Value>(_ keyPath: KeyPath<Database.Context, Value>) { registrar.withMutation(of: self, keyPath: keyPath) {} }
 
     /// Has whoever reads now told of the next edit of the value at `end`, even when there is no such value yet.
-    func register(_ end: Database.Relationship.End) { registrar.access(self, keyPath: \.[.value(end)]) }
+    func register(_ end: Database.Reference.End) { registrar.access(self, keyPath: \.[.value(end)]) }
 
     /// Has whoever reads now told as an edit changes what `query` shows.
     func register(_ query: Query) { registrar.access(self, keyPath: \.[.list(query)]) }
@@ -39,7 +39,7 @@ extension Database.Context {
     private subscript(observed: Observed) -> Void { () }
 
     private enum Observed: Hashable {
-        case value(Database.Relationship.End)
+        case value(Database.Reference.End)
         case list(Query)
     }
 
@@ -50,7 +50,7 @@ extension Database.Context {
 
     /// Tells those who read these, in one animation where a view's rows come, go or move, as a list that is updated twice at once takes the
     /// first update's.
-    private func notify(hasTurned: Bool, isCounted: Bool, values: [Database.Relationship.End], told: Told) {
+    private func notify(hasTurned: Bool, isCounted: Bool, values: [Database.Reference.End], told: Told) {
         let animate: Animate? = told.areMoved ? Self.animate.withLock { (animate: inout Animate?) -> Animate? in animate } : nil
         guard let animate else { return tell(hasTurned: hasTurned, isCounted: isCounted, values: values, queries: told.queries) }
         animate { () -> Void in tell(hasTurned: hasTurned, isCounted: isCounted, values: values, queries: told.queries) }
@@ -65,20 +65,20 @@ extension Database.Context {
     package static func animate(_ animate: @escaping Animate) { Self.animate.withLock { (kept: inout Animate?) -> Void in kept = animate } }
 
     /// Tells those who read these. `hasTurned` when something waits to be saved and nothing did, or the other way around.
-    private func tell(hasTurned: Bool, isCounted: Bool, values: [Database.Relationship.End], queries: [Query]) {
+    private func tell(hasTurned: Bool, isCounted: Bool, values: [Database.Reference.End], queries: [Query]) {
         if hasTurned { notify(\.hasChanges) }
         if isCounted { notify(\.count) }
-        for value: Database.Relationship.End in values { notify(\.[.value(value)]) }
+        for value: Database.Reference.End in values { notify(\.[.value(value)]) }
         for query: Query in queries { notify(\.[.list(query)]) }
     }
 
     /// Changes the drafts with `body`, and then tells those who read what changed: the values it returns, and with `isCounted` how many
     /// values or relationships there are.
-    func edit(_ body: (inout Database.Connection) throws -> (values: [Database.Relationship.End], isCounted: Bool)) {
+    func edit(_ body: (inout Database.Connection) throws -> (values: [Database.Reference.End], isCounted: Bool)) {
         do {
-            let (hasTurned, values, isCounted, told): (Bool, [Database.Relationship.End], Bool, Told) = try drafts.connection.withLock { (drafts: inout Database.Connection) throws -> (Bool, [Database.Relationship.End], Bool, Told) in
+            let (hasTurned, values, isCounted, told): (Bool, [Database.Reference.End], Bool, Told) = try drafts.connection.withLock { (drafts: inout Database.Connection) throws -> (Bool, [Database.Reference.End], Bool, Told) in
                 let hadChanges: Bool = !drafts.changed.isEmpty
-                let (values, isCounted): ([Database.Relationship.End], Bool) = try body(&drafts)
+                let (values, isCounted): ([Database.Reference.End], Bool) = try body(&drafts)
                 return (hadChanges != !drafts.changed.isEmpty, values, isCounted, try follow(values, isCounted: isCounted, drafts: &drafts))
             }
             notify(hasTurned: hasTurned, isCounted: isCounted, values: values, told: told)

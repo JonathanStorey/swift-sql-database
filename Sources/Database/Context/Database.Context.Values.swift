@@ -202,10 +202,10 @@ extension Database.Context {
                 return try drafts.snapshot { (drafts: inout Database.Connection) throws -> Bool in
                     let schema: Database.Schema = try update(type, drafts: &drafts)
                     for (related, _): (String, [String]) in condition?.related ?? [] { if let schema: Database.Schema = drafts.types[related] { try update(schema, hidesUnreadable: true, drafts: &drafts) } }
-                    let scope: Database.Relationship.Scope? = schema.relationships.isEmpty ? nil : Database.Relationship.Scope.$current.withValue(use == .live ? Database.Relationship.Scope(live: self) : nil) { () -> Database.Relationship.Scope in
-                        Database.Relationship.Scope(value: (type: schema.table, id: "", relationships: schema.relationships), isDecoding: true)
+                    let scope: Database.Reference.Scope? = schema.relationships.isEmpty ? nil : Database.Reference.Scope.$current.withValue(use == .live ? Database.Reference.Scope(live: self) : nil) { () -> Database.Reference.Scope in
+                        Database.Reference.Scope(value: (type: schema.table, id: "", relationships: schema.relationships), isDecoding: true)
                     }
-                    let isFar: Bool = try Database.Relationship.Scope.$current.withValue(scope) { () throws -> Bool in
+                    let isFar: Bool = try Database.Reference.Scope.$current.withValue(scope) { () throws -> Bool in
                         try Self.forEachValue(of: type, in: schema.table, where: condition, orderedBy: order, limit: isInSwift && limit != 0 ? nil : limit, drafts: &drafts) { (_: Database.Row.ID, value: T) -> Void in values.append(value) }
                     }
                     if isInSwift { values = try list.sorted(values) }
@@ -583,12 +583,12 @@ extension Database.Context {
     private static func related(to predicate: PredicateSQL?, drafts: inout Database.Connection) throws -> String {
         guard let predicate, !predicate.links.isEmpty else { return "" }
         let document: String = Database.Connection.document
-        var tables: [String] = [Database.Relationship.table]
+        var tables: [String] = [Database.Reference.table]
         for (related, _): (String, [String]) in predicate.related {
             if !tables.contains(related) { tables.append(related) }
         }
         let shown: [String] = try tables.map { (table: String) throws -> String in
-            let isRelationship: Bool = table == Database.Relationship.table
+            let isRelationship: Bool = table == Database.Reference.table
             let isServed: Bool = try !isRelationship && predicate.related.contains { (related: String, columns: [String]) throws -> Bool in
                 try related == table && !columns.isEmpty && isIndexed([columns[0]], of: table, drafts: &drafts)
             }
@@ -607,8 +607,8 @@ extension Database.Context {
             return "\(PredicateSQL.shown(table))(\(columns)) AS NOT MATERIALIZED (\(arms.joined(separator: " UNION ALL ")))"
         }
         // Sorted, so that the same query is spelled the same, and its statement kept.
-        let links: [String] = predicate.links.sorted { $0.key < $1.key }.map { (name: String, link: (side: Database.Relationship.Side, inverse: Database.Relationship.Side?)) -> String in
-            "\(name)(near, far) AS NOT MATERIALIZED (\(Database.Relationship.pairs(of: link.side, inverse: link.inverse)))"
+        let links: [String] = predicate.links.sorted { $0.key < $1.key }.map { (name: String, link: (side: Database.Reference.Side, inverse: Database.Reference.Side?)) -> String in
+            "\(name)(near, far) AS NOT MATERIALIZED (\(Database.Reference.pairs(of: link.side, inverse: link.inverse)))"
         }
         let found: [String] = predicate.found.enumerated().map { (index: Int, sql: String) -> String in "found\(index) AS MATERIALIZED (\(sql))" }
         return "WITH " + (shown + links + found).joined(separator: ", ") + " "
@@ -638,7 +638,7 @@ extension Database.Context {
         var count: Int = 0
         let decoder: JSONBDecoder = JSONBDecoder(assetsDirectory: drafts.assetsDirectory)
         // Told each row it reads, when the type has relationships.
-        let scope: Database.Relationship.Scope? = Database.Relationship.Scope.current
+        let scope: Database.Reference.Scope? = Database.Reference.Scope.current
         var way: Way = try way(through: table, where: predicate, orderedBy: order, limit: limit, drafts: &drafts)
         var isFar: Bool = false
         reading: while let statement: OpaquePointer = try list(table, by: way, orderedBy: order, limit: bound, selecting: Database.Connection.document + ", id", drafts: &drafts) {
@@ -692,7 +692,7 @@ extension Database.Context {
     /// find each again by its id.
     static func forEachValue<T: Decodable>(of type: T.Type, ids: [String], in table: String, drafts: inout Database.Connection, _ body: (Int, T?) -> Void) throws {
         let decoder: JSONBDecoder = JSONBDecoder(assetsDirectory: drafts.assetsDirectory)
-        let scope: Database.Relationship.Scope? = Database.Relationship.Scope.current
+        let scope: Database.Reference.Scope? = Database.Reference.Scope.current
         try forEachRow(ids: ids, in: table, selecting: Database.Connection.document, drafts: &drafts) { (index: Int, row: OpaquePointer?) -> Void in
             scope?.value?.id = ids[index]
             // As in `forEachValue(of:in:where:orderedBy:limit:_:)`.

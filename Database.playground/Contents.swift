@@ -73,7 +73,7 @@ final class MemoryServer: SyncableServer {
 
     struct State {
         /// The records, by type and id, in the order they last changed.
-        var records: [(key: Database.Relationship.End, record: Record)] = []
+        var records: [(key: Database.Reference.End, record: Record)] = []
         var files: [String: URL] = [:]
         var version: Int = 0
         var isOffline: Bool = false
@@ -99,7 +99,7 @@ final class MemoryServer: SyncableServer {
 
     func fetchChanges(_ session: Database.Session) async throws {
         let start: Int = Self.version(try await session.token)
-        let page: (records: [(key: Database.Relationship.End, record: Record)], files: [String: URL], version: Int) = try state.withLock { (state: inout State) in
+        let page: (records: [(key: Database.Reference.End, record: Record)], files: [String: URL], version: Int) = try state.withLock { (state: inout State) in
             if state.isOffline { throw Offline() }
             return (records: state.records.filter { $0.record.version > start }, files: state.files, version: state.version)
         }
@@ -126,7 +126,7 @@ final class MemoryServer: SyncableServer {
     private func save(_ upload: Database.Upload) throws -> Database.Upload.Answer {
         try state.withLock { (state: inout State) throws -> Database.Upload.Answer in
             if state.isOffline { throw Offline() }
-            let key: Database.Relationship.End = Database.Relationship.End(type: upload.type, id: upload.id)
+            let key: Database.Reference.End = Database.Reference.End(type: upload.type, id: upload.id)
             let index: Int? = state.records.firstIndex { $0.key == key }
             let live: Record? = index.flatMap { state.records[$0].record.json == nil ? nil : state.records[$0].record }
             let (json, tag): (String?, Data?) = switch upload.change {

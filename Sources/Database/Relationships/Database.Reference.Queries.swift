@@ -6,7 +6,7 @@ import CSQLite
 import Foundation
 import Versioning
 
-extension Database.Relationship {
+extension Database.Reference {
     /// A relationship as a lookup from one end finds it: its id, its timestamp, the id of the value at the other end,
     /// and whether none made later holds that value's side, where that was asked.
     typealias Found = (id: UUID, timestamp: UUID, other: String, isNewest: Bool)
@@ -21,7 +21,7 @@ extension Database.Relationship {
     /// the id of one it refers to. Whatever reads through a relationship joins it, by the name ``PredicateSQL/shown(_:)``.
     ///
     ///     // Book.author, whose other side is Author.books:
-    ///     // SELECT link."source.id", link."target.id" FROM "Database.Relationship shown" AS link
+    ///     // SELECT link."source.id", link."target.id" FROM "Database.Reference shown" AS link
     ///     // WHERE link.property = 'author' AND link."source.type" = 'Book' AND NOT EXISTS (… AS rival …)
     ///
     /// It has the rules ``Connection/targets(of:inverse:)`` follows. Of those of a side that refers to one value, only the newest counts. And one
@@ -148,14 +148,14 @@ extension Database.Connection {
     ///
     /// When the `inverse` refers to one value, each found is the newest there or not, which costs a search for each. Unless
     /// `isRanked` asks for that, all are said to be.
-    mutating func relationships(of place: Database.Relationship.Place, with other: String? = nil, inverse: Database.Relationship.Side?, isRanked: Bool = false) throws -> [Database.Relationship.Found] {
-        let isDrafted: Bool = isDrafts && changed.contains(Database.Relationship.table)
+    mutating func relationships(of place: Database.Reference.Place, with other: String? = nil, inverse: Database.Reference.Side?, isRanked: Bool = false) throws -> [Database.Reference.Found] {
+        let isDrafted: Bool = isDrafts && changed.contains(Database.Reference.table)
         let isRanked: Bool = isRanked && inverse?.isToOne == true
-        var found: [Database.Relationship.Found] = []
+        var found: [Database.Reference.Found] = []
         var isMissing: Bool = false
-        for (index, source): (Int, Database.Relationship.Side?) in [place.side, inverse].enumerated() {
+        for (index, source): (Int, Database.Reference.Side?) in [place.side, inverse].enumerated() {
             guard let source else { continue }
-            let queries: Database.Relationship.Queries = other == nil ? Database.Relationship.queries[index] : Database.Relationship.pairs[index]
+            let queries: Database.Reference.Queries = other == nil ? Database.Reference.queries[index] : Database.Reference.pairs[index]
             // A database's own connection has no container, and a table not made yet holds none.
             let sources: [String] = !isDrafts ? [queries.own] : isDrafted ? [queries.own, queries.undrafted] : [isRanked ? queries.newest : queries.saved]
             for sql: String in sources {
@@ -186,7 +186,7 @@ extension Database.Connection {
         // device.
         return found.indices.sorted { (left: Int, right: Int) -> Bool in
             found[left].timestamp == found[right].timestamp ? found[left].id > found[right].id : found[left].timestamp > found[right].timestamp
-        }.map { (index: Int) -> Database.Relationship.Found in found[index] }
+        }.map { (index: Int) -> Database.Reference.Found in found[index] }
     }
 
     /// The ids of the values a property refers to: the newest when it refers to one, otherwise each once, in the order they were
@@ -195,11 +195,11 @@ extension Database.Connection {
     /// When the `inverse` refers to one value, a relationship counts only if it is also the newest there. Two devices can each
     /// give one passport to another person: the later one has it, seen from every side, and the other person has none. `body` runs with
     /// the id of each value lost so, which comes back once the other lets go of it.
-    mutating func targets(of place: Database.Relationship.Place, inverse: Database.Relationship.Side?, forEachLost body: (String) -> Void = { (_: String) -> Void in }) throws -> [String] {
-        let found: [Database.Relationship.Found] = try relationships(of: place, inverse: inverse, isRanked: true)
+    mutating func targets(of place: Database.Reference.Place, inverse: Database.Reference.Side?, forEachLost body: (String) -> Void = { (_: String) -> Void in }) throws -> [String] {
+        let found: [Database.Reference.Found] = try relationships(of: place, inverse: inverse, isRanked: true)
         var targets: [String] = []
         var seen: Set<String> = []
-        for relationship: Database.Relationship.Found in place.side.isToOne ? Array(found.prefix(1)) : found.reversed() {
+        for relationship: Database.Reference.Found in place.side.isToOne ? Array(found.prefix(1)) : found.reversed() {
             if !relationship.isNewest { body(relationship.other) } else if seen.insert(relationship.other).inserted { targets.append(relationship.other) }
         }
         return targets
@@ -216,18 +216,18 @@ extension Database.Connection {
     /// that a property refers to one value, so a context that knows them deletes the older.
     /// - Returns: The relationships that came back, which then compete as any that arrive do.
     mutating func settleRelationships(deleted: [(table: String, id: Database.Row.ID)], removed: [Data]) throws -> [Database.Row.ID] {
-        let table: String = Database.Relationship.table
+        let table: String = Database.Reference.table
         var returned: [Database.Row.ID] = []
-        guard !deleted.isEmpty || !removed.isEmpty, try statement(ifTablesExist: Database.Relationship.touching) != nil else { return returned }
+        guard !deleted.isEmpty || !removed.isEmpty, try statement(ifTablesExist: Database.Reference.touching) != nil else { return returned }
         for value: Data in removed {
-            guard let relationship: Database.Relationship = try? JSONBDecoder().decode(Database.Relationship.self, from: value) else { continue }
+            guard let relationship: Database.Reference = try? JSONBDecoder().decode(Database.Reference.self, from: value) else { continue }
             // Deleted elsewhere, and edited here: the app has yet to say which it is.
-            let values: [Database.Row] = try [relationship.source, relationship.target].compactMap { (end: Database.Relationship.End) throws -> Database.Row? in
+            let values: [Database.Row] = try [relationship.source, relationship.target].compactMap { (end: Database.Reference.End) throws -> Database.Row? in
                 try fetch(id: end.id, in: end.type).flatMap { (row: Database.Row) -> Database.Row? in row.value == nil ? nil : row }
             }
             guard values.count == 2, values.contains(where: { (row: Database.Row) -> Bool in row.theirs == nil && row.needsMerge }) else { continue }
             let id: Database.Row.ID = relationship.id.text
-            try merge(Database.Row(id: id, schema: nil, modified: Date(), ours: JSONBEncoder().encode(relationship)), over: fetch(id: id, in: table), into: table, using: Database.Relationship.schema)
+            try merge(Database.Row(id: id, schema: nil, modified: Date(), ours: JSONBEncoder().encode(relationship)), over: fetch(id: id, in: table), into: table, using: Database.Reference.schema)
             returned.append(id)
         }
         try settleRelationships(deleted: deleted, using: [:])
@@ -243,15 +243,15 @@ extension Database.Connection {
     ///
     /// `types` are those the context knows, by table.
     mutating func settleRelationships(deleted: [(table: String, id: Database.Row.ID)] = [], added: [Database.Row.ID] = [], arrived: [Database.Row.ID] = [], using types: [String: Database.Schema]) throws {
-        typealias End = Database.Relationship.End
-        let table: String = Database.Relationship.table
-        guard try statement(ifTablesExist: Database.Relationship.touching) != nil else { return }
+        typealias End = Database.Reference.End
+        let table: String = Database.Reference.table
+        guard try statement(ifTablesExist: Database.Reference.touching) != nil else { return }
         var ended: Set<UUID> = []
         // Whether each end is a value here, asked once, as many relationships often share one, such as an author or a tag.
         var isHere: [End: Bool] = [:]
         for (index, id): (Int, Database.Row.ID) in (added + arrived).enumerated() {
             // One deleted here, or that a server wrote and does not read as a relationship, is none.
-            guard let relationship: Database.Relationship.Undated = try relationships(Database.Relationship.identified, [id]).first else { continue }
+            guard let relationship: Database.Reference.Undated = try relationships(Database.Reference.identified, [id]).first else { continue }
             let isWhole: Bool = try index >= added.count || [relationship.source, relationship.target].allSatisfy { (end: End) throws -> Bool in
                 if let isKnown: Bool = isHere[end] { return isKnown }
                 let isValue: Bool = try hasValue(id: end.id, in: end.type) == true
@@ -262,27 +262,27 @@ extension Database.Connection {
                 ended.insert(relationship.id)
                 continue
             }
-            for found: [Database.Relationship.Found] in try competing(with: relationship, using: types) { ended.formUnion(found.dropFirst().map(\.id)) }
+            for found: [Database.Reference.Found] in try competing(with: relationship, using: types) { ended.formUnion(found.dropFirst().map(\.id)) }
         }
         for (type, id): (String, Database.Row.ID) in deleted where try hasValue(id: id, in: type) != true {
             let end: End = End(type: type, id: id)
-            for relationship: Database.Relationship.Undated in try relationships(touching: end) {
+            for relationship: Database.Reference.Undated in try relationships(touching: end) {
                 ended.insert(relationship.id)
                 ended.formUnion(try older(than: relationship, leaving: end, using: types))
             }
         }
         for id: UUID in ended {
             guard let stored: Database.Row = try fetch(id: id.text, in: table), let value: Data = stored.value else { continue }
-            try merge(Database.Row(id: stored.id, schema: nil, modified: Date(), ours: Database.Row.tombstone, base: value), over: stored, into: table, using: Database.Relationship.schema)
+            try merge(Database.Row(id: stored.id, schema: nil, modified: Date(), ours: Database.Row.tombstone, base: value), over: stored, into: table, using: Database.Reference.schema)
         }
     }
 
     /// Every relationship at an end of `relationship` that refers to one value, by end, newest first, leaving out the end `gone`.
-    private mutating func competing(with relationship: Database.Relationship.Undated, leaving gone: Database.Relationship.End? = nil, using types: [String: Database.Schema]) throws -> [[Database.Relationship.Found]] {
-        guard let declared: Database.Relationship.Properties.Value = types[relationship.source.type]?.relationships[relationship.property] else { return [] }
-        let source: Database.Relationship.Side = (type: relationship.source.type, property: relationship.property, isToOne: declared.isToOne)
-        let target: Database.Relationship.Side? = types.inverse(of: source)
-        var competing: [[Database.Relationship.Found]] = []
+    private mutating func competing(with relationship: Database.Reference.Undated, leaving gone: Database.Reference.End? = nil, using types: [String: Database.Schema]) throws -> [[Database.Reference.Found]] {
+        guard let declared: Database.Reference.Properties.Value = types[relationship.source.type]?.relationships[relationship.property] else { return [] }
+        let source: Database.Reference.Side = (type: relationship.source.type, property: relationship.property, isToOne: declared.isToOne)
+        let target: Database.Reference.Side? = types.inverse(of: source)
+        var competing: [[Database.Reference.Found]] = []
         if source.isToOne, relationship.source != gone { competing.append(try self.relationships(of: (id: relationship.source.id, side: source), inverse: target)) }
         if let target, target.isToOne, relationship.target != gone { competing.append(try self.relationships(of: (id: relationship.target.id, side: target), inverse: source)) }
         return competing
@@ -290,20 +290,20 @@ extension Database.Connection {
 
     /// Those that would show in the place of `relationship` once it ends with the value at `gone`, as two devices can each give one book
     /// an author. They end with it.
-    mutating func older(than relationship: Database.Relationship.Undated, leaving gone: Database.Relationship.End, using types: [String: Database.Schema]) throws -> [UUID] {
-        try competing(with: relationship, leaving: gone, using: types).flatMap { (found: [Database.Relationship.Found]) -> [UUID] in
-            found.drop { (other: Database.Relationship.Found) -> Bool in other.id != relationship.id }.dropFirst().map(\.id)
+    mutating func older(than relationship: Database.Reference.Undated, leaving gone: Database.Reference.End, using types: [String: Database.Schema]) throws -> [UUID] {
+        try competing(with: relationship, leaving: gone, using: types).flatMap { (found: [Database.Reference.Found]) -> [UUID] in
+            found.drop { (other: Database.Reference.Found) -> Bool in other.id != relationship.id }.dropFirst().map(\.id)
         }
     }
 
     /// Whether any relationship a context shows refers to the value at `end`, or one of its own, through a property whose other side refers
     /// back, does to another. Its own one-sided relationships do not count.
-    mutating func isReferred(to end: Database.Relationship.End) throws -> Bool {
-        let sides: [String] = (types[end.type]?.relationships ?? [:]).compactMap { (property: String, declared: Database.Relationship.Properties.Value) -> String? in
+    mutating func isReferred(to end: Database.Reference.End) throws -> Bool {
+        let sides: [String] = (types[end.type]?.relationships ?? [:]).compactMap { (property: String, declared: Database.Reference.Properties.Value) -> String? in
             types.inverse(of: (type: end.type, property: property, isToOne: declared.isToOne)) == nil ? nil : property
         }
         for side: String? in [nil] + sides {
-            for sql: String in side == nil ? Database.Relationship.referring : Database.Relationship.referred {
+            for sql: String in side == nil ? Database.Reference.referring : Database.Reference.referred {
                 guard let statement: OpaquePointer = try self.statement(ifTablesExist: sql) else { continue }
                 defer { sqlite3_reset(statement); sqlite3_clear_bindings(statement) }
                 for (parameter, text): (Int32, String?) in [(1, end.id), (2, end.type), (3, side)] {
@@ -317,29 +317,29 @@ extension Database.Connection {
     }
 
     /// Every relationship that `property` of `source` has here, or had until it was deleted, if that has not been uploaded.
-    mutating func relationships(of source: Database.Relationship.End, property: String) throws -> [Database.Relationship.Undated] {
-        guard try statement(ifTablesExist: Database.Relationship.held) != nil else { return [] }
-        return try relationships(Database.Relationship.held, [source.id, source.type, property])
+    mutating func relationships(of source: Database.Reference.End, property: String) throws -> [Database.Reference.Undated] {
+        guard try statement(ifTablesExist: Database.Reference.held) != nil else { return [] }
+        return try relationships(Database.Reference.held, [source.id, source.type, property])
     }
 
     /// Every relationship of the value at `end`, from either end: on a context's drafts, those the context shows.
-    mutating func relationships(touching end: Database.Relationship.End) throws -> [Database.Relationship.Undated] {
-        var found: [Database.Relationship.Undated] = []
-        let sources: [String] = !isDrafts ? [Database.Relationship.touching] : changed.contains(Database.Relationship.table)
-            ? [Database.Relationship.touching, Database.Relationship.undraftedTouching] : [Database.Relationship.savedTouching]
+    mutating func relationships(touching end: Database.Reference.End) throws -> [Database.Reference.Undated] {
+        var found: [Database.Reference.Undated] = []
+        let sources: [String] = !isDrafts ? [Database.Reference.touching] : changed.contains(Database.Reference.table)
+            ? [Database.Reference.touching, Database.Reference.undraftedTouching] : [Database.Reference.savedTouching]
         for sql: String in sources where try statement(ifTablesExist: sql) != nil {
             found += try relationships(sql, [end.id, end.type])
         }
         return found
     }
 
-    /// The relationships of this database that `sql`, one of the queries for ``Database/Relationship/Undated`` ones, selects
+    /// The relationships of this database that `sql`, one of the queries for ``Database/Reference/Undated`` ones, selects
     /// with `arguments`, each bound as text, as a relationship holds the ids of its ends.
-    private mutating func relationships(_ sql: String, _ arguments: [String]) throws -> [Database.Relationship.Undated] {
+    private mutating func relationships(_ sql: String, _ arguments: [String]) throws -> [Database.Reference.Undated] {
         let statement: OpaquePointer = try self.statement(sql)
         defer { sqlite3_reset(statement); sqlite3_clear_bindings(statement) }
         for (index, text): (Int, String) in arguments.enumerated() { try bind(text: text, to: statement, at: Int32(index + 1)) }
-        var relationships: [Database.Relationship.Undated] = []
+        var relationships: [Database.Reference.Undated] = []
         while try step(statement) {
             // One deleted here, or that a server wrote without a field or under any id but a `UUID`, is none.
             if sqlite3_column_type(statement, 0) == SQLITE_BLOB, sqlite3_column_bytes(statement, 0) == 16,
@@ -347,8 +347,8 @@ extension Database.Connection {
                let property: UnsafePointer<UInt8> = sqlite3_column_text(statement, 3),
                let targetType: UnsafePointer<UInt8> = sqlite3_column_text(statement, 4), let targetID: UnsafePointer<UInt8> = sqlite3_column_text(statement, 5) {
                 let id: UUID = UUID(uuid: UnsafeRawPointer(sqlite3_column_blob(statement, 0)!).loadUnaligned(as: uuid_t.self))
-                let source: Database.Relationship.End = Database.Relationship.End(type: String(cString: sourceType), id: String(cString: sourceID))
-                let target: Database.Relationship.End = Database.Relationship.End(type: String(cString: targetType), id: String(cString: targetID))
+                let source: Database.Reference.End = Database.Reference.End(type: String(cString: sourceType), id: String(cString: sourceID))
+                let target: Database.Reference.End = Database.Reference.End(type: String(cString: targetType), id: String(cString: targetID))
                 relationships.append((id: id, source: source, property: String(cString: property), target: target))
             }
         }

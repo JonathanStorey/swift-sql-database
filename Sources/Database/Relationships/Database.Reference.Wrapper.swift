@@ -1,7 +1,7 @@
 import Foundation
 import Synchronization
 
-extension Database.Relationship {
+extension Database.Reference {
     /// What ``Reference`` and ``References`` share. Each only knows which property of which value it is, learned as a context encodes the value
     /// to insert it, or decodes it to fetch it. What the property declares is in the ``Database/Schema`` of its type, once.
     protocol Wrapper<Target> {
@@ -15,24 +15,24 @@ extension Database.Relationship {
     }
 }
 
-extension Database.Relationship.Wrapper {
+extension Database.Reference.Wrapper {
     /// The type of the property: `Target?`, or `[Target]`.
     static var valueType: Any.Type { isToOne ? Target?.self : [Target].self }
 }
 
-extension Reference: Database.Relationship.Wrapper {
+extension Reference: Database.Reference.Wrapper {
     static var isToOne: Bool { true }
 
-    init(owner: Database.Relationship.Owner, property: String?) {
+    init(owner: Database.Reference.Owner, property: String?) {
         self.owner = owner
         self.property = property
     }
 }
 
-extension References: Database.Relationship.Wrapper {
+extension References: Database.Reference.Wrapper {
     static var isToOne: Bool { false }
 
-    init(owner: Database.Relationship.Owner, property: String?) {
+    init(owner: Database.Reference.Owner, property: String?) {
         self.owner = owner
         self.property = property
     }
@@ -40,7 +40,7 @@ extension References: Database.Relationship.Wrapper {
 
 // MARK: - Values fetched with it
 
-extension Database.Relationship.Wrapper {
+extension Database.Reference.Wrapper {
     /// The values it refers to, when its own value was fetched with them, or nil when it was not.
     var included: [Target]? { property.flatMap { (property: String) -> Any? in owner.included[property] } as? [Target] }
     /// Whether its own value was fetched with the values it refers to, even when there are none.
@@ -75,10 +75,10 @@ extension KeyedEncodingContainer {
     public mutating func encode<Target>(_ value: References<Target>, forKey key: Key) throws { value.encoded(at: codingPath, forKey: key) }
 }
 
-extension Database.Relationship.Wrapper {
+extension Database.Reference.Wrapper {
     /// Learns which value it belongs to, as a context inserts that value: the property `key` names.
     func encoded(at path: [any CodingKey], forKey key: any CodingKey) {
-        guard path.isEmpty, let scope: Database.Relationship.Scope = Database.Relationship.Scope.current, let value: Database.Relationship.Owner.Value = scope.value else { return }
+        guard path.isEmpty, let scope: Database.Reference.Scope = Database.Reference.Scope.current, let value: Database.Reference.Owner.Value = scope.value else { return }
         owner.adopt(value, property: property == nil ? key.stringValue : nil)
     }
 }
@@ -93,14 +93,14 @@ extension KeyedDecodingContainer {
     public func decode<Target>(_ type: References<Target>.Type, forKey key: Key) throws -> References<Target> { References(decodedAt: codingPath, forKey: key) }
 }
 
-extension Database.Relationship.Wrapper {
+extension Database.Reference.Wrapper {
     /// The property `key` names, of the value a context is reading.
     ///
     /// Neither this nor `encoded(at:forKey:)` is `fileprivate`: the compiler could then no longer copy the `decode` above into an app's own
     /// type, and each reference of each fetched value would look its type up as the app runs.
     init(decodedAt path: [any CodingKey], forKey key: any CodingKey) {
-        guard path.isEmpty, let scope: Database.Relationship.Scope = Database.Relationship.Scope.current, let owner: Database.Relationship.Owner = scope.owner else {
-            self.init(owner: Database.Relationship.Owner(), property: nil)
+        guard path.isEmpty, let scope: Database.Reference.Scope = Database.Reference.Scope.current, let owner: Database.Reference.Owner = scope.owner else {
+            self.init(owner: Database.Reference.Owner(), property: nil)
             return
         }
         self.init(owner: owner, property: key.stringValue)
@@ -108,9 +108,9 @@ extension Database.Relationship.Wrapper {
 
     /// The owner of a property declared with `from: inverse` or `deleteRule`, if any. Neither is kept in a value: only a context that learns
     /// the type hears them, for its ``Database/Schema``.
-    static func declare(from inverse: AnyKeyPath? = nil, deleteRule: DeleteRule = .nullify) -> Database.Relationship.Owner {
+    static func declare(from inverse: AnyKeyPath? = nil, deleteRule: DeleteRule = .nullify) -> Database.Reference.Owner {
         // Swift gives a property its default before a decoded one replaces it, which is where a type tells them.
-        guard let scope: Database.Relationship.Scope = Database.Relationship.Scope.current, let unused: Database.Relationship.Owner = scope.unused else { return Database.Relationship.Owner() }
+        guard let scope: Database.Reference.Scope = Database.Reference.Scope.current, let unused: Database.Reference.Owner = scope.unused else { return Database.Reference.Owner() }
         scope.declared?.append((wrapper: Self.self, from: inverse, deleteRule: deleteRule))
         return unused
     }
@@ -119,7 +119,7 @@ extension Database.Relationship.Wrapper {
 // MARK: - Anywhere else, such as in an array, one is null
 
 extension Reference: Codable {
-    public init(from decoder: any Decoder) throws { self.init(owner: Database.Relationship.Owner(), property: nil) }
+    public init(from decoder: any Decoder) throws { self.init(owner: Database.Reference.Owner(), property: nil) }
 
     public func encode(to encoder: any Encoder) throws {
         var container: any SingleValueEncodingContainer = encoder.singleValueContainer()
@@ -128,7 +128,7 @@ extension Reference: Codable {
 }
 
 extension References: Codable {
-    public init(from decoder: any Decoder) throws { self.init(owner: Database.Relationship.Owner(), property: nil) }
+    public init(from decoder: any Decoder) throws { self.init(owner: Database.Reference.Owner(), property: nil) }
 
     public func encode(to encoder: any Encoder) throws {
         var container: any SingleValueEncodingContainer = encoder.singleValueContainer()
@@ -138,12 +138,12 @@ extension References: Codable {
 
 // MARK: - What a value and its context tell each other
 
-extension Database.Relationship {
+extension Database.Reference {
     /// Which value a relationship belongs to, shared by every copy of that value: empty until a context inserts or fetches it.
     final class Owner: Sendable {
         /// A value as its relationships know it: its table, its id as text, and what its type declares, which is
         /// the dictionary in its ``Database/Schema``, as a context that never used the type may be handed the value.
-        typealias Value = (type: String, id: String, relationships: Database.Relationship.Properties)
+        typealias Value = (type: String, id: String, relationships: Database.Reference.Properties)
 
         private typealias State = (value: Value?, property: String?, isAmbiguous: Bool)
 
@@ -187,7 +187,7 @@ extension Database.Relationship {
         /// Where the property `property` of the value is, or the one property this is the owner of, or nil when no context
         /// has inserted or fetched the value. Traps when a copy of it was inserted under another id, as the two share this and nothing tells
         /// which is meant.
-        func place(at property: String?, isToOne: Bool) -> (place: Database.Relationship.Place, relationships: Database.Relationship.Properties)? {
+        func place(at property: String?, isToOne: Bool) -> (place: Database.Reference.Place, relationships: Database.Reference.Properties)? {
             let state: State = state.withLock { (state: inout State) -> State in state }
             guard let value: Value = state.value, let name: String = property ?? state.property else { return nil }
             precondition(!state.isAmbiguous, "The relationship belongs to a \(value.type) that was copied under another id. Fetch the value again.")
@@ -274,7 +274,7 @@ extension Database.Relationship {
         /// Of none, `team.lead?.mentor` reads only the lead, and where both are a `Person` that is what `team.lead` reads too. Only when it
         /// refers to a `sample` does it go on, and `book.author ?? book.editor` only when it does not, so it is read as each.
         /// Neither tells whoever reads now of what it refers to, as a live one read here would.
-        static func place<Target>(of reference: () -> Target?, sample: Target?) -> (place: Database.Relationship.Place, relationships: Database.Relationship.Properties)? {
+        static func place<Target>(of reference: () -> Target?, sample: Target?) -> (place: Database.Reference.Place, relationships: Database.Reference.Properties)? {
             let scope: Scope = Scope(reading: [Target]())
             _ = scope.name(reference)
             guard let sample else { return scope.place(as: Target?.self) }
@@ -285,10 +285,10 @@ extension Database.Relationship {
 
         /// As ``place(of:)`` of one value, for one that refers to many, such as `book.tags`. In debug builds, a `sample` of what it can refer
         /// to tells `Array(book.tags.prefix(3))` from it too, which of no values is the same array.
-        static func place<Target>(of references: () -> [Target], sample: Target?) -> (place: Database.Relationship.Place, relationships: Database.Relationship.Properties)? {
+        static func place<Target>(of references: () -> [Target], sample: Target?) -> (place: Database.Reference.Place, relationships: Database.Reference.Properties)? {
             let scope: Scope = Scope()
             let values: [Target] = scope.name(references)
-            let place: (place: Database.Relationship.Place, relationships: Database.Relationship.Properties)? = scope.place(as: [Target].self)
+            let place: (place: Database.Reference.Place, relationships: Database.Reference.Properties)? = scope.place(as: [Target].self)
             precondition(scope.isLast(values), misuse(of: [Target].self))
             assert(sample.map { (sample: Target) -> Bool in isItself(references, of: sample) } ?? true, misuse(of: [Target].self))
             return place
@@ -301,7 +301,7 @@ extension Database.Relationship {
         }
 
         /// The one relationship read, of a property of `type`.
-        private func place(as type: Any.Type) -> (place: Database.Relationship.Place, relationships: Database.Relationship.Properties)? {
+        private func place(as type: Any.Type) -> (place: Database.Reference.Place, relationships: Database.Reference.Properties)? {
             precondition(read.count == 1, "The \(type) given reads \(read.count) relationships. Name one, such as book.author.")
             let wrapper: any Wrapper = read[0]
             // One that stopped at a nil on its way, such as `note.author?.city`, read only the first.
@@ -359,7 +359,7 @@ extension Database.Relationship {
     }
 }
 
-extension Database.Relationship {
+extension Database.Reference {
     /// Where the one `@Reference` is that `reference` names, such as `note.author`, for a view to keep, or nil when no context has inserted or
     /// fetched its value. Traps when it names none, or several.
     package static func place<Target: Codable & Identifiable>(of reference: () -> Target?) -> Place? where Target.ID: Codable {
@@ -372,15 +372,15 @@ extension Database.Relationship {
     }
 }
 
-extension Database.Relationship.Wrapper {
+extension Database.Reference.Wrapper {
     /// What a property of this kind declares, with these arguments.
-    static func declaration(from inverse: AnyKeyPath? = nil, deleteRule: DeleteRule = .nullify) -> Database.Relationship.Declaration {
+    static func declaration(from inverse: AnyKeyPath? = nil, deleteRule: DeleteRule = .nullify) -> Database.Reference.Declaration {
         // The wrappers do not require it of `Target`, as ``Reference`` tells.
         guard let type: any Codable.Type = Target.self as? any Codable.Type else {
             preconditionFailure("\(Target.self) is not Codable, or is isolated to an actor this is not running on, so nothing can refer to it.")
         }
         return (target: Database.tableName(for: Target.self), type: type, isToOne: isToOne, deleteRule: deleteRule,
                 // Found later, as the two types may name each other.
-                inverse: inverse.map { (keyPath: AnyKeyPath) -> (() throws -> Database.Relationship.Inverse) in { () throws -> Database.Relationship.Inverse in try Database.Relationship.inverse(keyPath, of: type) } })
+                inverse: inverse.map { (keyPath: AnyKeyPath) -> (() throws -> Database.Reference.Inverse) in { () throws -> Database.Reference.Inverse in try Database.Reference.inverse(keyPath, of: type) } })
     }
 }

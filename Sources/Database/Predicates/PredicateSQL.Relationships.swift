@@ -9,10 +9,10 @@ extension PredicateSQL {
     ///     // "Tag shown"
     static func shown(_ table: String) -> String { "\"\(table) shown\"" }
 
-    /// As that, for the pairs of values `side` relates: see ``Database/Relationship/pairs(of:inverse:)``.
+    /// As that, for the pairs of values `side` relates: see ``Database/Reference/pairs(of:inverse:)``.
     ///
     ///     // "Book.author shown"
-    static func shown(_ side: Database.Relationship.Side) -> String { "\"\(side.type).\(side.property) shown\"" }
+    static func shown(_ side: Database.Reference.Side) -> String { "\"\(side.type).\(side.property) shown\"" }
 
     /// What a relationship is read for: whether a value it refers to meets a test, a value read from the one it refers to, how many
     /// it refers to, or whether so many as the SQL says, such as `> ?1`, which none must not be.
@@ -39,9 +39,9 @@ extension PredicateSQL {
             if let type = type as? any Identifiable.Type, let path: JSONRepresentation.Path = JSONRepresentation.Path(keyPath: keyPath), !path.isEmpty, path == Self.idPath(of: type) { return .id }
             guard Self.unwrapped(value) is any Identifiable.Type || value is any IdentifiableArray.Type else { return .other }
             // Reading the property of a placeholder names it, as an autoclosure given to a context does.
-            let placeholder: T = try Database.Relationship.declarations(of: type).value
-            let reading: Database.Relationship.Scope = Database.Relationship.Scope()
-            _ = Database.Relationship.Scope.$current.withValue(reading) { () -> Any in placeholder[keyPath: keyPath] }
+            let placeholder: T = try Database.Reference.declarations(of: type).value
+            let reading: Database.Reference.Scope = Database.Reference.Scope()
+            _ = Database.Reference.Scope.$current.withValue(reading) { () -> Any in placeholder[keyPath: keyPath] }
             // The `first` of many reads the property too.
             guard reading.read.count == 1, let property: String = reading.read[0].property, Swift.type(of: reading.read[0]).isToOne == value is any OptionalType.Type else { return .other }
             return .relationship(table: Database.tableName(for: type), property: property)
@@ -54,9 +54,9 @@ extension PredicateSQL {
     /// The relationship `read` reads, as the context's `types` tell of it, or nil when it reads something else.
     func relation(_ read: Read) throws -> Relation? {
         guard let (kind, id, level): (Kind, String, Int) = try kind(of: read), case .relationship(let table, let property) = kind,
-              let declared: Database.Relationship.Properties.Value = types[table]?.relationships[property] else { return nil }
+              let declared: Database.Reference.Properties.Value = types[table]?.relationships[property] else { return nil }
         guard types[declared.target] != nil else { throw unsupported(because: "reads \(table).\(property), and \(declared.target) cannot be stored") }
-        let side: Database.Relationship.Side = (type: table, property: property, isToOne: declared.isToOne)
+        let side: Database.Reference.Side = (type: table, property: property, isToOne: declared.isToOne)
         return (side: side, inverse: types.inverse(of: side), target: declared.target, id: id, level: level)
     }
 
@@ -71,7 +71,7 @@ extension PredicateSQL {
     /// The values that meet a test are found once, then those that refer to them, both through an index. Only a test that also
     /// reads the value the relationship is of runs for each value, over its own relationships.
     ///
-    /// Which values are related, ``Database/Relationship/pairs(of:inverse:)`` says. One whose value has not arrived does not count.
+    /// Which values are related, ``Database/Reference/pairs(of:inverse:)`` says. One whose value has not arrived does not count.
     ///
     /// `unwrapping` gives `variable` an optional that is no relationship, when one is reached through a relationship.
     mutating func holding(

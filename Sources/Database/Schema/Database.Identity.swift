@@ -26,8 +26,8 @@ extension Database {
         /// of. A `Bool` or enum, which may not take any other value, is flipped as the placeholder's own copies flip it.
         init<T: Codable>(for type: T.Type) {
             // Decoded as a known type is, so its relationships make nothing.
-            let scope: Database.Relationship.Scope = Database.Relationship.Scope(isDecoding: true)
-            Database.Relationship.Scope.$current.withValue(scope) { () -> Void in
+            let scope: Database.Reference.Scope = Database.Reference.Scope(isDecoding: true)
+            Database.Reference.Scope.$current.withValue(scope) { () -> Void in
                 guard let recorded = try? JSONSchema.placeholder(for: type),
                       let found: [JSONBEncoding.Identified] = try? JSONBEncoder().identified(in: recorded.value),
                       !found.isEmpty,

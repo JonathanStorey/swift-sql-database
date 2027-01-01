@@ -173,12 +173,12 @@ import Versioning
         context.insert(book)
         context.insert(Tag(id: "a", name: "A"))
         try context.save()
-        let relationship: Database.Relationship = Database.Relationship(
+        let relationship: Database.Reference = Database.Reference(
             source: .init(type: Database.tableName(for: Book.self), id: book.id.uuidString), property: "tags", target: .init(type: Database.tableName(for: Tag.self), id: "a"))
         let json: String = String(decoding: try JSONEncoder().encode(relationship), as: UTF8.self)
         for (id, count): (String, Int) in [("not-a-uuid", 0), ("sixteen-letters!", 0), (relationship.id.uuidString, 1)] {
             var batch: Database.Batch = Database.Batch()
-            batch.insert(json: json, type: Database.Relationship.table, id: id, tag: Data([1]))
+            batch.insert(json: json, type: Database.Reference.table, id: id, tag: Data([1]))
             try database.save(batch)
             let tags: [Tag] = context.fetch(book.tags)
             let counted: Int = context.fetchCount(book.tags)
@@ -240,7 +240,7 @@ import Versioning
         // Drafts are tested one by one, so only saved values are listed.
         try context.save()
         func relate(_ source: (type: String, id: String), _ property: String, _ target: (type: String, id: String), added: Double) {
-            context.insert(Database.Relationship(source: .init(type: source.type, id: source.id), property: property, target: .init(type: target.type, id: target.id), timestamp: try! Timestamp(Date(timeIntervalSinceReferenceDate: added))))
+            context.insert(Database.Reference(source: .init(type: source.type, id: source.id), property: property, target: .init(type: target.type, id: target.id), timestamp: try! Timestamp(Date(timeIntervalSinceReferenceDate: added))))
         }
         let (book, author, tag): (String, String, String) = (Database.tableName(for: Book.self), Database.tableName(for: Author.self), Database.tableName(for: Tag.self))
         // The missing author's id sorts before and after the other's, and is the older and the newer.

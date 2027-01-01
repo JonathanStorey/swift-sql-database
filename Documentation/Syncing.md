@@ -97,13 +97,13 @@ The value is sent again after your app changes or inserts it again. See
 Each [relationship](Relationships.md) is an upload of its own. You have two ways to store it:
 
 - **As a record,** like any other value. This needs no extra code.
-- **As a column,** such as `author_id`. Read the details from `upload.relationship`, and store its `timestamp` beside the
+- **As a column,** such as `author_id`. Read the details from `upload.reference`, and store its `timestamp` beside the
   column, as a UUID or as text.
 
 If you use a column, pass the current values back when you download the note:
 
 ```swift
-let note: Database.Relationship.End = .init(type: "Note", id: row.id)
+let note: Database.Reference.End = .init(type: "Note", id: row.id)
 batch.insert(
     [.init(type: "Author", id: row.authorID)],
     replacing: "author", of: note, timestamp: row.timestamp, tag: row.etag

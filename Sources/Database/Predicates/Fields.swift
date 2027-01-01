@@ -92,7 +92,7 @@ extension Fields: FieldsType {
             var property: AnyKeyPath?
             withoutActuallyEscaping({ (read: AnyKeyPath) -> Void in property = read }) { (onRead: @escaping (AnyKeyPath) -> Void) -> Void in
                 // In a scope of its own, as the property can be a relationship.
-                _ = Database.Relationship.Scope.$current.withValue(Database.Relationship.Scope()) { () -> Any in Fields<Root>(placeholder, onRead: onRead)[keyPath: keyPath] }
+                _ = Database.Reference.Scope.$current.withValue(Database.Reference.Scope()) { () -> Any in Fields<Root>(placeholder, onRead: onRead)[keyPath: keyPath] }
             }
             return property
         }

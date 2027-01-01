@@ -95,8 +95,8 @@ extension TestDevice {
     }
 
     /// Every link this device holds that is not deleted.
-    func relationships() throws -> [Database.Relationship] {
-        app.fetch(Database.Relationship.self)
+    func relationships() throws -> [Database.Reference] {
+        app.fetch(Database.Reference.self)
     }
 }
 
@@ -128,8 +128,8 @@ extension Scenarios {
             let held: [Set<UUID>] = try devices.map { (device: TestDevice) throws -> Set<UUID> in Set(try device.relationships().map(\.id)) }
             let live: Set<TestServer.Key> = server.live
             #expect(held.allSatisfy { (ids: Set<UUID>) -> Bool in ids == held[0] })
-            #expect(live.count { (key: TestServer.Key) -> Bool in key.type == Database.Relationship.table } == held[0].count)
-            for relationship: Database.Relationship in try devices[0].relationships() {
+            #expect(live.count { (key: TestServer.Key) -> Bool in key.type == Database.Reference.table } == held[0].count)
+            for relationship: Database.Reference in try devices[0].relationships() {
                 #expect(relationship.source.type == books && live.contains(relationship.source))
                 #expect(relationship.target.type == authors && live.contains(relationship.target))
             }
@@ -243,7 +243,7 @@ extension Scenarios {
                 for device: TestDevice in [phone, mac] {
                     #expect(try device.author(ofBook: "b1") == "ann")
                     #expect(try device.relationships().count == 1)
-                    #expect(device.app.failures(of: Database.Relationship.self).isEmpty)
+                    #expect(device.app.failures(of: Database.Reference.self).isEmpty)
                 }
                 try await Self.settle(server, phone, mac)
             }
@@ -354,7 +354,7 @@ extension Scenarios {
                 try phone.save()
                 #expect(try phone.author(ofBook: "b1") == "jane")
                 let waiting: Set<String> = Set(try phone.waiting().map(\.type))
-                #expect(waiting == [Database.Relationship.table])
+                #expect(waiting == [Database.Reference.table])
             }
         }
 
@@ -386,7 +386,7 @@ extension Scenarios {
                 let late: TestDevice = try TestDevice(server)
                 for isRelationship: Bool in [true, false] {
                     try await late.session.transaction { (batch: inout Database.Batch) throws -> Void in
-                        for (key, record): (TestServer.Key, TestServer.Record) in changes where (key.type == Database.Relationship.table) == isRelationship {
+                        for (key, record): (TestServer.Key, TestServer.Record) in changes where (key.type == Database.Reference.table) == isRelationship {
                             batch.insert(json: try #require(record.json), type: key.type, id: key.id, tag: record.tag)
                         }
                     }
@@ -574,7 +574,7 @@ extension Scenarios {
                     #expect(try device.films() == ["f1": "none: b a"])
                     #expect(try device.relationships().count == 2)
                     #expect(try device.waiting().isEmpty)
-                    #expect(device.app.failures(of: Database.Relationship.self).isEmpty)
+                    #expect(device.app.failures(of: Database.Reference.self).isEmpty)
                 }
             }
         }
@@ -612,7 +612,7 @@ extension Scenarios {
                     #expect(try device.films() == ["f1": "s2: "])
                     #expect(try device.relationships().count == 1)
                 }
-                let live: Int = server.live.count { $0.type == Database.Relationship.table }
+                let live: Int = server.live.count { $0.type == Database.Reference.table }
                 #expect(live == 1)
             }
         }

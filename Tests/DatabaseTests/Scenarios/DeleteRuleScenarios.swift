@@ -72,10 +72,10 @@ extension Scenarios {
             #expect(try phone.library() == library)
             #expect(try mac.library() == library)
             let live: Set<TestServer.Key> = server.live
-            let held: [Database.Relationship] = try phone.relationships()
+            let held: [Database.Reference] = try phone.relationships()
             #expect(try Set(mac.relationships().map(\.id)) == Set(held.map(\.id)))
-            #expect(live.count { (key: TestServer.Key) -> Bool in key.type == Database.Relationship.table } == held.count)
-            for end: Database.Relationship.End in held.flatMap({ [$0.source, $0.target] }) { #expect(live.contains(end)) }
+            #expect(live.count { (key: TestServer.Key) -> Bool in key.type == Database.Reference.table } == held.count)
+            for end: Database.Reference.End in held.flatMap({ [$0.source, $0.target] }) { #expect(live.contains(end)) }
             for device: TestDevice in [phone, mac] { #expect(try device.waiting().isEmpty) }
         }
 
@@ -335,7 +335,7 @@ extension Scenarios {
                 }
                 // Between values that are there, each book with one author.
                 let values: Set<String> = Set(try devices[0].library().compactMap { (line: String) -> String? in line.split(separator: ":").first.map(String.init) })
-                for relationship: Database.Relationship in try devices[0].relationships() {
+                for relationship: Database.Reference in try devices[0].relationships() {
                     #expect(values.contains(relationship.source.id) && values.contains(relationship.target.id), "\(relationship.source.id) \(relationship.property) \(relationship.target.id)")
                 }
             }

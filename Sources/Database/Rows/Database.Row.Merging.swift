@@ -188,7 +188,7 @@ extension Database.Row {
             value = draft.value
         case .deletedOverEdit:
             // A relationship made again outlives a removal: see `merge(using:)`.
-            if entry.table == Database.Relationship.table { return nil }
+            if entry.table == Database.Reference.table { return nil }
             value = nil
         case .merge:
             guard let ours: Data = draft.value, let stored: Data = self.value else {
@@ -405,7 +405,7 @@ extension Database.Row {
     /// The resolver validates the candidate before accepting it. Failure leaves the versions intact.
     private mutating func merge(using entry: Database.Schema, in directory: URL?) throws(Database.Failure) {
         guard let base else { return }
-        let isRelationship: Bool = entry.table == Database.Relationship.table
+        let isRelationship: Bool = entry.table == Database.Reference.table
         let ancestor: Data? = base == Self.tombstone ? nil : base
         let previous: Data? = value
         // What the server did since `ours` was made: the same four answers as `status`, against the same ancestor.

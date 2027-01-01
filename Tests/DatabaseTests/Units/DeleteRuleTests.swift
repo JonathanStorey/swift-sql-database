@@ -85,7 +85,7 @@ import Versioning
         Set(Database.Context(database).fetch(type).map(\.id))
     }
 
-    func relationships() throws -> Int { Database.Context(database).fetchCount(Database.Relationship.self) }
+    func relationships() throws -> Int { Database.Context(database).fetchCount(Database.Reference.self) }
 
     // MARK: Rules
 
@@ -120,7 +120,7 @@ import Versioning
         #expect(context.fetch(Book.self).map(\.id) == ["c"])
         #expect(context.fetchCount(Chapter.self) == 0)
         #expect(context.fetchCount(Tag.self) == 3)
-        #expect(context.fetchCount(Database.Relationship.self) == 2)
+        #expect(context.fetchCount(Database.Reference.self) == 2)
         #expect(try ids(Book.self).count == 3)
         try context.save()
         #expect(try ids(Author.self) == [2])
@@ -329,13 +329,13 @@ import Versioning
     /// Two devices gave one book to different authors, and all of it arrived before the app used any of the types. The book is
     /// the last one's, so it does not go with the first.
     @Test func cascadeLeavesWhatAnotherAuthorWasGivenSince() throws {
-        typealias End = Database.Relationship.End
+        typealias End = Database.Reference.End
         let (authors, books): (String, String) = (Database.tableName(for: Author.self), Database.tableName(for: Book.self))
         let server: Inbox = Inbox(database)
         for id: Int in 1...2 {
             try server.insert(json: "{\"id\": \(id)}", id: Database.Row.ID(id: id), tag: Data([1]), type: authors)
-            let relationship: Database.Relationship = Database.Relationship(source: End(type: authors, id: "\(id)"), property: "books", target: End(type: books, id: "a"), timestamp: try! Timestamp(Date(timeIntervalSinceReferenceDate: Double(id))))
-            try server.insert(json: String(decoding: JSONEncoder().encode(relationship), as: UTF8.self), id: relationship.id.uuidString, tag: Data([1]), type: Database.Relationship.table)
+            let relationship: Database.Reference = Database.Reference(source: End(type: authors, id: "\(id)"), property: "books", target: End(type: books, id: "a"), timestamp: try! Timestamp(Date(timeIntervalSinceReferenceDate: Double(id))))
+            try server.insert(json: String(decoding: JSONEncoder().encode(relationship), as: UTF8.self), id: relationship.id.uuidString, tag: Data([1]), type: Database.Reference.table)
         }
         server.insert(json: "{\"id\": \"a\"}", id: "a", tag: Data([1]), type: books)
         try server.save()
@@ -464,7 +464,7 @@ import Versioning
             #expect(context.fetchCount(Chapter.self) == 0)
             #expect(context.fetchCount(Tag.self) == 0)
             #expect(context.fetchCount(Cover.self) == 0)
-            #expect(context.fetchCount(Database.Relationship.self) == 0)
+            #expect(context.fetchCount(Database.Reference.self) == 0)
         }
     }
 
@@ -495,10 +495,10 @@ import Versioning
         context.insert(Author(id: 1))
         context.insert(Book(id: "a"))
         context.insert(Tag(id: "x"))
-        typealias End = Database.Relationship.End
+        typealias End = Database.Reference.End
         let book: End = End(type: Database.tableName(for: Book.self), id: "a")
-        context.insert(Database.Relationship(source: book, property: "author", target: End(type: Database.tableName(for: Author.self), id: "1")))
-        context.insert(Database.Relationship(source: End(type: Database.tableName(for: Tag.self), id: "x"), property: "books", target: book))
+        context.insert(Database.Reference(source: book, property: "author", target: End(type: Database.tableName(for: Author.self), id: "1")))
+        context.insert(Database.Reference(source: End(type: Database.tableName(for: Tag.self), id: "x"), property: "books", target: book))
         try context.save()
         #expect(try relationships() == 2)
         context.delete(Author.self, id: 1)
@@ -547,11 +547,11 @@ import Versioning
     }
 
     @Test func aTypeSaysItsRules() throws {
-        let book: Database.Relationship.Properties = try Database.Relationship.properties(of: Book.self)
+        let book: Database.Reference.Properties = try Database.Reference.properties(of: Book.self)
         #expect(book.mapValues(\.deleteRule) == ["author": .nullify, "chapters": .cascade, "tags": .deleteOrphans, "cover": .deleteOrphans])
-        #expect(try Database.Relationship.properties(of: Folder.self).mapValues(\.deleteRule) == ["folders": .cascade, "parent": .nullify])
-        #expect(try Database.Relationship.properties(of: Person.self).mapValues(\.deleteRule) == ["passport": .cascade])
-        #expect(try Database.Relationship.properties(of: Mixed.self).mapValues(\.deleteRule) == ["plain": .nullify, "tags": .deleteOrphans])
+        #expect(try Database.Reference.properties(of: Folder.self).mapValues(\.deleteRule) == ["folders": .cascade, "parent": .nullify])
+        #expect(try Database.Reference.properties(of: Person.self).mapValues(\.deleteRule) == ["passport": .cascade])
+        #expect(try Database.Reference.properties(of: Mixed.self).mapValues(\.deleteRule) == ["plain": .nullify, "tags": .deleteOrphans])
     }
 
     struct Label: Codable, Identifiable, Sendable { var id: String }
@@ -595,7 +595,7 @@ import Versioning
     /// Only a value with one owner may go with it.
     @Test func cascadeNeedsOneOwner() throws {
         for type: any Decodable.Type in [Shared.self, Many.self] {
-            let error: DatabaseError? = #expect(throws: DatabaseError.self) { _ = try Database.Relationship.properties(of: type) }
+            let error: DatabaseError? = #expect(throws: DatabaseError.self) { _ = try Database.Reference.properties(of: type) }
             #expect(error?.message.contains("must belong to one") == true)
         }
     }
@@ -734,7 +734,7 @@ import Versioning
             }
             func seen(_ context: Database.Context) throws -> [Set<String>] {
                 [Set(context.fetch(Author.self).map { "\($0.id)" }), Set(context.fetch(Book.self).map(\.id)), Set(context.fetch(Chapter.self).map { "\($0.id)" }),
-                 Set(context.fetch(Tag.self).map(\.id)), Set(context.fetch(Cover.self).map { "\($0.id)" }), Set(context.fetch(Database.Relationship.self).map { "\($0.id)" })]
+                 Set(context.fetch(Tag.self).map(\.id)), Set(context.fetch(Cover.self).map { "\($0.id)" }), Set(context.fetch(Database.Reference.self).map { "\($0.id)" })]
             }
             #expect(try seen(context) == seen(other), "step \(step)")
         }
@@ -882,7 +882,7 @@ import Versioning
             func seen(_ context: Database.Context) throws -> Set<String> {
                 Set(context.fetch(Author.self).map { "author \($0.id)" } + context.fetch(Book.self).map(\.id) + context.fetch(Chapter.self).map { "chapter \($0.id.uuid.15)" } + context.fetch(Tag.self).map(\.id))
             }
-            func related(_ context: Database.Context) throws -> Set<UUID> { Set(context.fetch(Database.Relationship.self).map(\.id)) }
+            func related(_ context: Database.Context) throws -> Set<UUID> { Set(context.fetch(Database.Reference.self).map(\.id)) }
             #expect(try seen(context) == seen(other), "step \(step), owners \(owners), \(changes)")
             #expect(try related(context) == related(other), "step \(step), owners \(owners), \(changes)")
         }

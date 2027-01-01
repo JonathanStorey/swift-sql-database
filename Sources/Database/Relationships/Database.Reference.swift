@@ -9,8 +9,8 @@ public import Versioning
 extension Database {
     /// A connection between two values, as a server stores it.
     ///
-    /// In your app, use a ``Reference`` or ``References`` property instead. You need this type only in a ``SyncableServer``, where it
-    /// describes an upload (``Upload/relationship``) or a download (``Batch/insert(_:tag:)``).
+    /// In your app, use a `@Reference` or `@References` property instead. You need this type only in a ``SyncableServer``, where it
+    /// describes an upload (``Upload/reference``) or a download (``Batch/insert(_:tag:)``).
     ///
     /// The JSON of a relationship looks like this:
     ///
@@ -24,7 +24,7 @@ extension Database {
     ///
     /// The same source, property and target always have the same ``id``. If two devices give one `@Reference` different values, the
     /// relationship with the later ``timestamp`` wins.
-    public struct Relationship: Codable, Identifiable, Sendable {
+    public struct Reference: Codable, Identifiable, Sendable {
         /// A value at one end of a relationship.
         public struct End: Codable, Hashable, Sendable {
             /// The name of the value's type, as in ``Upload/type``.
@@ -67,11 +67,11 @@ extension Database {
         }
 
         /// The table relationships are kept in, and the name they sync under.
-        static let table: String = Database.tableName(for: Relationship.self)
+        static let table: String = Database.tableName(for: Reference.self)
     }
 }
 
-extension Database.Relationship {
+extension Database.Reference {
     /// What a type says of its relationships: by property, the table of the type each refers to, whether it refers to one
     /// value or to many, the property there it names with `from:`, if any, and what deleting a value does to those it refers to.
     /// The type each refers to is known by its table alone, whose schema a context learns with that of
@@ -164,7 +164,7 @@ extension Database.Relationship {
 
 /// Two versions of one relationship differ only in when it was made, so the later one wins, as the last device to add it
 /// meant it to be last. A version only one side changed is that side's.
-extension Database.Relationship: Mergeable {
+extension Database.Reference: Mergeable {
     /// Returns the version that changed, or the later one if both did.
     public func merging(with theirs: Self, from base: Self) -> Self {
         if theirs.timestamp == base.timestamp { return self }

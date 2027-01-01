@@ -68,7 +68,7 @@ public struct Record<Value>: DynamicProperty {
     fileprivate let given: Value
     /// Where the relationship is that the view was given, such as `note.author`, or nil for a value. The closure that names it is not kept,
     /// as SwiftUI takes a view that holds one for changed each time its parent runs.
-    fileprivate let place: Database.Relationship.Place?
+    fileprivate let place: Database.Reference.Place?
     /// How it is read and written: a type, and no closure, for the same reason.
     private let source: any Source<Value>.Type
 
@@ -100,7 +100,7 @@ public struct Record<Value>: DynamicProperty {
     init<Target: Codable & Identifiable>(_ reference: () -> Target?, in context: Database.Context?) where Value == Target?, Target.ID: Codable {
         own = context
         given = nil
-        place = Database.Relationship.place(of: reference)
+        place = Database.Reference.place(of: reference)
         source = Referred<Target>.self
     }
 
@@ -133,12 +133,12 @@ private enum Given<Value: Codable & Identifiable>: Source where Value.ID: Codabl
 /// Of what a `@Reference` refers to. One of a note never inserted has no place, and refers to nothing.
 private enum Referred<Target: Codable & Identifiable>: Source where Target.ID: Codable {
     static func value(of record: Record<Target?>) -> Target? {
-        guard let place: Database.Relationship.Place = record.place else { return nil }
+        guard let place: Database.Reference.Place = record.place else { return nil }
         return record.context.fetch(at: place)
     }
 
     static func set(_ value: Target?, of record: Record<Target?>) {
-        if let place: Database.Relationship.Place = record.place { record.context.insert(value, at: place) }
+        if let place: Database.Reference.Place = record.place { record.context.insert(value, at: place) }
     }
 }
 
@@ -148,7 +148,7 @@ extension Record: Identifiable where Value: Codable & Identifiable, Value.ID: Co
     ///     if let $author = Record($author) { TextField("Name", text: $author.name) }
     public init?(_ record: Record<Value?>) {
         // Told only of another or none: what reads this one's properties is told of its edits.
-        guard let place: Database.Relationship.Place = record.place, let value: Value = record.context.fetch(at: place, isFollowed: false) else { return nil }
+        guard let place: Database.Reference.Place = record.place, let value: Value = record.context.fetch(at: place, isFollowed: false) else { return nil }
         self.init(value, in: record.context)
     }
 

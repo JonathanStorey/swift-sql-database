@@ -56,7 +56,7 @@ extension Database.Connection {
             var create: String = #"""
                 CREATE TABLE main."\#(table)" (
                     id ANY PRIMARY KEY NOT NULL, schema BLOB, modified INTEGER NOT NULL,
-                    failure TEXT, ours BLOB, theirs BLOB, base BLOB, tag BLOB, upload BLOB\#(table == Database.Relationship.table ? Database.Relationship.columns : "")
+                    failure TEXT, ours BLOB, theirs BLOB, base BLOB, tag BLOB, upload BLOB\#(table == Database.Reference.table ? Database.Reference.columns : "")
                 ) STRICT;
                 """#
             if !isDrafts {
@@ -69,9 +69,9 @@ extension Database.Connection {
                     CREATE INDEX main."\#(table).sending" ON "\#(table)" (modified) WHERE upload IS NOT NULL;
                     """#
             }
-            if table == Database.Relationship.table {
+            if table == Database.Reference.table {
                 // Looked up from either end, in the drafts too, where relating many values looks up each one.
-                create += Database.Relationship.indexes
+                create += Database.Reference.indexes
             }
             try check(sqlite3_exec(handle, create, nil, nil, nil))
             compiled = try self.statement(sql)
@@ -184,7 +184,7 @@ extension Database.Connection {
     @discardableResult
     mutating func reconcile(_ schema: Database.Schema, limit: Int = 1_000) throws -> Bool {
         // Relationships merge as they arrive.
-        guard schema.table != Database.Relationship.table else { return false }
+        guard schema.table != Database.Reference.table else { return false }
         // Read first, then written, so no write happens while the statement is stepping.
         var waiting: [Database.Row] = []
         try forEachRow(in: schema.table, where: "\(Self.isWaiting) AND upload IS NULL") { (row: Database.Row) -> Void in waiting.append(row) }

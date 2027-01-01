@@ -250,12 +250,12 @@ import Testing
             switch upload.change {
             case .insert(let json): "POST \(upload.type) \(json) \(upload.key)"
             case .update(let json, let tag): "PUT \(upload.type)/\(upload.id) \(json) \(tag)"
-            case .delete(let tag): "DELETE \(upload.type)/\(upload.id) \(tag) \(upload.relationship?.property ?? "")"
+            case .delete(let tag): "DELETE \(upload.type)/\(upload.id) \(tag) \(upload.reference?.property ?? "")"
             }
         }
         // Only the database makes an upload, so that this compiles is the test.
         _ = request(for:)
-        let relationship: Database.Relationship = Database.Relationship(source: .init(type: "Errand", id: "E1"), property: "assignee", target: .init(type: "Person", id: "P1"))
+        let relationship: Database.Reference = Database.Reference(source: .init(type: "Errand", id: "E1"), property: "assignee", target: .init(type: "Person", id: "P1"))
         #expect(relationship.target.id == "P1")
     }
 }

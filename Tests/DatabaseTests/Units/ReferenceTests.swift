@@ -76,8 +76,8 @@ import Versioning
     static let bob: Author = Author(id: 2, name: "Bob")
 
     /// Every link `database` holds, deleted ones left out.
-    static func relationships(_ database: Database) throws -> [Database.Relationship] {
-        Database.Context(database).fetch(Database.Relationship.self)
+    static func relationships(_ database: Database) throws -> [Database.Reference] {
+        Database.Context(database).fetch(Database.Reference.self)
     }
 
     /// A new value made in a second context on the same thread, as in a sheet: the first shows it, with its author, only once it is saved.
@@ -319,7 +319,7 @@ import Versioning
         #expect(context.fetch(book.author) == nil)
         try context.save()
         #expect(try Self.relationships(database).isEmpty)
-        #expect(try !database.fetchPending().contains { (type: String, _: Database.Row) -> Bool in type == Database.Relationship.table })
+        #expect(try !database.fetchPending().contains { (type: String, _: Database.Row) -> Bool in type == Database.Reference.table })
     }
 
     @Test func rollbackDropsLinks() throws {
@@ -384,12 +384,12 @@ import Versioning
     }
 
     @Test func aTypeTellsItsOtherSides() throws {
-        let relationships: Database.Relationship.Properties = try Database.Relationship.properties(of: Passport.self)
+        let relationships: Database.Reference.Properties = try Database.Reference.properties(of: Passport.self)
         let person: String = Database.tableName(for: Person.self)
         #expect(relationships.mapValues(\.inverse) == ["holder": "passport", "second": "spare"])
-        #expect(relationships.values.allSatisfy { (reference: Database.Relationship.Properties.Value) -> Bool in reference.target == person })
-        #expect(try Database.Relationship.properties(of: Person.self).mapValues(\.inverse) == ["passport": nil, "spare": nil])
-        #expect(try Database.Relationship.properties(of: Page.self).mapValues(\.inverse) == ["next": nil, "previous": "next"])
+        #expect(relationships.values.allSatisfy { (reference: Database.Reference.Properties.Value) -> Bool in reference.target == person })
+        #expect(try Database.Reference.properties(of: Person.self).mapValues(\.inverse) == ["passport": nil, "spare": nil])
+        #expect(try Database.Reference.properties(of: Page.self).mapValues(\.inverse) == ["next": nil, "previous": "next"])
     }
 
     @Test(arguments: [true, false]) func bothSidesShowALinkMadeFromEither(isFirst: Bool) throws {
@@ -405,7 +405,7 @@ import Versioning
         #expect(pair.context.fetch(pair.people[0].spare) == nil)
         #expect(pair.context.fetch(pair.passports[0].spareOwner) == nil)
         // The source is the side without `from:`, whichever made it.
-        let relationships: [Database.Relationship] = try Self.relationships(pair.database)
+        let relationships: [Database.Reference] = try Self.relationships(pair.database)
         #expect(relationships.map(\.source.id) == ["1"])
         #expect(relationships.map(\.property) == ["passport"])
         // Linking the two again, from either side, makes nothing.
@@ -502,12 +502,12 @@ import Versioning
     /// Links an app saved while each side stood alone are one relationship once it adds `from:`, whichever side made them.
     @Test(arguments: [true, false]) func linksSavedBeforeFromStillCount(isFirst: Bool) throws {
         let pair: Pair = try Pair()
-        let person: Database.Relationship.End = Database.Relationship.End(type: Database.tableName(for: Person.self), id: "1")
-        let passport: Database.Relationship.End = Database.Relationship.End(type: Database.tableName(for: Passport.self), id: "a")
+        let person: Database.Reference.End = Database.Reference.End(type: Database.tableName(for: Person.self), id: "1")
+        let passport: Database.Reference.End = Database.Reference.End(type: Database.tableName(for: Passport.self), id: "a")
         // As a type with a plain `@Reference` saves it: from its own property, to a value with none.
-        let source: Database.Relationship.End = isFirst ? person : passport
-        let target: Database.Relationship.End = isFirst ? passport : person
-        pair.context.insert(Database.Relationship(source: source, property: isFirst ? "passport" : "holder", target: target, timestamp: try! Timestamp(Date(timeIntervalSince1970: 0))))
+        let source: Database.Reference.End = isFirst ? person : passport
+        let target: Database.Reference.End = isFirst ? passport : person
+        pair.context.insert(Database.Reference(source: source, property: isFirst ? "passport" : "holder", target: target, timestamp: try! Timestamp(Date(timeIntervalSince1970: 0))))
         try pair.context.save()
         try pair.expect(["a", nil, nil])
         pair.context.insert(pair.people[1], into: pair.passports[0].owner)
@@ -520,9 +520,9 @@ import Versioning
     @Test func bothSidesAgreeWhenLinksCompete() throws {
         let pair: Pair = try Pair()
         func add(_ person: Int, _ passport: String, at seconds: Double) {
-            let source: Database.Relationship.End = Database.Relationship.End(type: Database.tableName(for: Person.self), id: "\(person)")
-            let target: Database.Relationship.End = Database.Relationship.End(type: Database.tableName(for: Passport.self), id: passport)
-            pair.context.insert(Database.Relationship(source: source, property: "passport", target: target, timestamp: try! Timestamp(Date(timeIntervalSince1970: seconds))))
+            let source: Database.Reference.End = Database.Reference.End(type: Database.tableName(for: Person.self), id: "\(person)")
+            let target: Database.Reference.End = Database.Reference.End(type: Database.tableName(for: Passport.self), id: passport)
+            pair.context.insert(Database.Reference(source: source, property: "passport", target: target, timestamp: try! Timestamp(Date(timeIntervalSince1970: seconds))))
         }
         add(1, "a", at: 1)
         add(2, "a", at: 2)
@@ -575,7 +575,7 @@ import Versioning
     }
 
     @Test func aReferenceItsTypeLeavesOutThrows() throws {
-        #expect(throws: DatabaseError.self) { try Database.Relationship.properties(of: Silent.self) }
+        #expect(throws: DatabaseError.self) { try Database.Reference.properties(of: Silent.self) }
     }
 
     /// Its nested struct holds a reference, which no context knows, beside a pair of its own.
@@ -587,15 +587,15 @@ import Versioning
     }
 
     @Test func aNestedReferenceLeavesThePairAlone() throws {
-        #expect(try Database.Relationship.properties(of: Desk.self).mapValues(\.inverse) == ["next": nil, "previous": "next"])
+        #expect(try Database.Reference.properties(of: Desk.self).mapValues(\.inverse) == ["next": nil, "previous": "next"])
     }
 
     @Test func aFromThatDoesNotMatchThrows() throws {
         // `Person.passport` refers to a `Passport`, not to a `Stranger`.
-        #expect(throws: DatabaseError.self) { try Database.Relationship.properties(of: Stranger.self) }
-        #expect(throws: DatabaseError.self) { try Database.Relationship.properties(of: Twice.self) }
-        #expect(throws: DatabaseError.self) { try Database.Relationship.properties(of: Left.self) }
-        #expect(throws: DatabaseError.self) { try Database.Relationship.properties(of: Marked.self) }
+        #expect(throws: DatabaseError.self) { try Database.Reference.properties(of: Stranger.self) }
+        #expect(throws: DatabaseError.self) { try Database.Reference.properties(of: Twice.self) }
+        #expect(throws: DatabaseError.self) { try Database.Reference.properties(of: Left.self) }
+        #expect(throws: DatabaseError.self) { try Database.Reference.properties(of: Marked.self) }
     }
 
     /// Links, unlinks, deletions, saves and rollbacks from either side at random, against the pairs they should leave.
@@ -857,7 +857,7 @@ import Versioning
         #expect(try Database.Schema(for: Book.self).json == Database.Schema(for: PlainBook.self).json)
         #expect(try !Database.Schema(for: Book.self).relationships.isEmpty)
         #expect(try Database.Schema(for: PlainBook.self).relationships.isEmpty)
-        #expect(try Database.Schema(for: Database.Relationship.self).relationships.isEmpty)
+        #expect(try Database.Schema(for: Database.Reference.self).relationships.isEmpty)
     }
 
     @Test func linkingLeavesTheValueUnchanged() throws {
@@ -927,18 +927,18 @@ import Versioning
         for database: Database in [context.drafts, context.container] {
             // Either index finds a pair by both of its ends.
             let pair: [String] = ["source (source.id=? AND property=? AND source.type=? AND target.id=?)", "target (target.id=? AND property=? AND source.type=? AND source.id=?)"]
-            for (queries, searches): (Database.Relationship.Queries, [String]) in [
-                (Database.Relationship.queries[0], ["source (source.id=? AND property=? AND source.type=?)"]),
-                (Database.Relationship.queries[1], ["target (target.id=? AND property=? AND source.type=?)"]),
-                (Database.Relationship.pairs[0], pair),
-                (Database.Relationship.pairs[1], pair)
+            for (queries, searches): (Database.Reference.Queries, [String]) in [
+                (Database.Reference.queries[0], ["source (source.id=? AND property=? AND source.type=?)"]),
+                (Database.Reference.queries[1], ["target (target.id=? AND property=? AND source.type=?)"]),
+                (Database.Reference.pairs[0], pair),
+                (Database.Reference.pairs[1], pair)
             ] {
                 try database.connection.withLock { (connection: inout Database.Connection) throws -> Void in
                     let plan: OpaquePointer = try connection.statement("EXPLAIN QUERY PLAN \(queries.own)")
                     try #require(sqlite3_step(plan) == SQLITE_ROW)
                     let found: String = String(cString: sqlite3_column_text(plan, 3))
                     sqlite3_reset(plan)
-                    #expect(searches.contains { found.hasSuffix("INDEX \(Database.Relationship.table).\($0)") }, "\(found)")
+                    #expect(searches.contains { found.hasSuffix("INDEX \(Database.Reference.table).\($0)") }, "\(found)")
 
                     // The steps SQLite takes: cursor 0 is the table, and no step reads a column through it.
                     let steps: OpaquePointer = try connection.statement("EXPLAIN \(queries.own)")
@@ -956,20 +956,20 @@ import Versioning
 
     /// The id is the same on every device and version, or each would keep its own row. It covers all but the date.
     @Test func theIDIsTheChecksumOfBothEnds() throws {
-        let book: Database.Relationship.End = Database.Relationship.End(type: "Book", id: "b")
-        let ann: Database.Relationship.End = Database.Relationship.End(type: "Author", id: "a")
-        let written: Database.Relationship = Database.Relationship(source: book, property: "author", target: ann, timestamp: try! Timestamp(Date(timeIntervalSince1970: 0)))
-        #expect(written.id == Database.Relationship(source: book, property: "author", target: ann).id)
+        let book: Database.Reference.End = Database.Reference.End(type: "Book", id: "b")
+        let ann: Database.Reference.End = Database.Reference.End(type: "Author", id: "a")
+        let written: Database.Reference = Database.Reference(source: book, property: "author", target: ann, timestamp: try! Timestamp(Date(timeIntervalSince1970: 0)))
+        #expect(written.id == Database.Reference(source: book, property: "author", target: ann).id)
         #expect(written.id.uuidString == "FA445A6F-9796-48CF-DC41-B38C125E9F44")
-        let others: [Database.Relationship] = [
-            Database.Relationship(source: ann, property: "author", target: book),
-            Database.Relationship(source: book, property: "editor", target: ann),
-            Database.Relationship(source: Database.Relationship.End(type: "Book", id: "ba"), property: "uthor", target: ann),
-            Database.Relationship(source: book, property: "author", target: Database.Relationship.End(type: "Author", id: "A")),
+        let others: [Database.Reference] = [
+            Database.Reference(source: ann, property: "author", target: book),
+            Database.Reference(source: book, property: "editor", target: ann),
+            Database.Reference(source: Database.Reference.End(type: "Book", id: "ba"), property: "uthor", target: ann),
+            Database.Reference(source: book, property: "author", target: Database.Reference.End(type: "Author", id: "A")),
         ]
         #expect(Set(others.map(\.id) + [written.id]).count == 5)
         // The later of two versions wins, but one only one side changed is that side's.
-        let later: Database.Relationship = Database.Relationship(source: book, property: "author", target: ann, timestamp: try! Timestamp(Date(timeIntervalSince1970: 1)))
+        let later: Database.Reference = Database.Reference(source: book, property: "author", target: ann, timestamp: try! Timestamp(Date(timeIntervalSince1970: 1)))
         #expect(written.merging(with: later).timestamp == later.timestamp)
         #expect(later.merging(with: written).timestamp == later.timestamp)
         #expect(written.merging(with: later, from: later).timestamp == written.timestamp)

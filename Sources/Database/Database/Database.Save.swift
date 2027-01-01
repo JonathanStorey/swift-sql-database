@@ -40,7 +40,7 @@ extension Database {
                             // The draft may still say why an earlier save failed.
                             let isFailed: Bool = draft.failure != row?.failure
                             if row?.value != draft.value || isFailed { merged.insert(draft.id, in: table, from: draft.value, to: row?.value, isCounted: isFailed) }
-                            if table != Relationship.table {
+                            if table != Reference.table {
                                 if draft.value == nil { deleted.append((table: table, id: draft.id)) }
                             } else if draft.value != nil {
                                 added.append(draft.id)
@@ -111,13 +111,13 @@ extension Database {
                     if row.value == ancestor || (row.value == nil && row.theirs == nil) {
                         row.ours = nil
                         row.base = nil
-                    } else if row.theirs == ancestor || (row.value == nil && table != Relationship.table) {
+                    } else if row.theirs == ancestor || (row.value == nil && table != Reference.table) {
                         row.base = nil
                     }
                 }
                 // The schema described the value before.
                 if row.value != stored?.value { row.schema = nil }
-                if table == Relationship.table { row = row.resolved(using: Relationship.schema, in: nil) }
+                if table == Reference.table { row = row.resolved(using: Reference.schema, in: nil) }
                 // A file the app has not answered for stays in doubt, but says less than a merge that failed. What the server refused is not
                 // what the app sees once a newer version waits to merge with it: what they come to is sent next.
                 if let refusal, refusal == .missingFile ? row.failure == nil : !row.needsMerge { row.failure = refusal }
@@ -136,7 +136,7 @@ extension Database {
                     if case .failure(let failure) = version { row.failure = failure }
                     return try connection.persist(row, over: stored, in: table)
                 }
-                if table == Relationship.table {
+                if table == Reference.table {
                     if theirs != nil { arrived.append(id) } else if let value: Data = stored?.value { removed.append(value) }
                 } else if theirs == nil, stored != nil {
                     deleted.append((table: table, id: id))
@@ -176,7 +176,7 @@ extension Database {
 
                 case .replacement(let targets, let property, let source, let timestamp, let tag):
                     for (id, theirs): (Row.ID, Data?) in try connection.replacing(property, of: source, with: targets, timestamp: timestamp) {
-                        try receive(.success(theirs), id: id, in: Relationship.table, tag: tag)
+                        try receive(.success(theirs), id: id, in: Reference.table, tag: tag)
                     }
 
                 case .answer(let answer, let upload):
@@ -184,7 +184,7 @@ extension Database {
                     guard let stored: Row = try connection.fetch(id: id, in: upload.type), stored.upload?.key == sent.key else { continue }
                     var row: Row = stored
                     // A deletion that arrived meanwhile waited for this answer, and may now take the value.
-                    if upload.type != Relationship.table, row.tag != sent.tag, row.theirs == nil { deleted.append((table: upload.type, id: id)) }
+                    if upload.type != Reference.table, row.tag != sent.tag, row.theirs == nil { deleted.append((table: upload.type, id: id)) }
                     row.upload = nil
                     let visible: Data = row.value ?? Row.tombstone
                     var refusal: Failure? = nil

@@ -26,7 +26,7 @@ extension Database {
         /// its rows follows them at no extra cost.
         let merge: DefaultMerge<JSONRepresentation>
         /// Its `@Reference` and `@References` properties. A type with none reads and writes as if there were no such thing.
-        let relationships: Relationship.Properties
+        let relationships: Reference.Properties
         /// Its `@Asset` properties, and whether the content of each merges. The database that stores the type knows the folder their files
         /// are in: see ``Assets``.
         let assets: [String: Bool]
@@ -41,9 +41,9 @@ extension Database {
         ///   its relationships are not declared as they must be.
         init<T: Codable>(for type: T.Type) throws {
             // Inferring it decodes the type, which shows whether it has any relationship to learn.
-            let scope: Relationship.Scope = Relationship.Scope(isDecoding: true, isLearning: true)
-            json = try Relationship.Scope.$current.withValue(scope) { () throws -> JSONSchema in try JSONSchema(for: type) }
-            relationships = scope.declared?.isEmpty ?? true ? [:] : try Relationship.properties(of: type)
+            let scope: Reference.Scope = Reference.Scope(isDecoding: true, isLearning: true)
+            json = try Reference.Scope.$current.withValue(scope) { () throws -> JSONSchema in try JSONSchema(for: type) }
+            relationships = scope.declared?.isEmpty ?? true ? [:] : try Reference.properties(of: type)
             self.type = ObjectIdentifier(type)
             table = tableName(for: type)
             id = json.checksum(using: Digester(encoding: .bytes)).uuid
@@ -51,7 +51,7 @@ extension Database {
             assets = try Assets.properties(of: json)
             identity = Identity(for: type)
             // Its placeholder has a value in every optional and every array.
-            let placeholder: T? = try? Relationship.Scope.$current.withValue(Relationship.Scope(isDecoding: true)) { () throws -> T in try JSONSchema.placeholder(for: type).value }
+            let placeholder: T? = try? Reference.Scope.$current.withValue(Reference.Scope(isDecoding: true)) { () throws -> T in try JSONSchema.placeholder(for: type).value }
             hasObjects = placeholder.map(Self.hasObjects(in:)) ?? true
         }
 
@@ -79,17 +79,17 @@ extension Database {
             let mirror: Mirror = Mirror(reflecting: value)
             if mirror.displayStyle == .class { return true }
             // A relationship holds only what its context gave it, and Foundation's own, such as `URL`, never let theirs change.
-            if value is any Relationship.Wrapper || String(reflecting: mirror.subjectType).hasPrefix("Foundation") { return false }
+            if value is any Reference.Wrapper || String(reflecting: mirror.subjectType).hasPrefix("Foundation") { return false }
             return mirror.children.contains { (child: Mirror.Child) -> Bool in hasObjects(in: child.value) }
         }
     }
 }
 
-extension Database.Relationship {
+extension Database.Reference {
     /// The schema of relationships, the one type that is the library's own. So a server's are merged and checked as they
     /// arrive, where any other type waits for a context that knows it.
     static let schema: Database.Schema = {
-        do { return try Database.Schema(for: Database.Relationship.self) } catch { preconditionFailure("A relationship cannot be stored: \(error)") }
+        do { return try Database.Schema(for: Database.Reference.self) } catch { preconditionFailure("A relationship cannot be stored: \(error)") }
     }()
 }
 
@@ -113,7 +113,7 @@ extension [String: Database.Schema] {
                 // Kept before those it refers to are learned, so that one that refers back finds it.
                 self[schema.table] = schema
                 guard !schema.relationships.isEmpty else { return schema }
-                for declaration: Database.Relationship.Declaration in try Database.Relationship.declarations(of: type).properties.values where self[declaration.target] == nil {
+                for declaration: Database.Reference.Declaration in try Database.Reference.declarations(of: type).properties.values where self[declaration.target] == nil {
                     // One that cannot be stored fails where it is used, as before any type referred to it.
                     _ = try? learn(declaration.type)
                 }
@@ -132,21 +132,21 @@ extension [String: Database.Schema] {
 
     /// The other side of `side`: the property its `from:` names, or the one of the type it refers to whose `from:` names it. Nil when it
     /// has none, or its type is not known here, as learning one of two sides learns both.
-    func inverse(of side: Database.Relationship.Side) -> Database.Relationship.Side? {
-        guard let declared: Database.Relationship.Properties.Value = self[side.type]?.relationships[side.property] else { return nil }
-        let answers: Database.Relationship.Properties = self[declared.target]?.relationships ?? [:]
-        guard let property: String = declared.inverse ?? answers.first(where: { (_: String, answer: Database.Relationship.Properties.Value) -> Bool in
+    func inverse(of side: Database.Reference.Side) -> Database.Reference.Side? {
+        guard let declared: Database.Reference.Properties.Value = self[side.type]?.relationships[side.property] else { return nil }
+        let answers: Database.Reference.Properties = self[declared.target]?.relationships ?? [:]
+        guard let property: String = declared.inverse ?? answers.first(where: { (_: String, answer: Database.Reference.Properties.Value) -> Bool in
             answer.inverse == side.property && answer.target == side.type
         })?.key else { return nil }
         return (type: declared.target, property: property, isToOne: answers[property]?.isToOne ?? false)
     }
 
     /// The value that the property of `holder` in `relationship` refers to, and the property's rule.
-    func held(by holder: Database.Relationship.End, in relationship: Database.Relationship.Undated) -> (end: Database.Relationship.End, rule: DeleteRule)? {
-        guard let declared: Database.Relationship.Properties.Value = self[relationship.source.type]?.relationships[relationship.property] else { return nil }
+    func held(by holder: Database.Reference.End, in relationship: Database.Reference.Undated) -> (end: Database.Reference.End, rule: DeleteRule)? {
+        guard let declared: Database.Reference.Properties.Value = self[relationship.source.type]?.relationships[relationship.property] else { return nil }
         if holder == relationship.source { return (end: relationship.target, rule: declared.deleteRule) }
         // One made before the app had both sides starts at the side that has a `from:` now.
-        guard let inverse: String = declared.inverse, let answer: Database.Relationship.Properties.Value = self[declared.target]?.relationships[inverse] else { return nil }
+        guard let inverse: String = declared.inverse, let answer: Database.Reference.Properties.Value = self[declared.target]?.relationships[inverse] else { return nil }
         return (end: relationship.source, rule: answer.deleteRule)
     }
 }

@@ -110,14 +110,14 @@ extension Database.Context {
 
     /// Has all that is followed take the changes in, and returns those whose readers to tell, once the drafts are released: `values`
     /// changed, and with `isCounted` there are more or fewer values or relationships.
-    func follow(_ values: [Database.Relationship.End], isCounted: Bool, drafts: inout Database.Connection) throws -> Told {
+    func follow(_ values: [Database.Reference.End], isCounted: Bool, drafts: inout Database.Connection) throws -> Told {
         guard isCounted || !values.isEmpty else { return (queries: [], areMoved: false) }
         var areMoved: Bool = false
         var told: [Query] = Array(drafts.dropped)
         drafts.dropped.removeAll()
         for (query, followed): (Query, any Followed) in drafts.followed {
-            let isRelated: Bool = !followed.related.isEmpty && (isCounted || values.contains { (value: Database.Relationship.End) -> Bool in followed.related.contains(value.type) })
-            let own: [Database.Relationship.End] = values.filter { (value: Database.Relationship.End) -> Bool in value.type == query.table }
+            let isRelated: Bool = !followed.related.isEmpty && (isCounted || values.contains { (value: Database.Reference.End) -> Bool in followed.related.contains(value.type) })
+            let own: [Database.Reference.End] = values.filter { (value: Database.Reference.End) -> Bool in value.type == query.table }
             guard isRelated || !own.isEmpty else { continue }
             // Its readers know already. Off screen, nothing reads it again, so it costs no more.
             followed.edits += 1
@@ -131,7 +131,7 @@ extension Database.Context {
                 if followed.isMoved { areMoved = true }
             } else {
                 var isChanged: Bool = false
-                for value: Database.Relationship.End in own where try followed.follow(value.id, in: self, drafts: &drafts) {
+                for value: Database.Reference.End in own where try followed.follow(value.id, in: self, drafts: &drafts) {
                     isChanged = true
                     if followed.isMoved { areMoved = true }
                 }
@@ -181,7 +181,7 @@ extension Database.Context {
         private var values: [T]? = nil
         /// The container's `data_version` that `values` were read at.
         private var version: Int64 = 0
-        /// ``Database/Relationship/Owner/copies`` as `values` were read: one copied since must be fetched again.
+        /// ``Database/Reference/Owner/copies`` as `values` were read: one copied since must be fetched again.
         private var copies: Int = 0
         /// Where it found the last value edited, which is most often the next one too.
         private var last: Int = 0
@@ -205,12 +205,12 @@ extension Database.Context {
         }
 
         /// What it shows while the container is at `version`, or nil when its query must run.
-        func values(at version: Int64) -> [T]? { version == self.version && copies == Database.Relationship.Owner.copies.load(ordering: .relaxed) ? values : nil }
+        func values(at version: Int64) -> [T]? { version == self.version && copies == Database.Reference.Owner.copies.load(ordering: .relaxed) ? values : nil }
 
         /// Keeps `values`, what its query found while the container was at `version`. Those with objects are not kept, as the app can
         /// change one without inserting its value.
         func keep(_ values: [T], at version: Int64) {
-            if isFetched, !hasObjects { (self.values, self.version, copies) = (values, version, Database.Relationship.Owner.copies.load(ordering: .relaxed)) }
+            if isFetched, !hasObjects { (self.values, self.version, copies) = (values, version, Database.Reference.Owner.copies.load(ordering: .relaxed)) }
             isFetched = true
         }
 
@@ -252,7 +252,7 @@ extension Database.Context {
             // One owner, so a change in place copies nothing that no view holds.
             self.values = nil
             // Read back, as the query would find it.
-            let read: T? = try Database.Relationship.Scope.$current.withValue(use == .live ? Database.Relationship.Scope(live: context) : nil) { () throws -> T? in
+            let read: T? = try Database.Reference.Scope.$current.withValue(use == .live ? Database.Reference.Scope(live: context) : nil) { () throws -> T? in
                 try context.value(of: T.self, key: id, drafts: &drafts)
             }
             let value: T? = read.flatMap { (value: T) -> T? in Database.Row.matches(value, id: id) ? value : nil }

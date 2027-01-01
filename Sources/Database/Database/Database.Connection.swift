@@ -40,7 +40,7 @@ extension Database {
         var stamped: [String: UUID] = [:]
         /// On a context's drafts, the values a `.deleteOrphans` property let go of, unless the app inserted or related them since. A save
         /// deletes each that nothing refers to: see ``Context/deleteOrphans(drafts:)``. Emptied with the drafts.
-        var released: Set<Relationship.End> = []
+        var released: Set<Reference.End> = []
         /// On a context's drafts, each list and count fetched, which follows the edits made since: see ``Context/Followed``.
         var followed: [Context.Query: any Context.Followed] = [:]
         /// On a context's drafts, what it followed until there was too much, whose readers the next edit tells.

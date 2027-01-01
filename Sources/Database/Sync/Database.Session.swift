@@ -240,18 +240,18 @@ extension Database.Context {
 extension Database.Connection {
     /// What changes when `targets` are all the server lists for `property` of `source`: the id of each relationship to insert, with
     /// its JSONB, or to delete, with none. Those made here that it never had are not among them.
-    mutating func replacing(_ property: String, of source: Database.Relationship.End, with targets: [Database.Relationship.End], timestamp: Timestamp) throws -> [(id: Database.Row.ID, theirs: Data?)] {
+    mutating func replacing(_ property: String, of source: Database.Reference.End, with targets: [Database.Reference.End], timestamp: Timestamp) throws -> [(id: Database.Row.ID, theirs: Data?)] {
         var changes: [(id: Database.Row.ID, theirs: Data?)] = []
-        for (index, target): (Int, Database.Relationship.End) in targets.enumerated() {
+        for (index, target): (Int, Database.Reference.End) in targets.enumerated() {
             // Each a little later than the one before, and the same on every device, as a `@References` is in the order they were made.
-            let relationship: Database.Relationship = Database.Relationship(source: source, property: property, target: target, timestamp: timestamp.advanced(by: index))
+            let relationship: Database.Reference = Database.Reference(source: source, property: property, target: target, timestamp: timestamp.advanced(by: index))
             let id: Database.Row.ID = relationship.id.text
             // One it had stays as it is, but for the tag, which is now that of this version.
-            changes.append((id: id, theirs: try fetch(id: id, in: Database.Relationship.table)?.theirs ?? JSONBEncoder().encode(relationship)))
+            changes.append((id: id, theirs: try fetch(id: id, in: Database.Reference.table)?.theirs ?? JSONBEncoder().encode(relationship)))
         }
-        for relationship: Database.Relationship.Undated in try relationships(of: source, property: property) where !targets.contains(relationship.target) {
-            let id: Database.Row.ID = Database.Relationship(source: source, property: property, target: relationship.target).id.text
-            if try fetch(id: id, in: Database.Relationship.table)?.theirs != nil { changes.append((id: id, theirs: nil)) }
+        for relationship: Database.Reference.Undated in try relationships(of: source, property: property) where !targets.contains(relationship.target) {
+            let id: Database.Row.ID = Database.Reference(source: source, property: property, target: relationship.target).id.text
+            if try fetch(id: id, in: Database.Reference.table)?.theirs != nil { changes.append((id: id, theirs: nil)) }
         }
         return changes
     }
@@ -359,7 +359,7 @@ extension Database {
             // edited, relationships, deleted relationships and deleted values. So only the dates within a group are compared.
             var groups: [[(type: String, row: Database.Row)]] = Array(repeating: [], count: 8)
             for table: String in try connection.tables() {
-                let isRelationship: Bool = table == Database.Relationship.table
+                let isRelationship: Bool = table == Database.Reference.table
                 let excluded: [Database.Row.ID: Data?] = excluded[table] ?? [:]
                 for condition: String in ["upload IS NOT NULL", "\(Database.Connection.isReady) AND ours <> x'00'", "\(Database.Connection.isReady) AND ours = x'00'"] {
                     guard let statement: OpaquePointer = try connection.statement(ifTablesExist: #"SELECT schema, modified, failure, ours, theirs, base, tag, upload, id FROM main."\#(table)" WHERE \#(condition) ORDER BY modified LIMIT ?1"#) else { break }

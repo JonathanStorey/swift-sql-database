@@ -49,7 +49,7 @@
 @propertyWrapper
 public struct References<Target: Identifiable> where Target.ID: Codable {
     /// The value this belongs to, once a context has inserted or fetched it. A fetched value's relationships share one.
-    let owner: Database.Relationship.Owner
+    let owner: Database.Reference.Owner
     /// The property's name in the value's JSON, or nil in a value made in code, whose `owner` learns it.
     var property: String?
 
@@ -95,7 +95,7 @@ public struct References<Target: Identifiable> where Target.ID: Codable {
     /// In a view's `@Record`, these are always the current related values, and each read fetches them again. Elsewhere, use
     /// `Context.fetch(_:including:)` to read them.
     public var wrappedValue: [Target] {
-        Database.Relationship.Scope.current?.read(self) ?? included ?? live ?? []
+        Database.Reference.Scope.current?.read(self) ?? included ?? live ?? []
     }
 }
 

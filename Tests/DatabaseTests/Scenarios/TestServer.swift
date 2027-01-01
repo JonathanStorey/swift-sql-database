@@ -55,7 +55,7 @@ struct Note: Codable, Equatable, Identifiable, Sendable {
 /// It keeps a relationship as a record like any other. ``ColumnServer`` keeps the same service's as columns.
 final class TestServer: SyncableServer {
     /// A record's address: its type and its id, as uploads have them.
-    typealias Key = Database.Relationship.End
+    typealias Key = Database.Reference.End
 
     /// The record type of ``Note``.
     static let table: String = "Note"
@@ -250,7 +250,7 @@ final class TestServer: SyncableServer {
             if state.fails() { throw Offline() }
             state.transfers.up += assets.count
             let verb: String = switch upload.change { case .insert: "insert"; case .update: "update"; case .delete: "delete" }
-            state.log.append("\(verb) \(upload.relationship?.property ?? upload.type)")
+            state.log.append("\(verb) \(upload.reference?.property ?? upload.type)")
             if let answer: Database.Upload.Answer = state.answers[upload.key] { return answer }
             if let refusal: Database.Upload.Answer = state.refusals.removeValue(forKey: Key(type: upload.type, id: upload.id)) { return refusal }
             let names: [String: String] = switch upload.change {
@@ -260,7 +260,7 @@ final class TestServer: SyncableServer {
             for (property, bytes): (String, Data) in assets {
                 if let name: String = names[property] { state.blobs[name] = bytes } else { Issue.record("\(property) of \(upload.id) has a file but no name.") }
             }
-            let answer: Database.Upload.Answer = inColumns && upload.relationship != nil ? try state.relate(upload) : state.save(upload, inColumns: inColumns)
+            let answer: Database.Upload.Answer = inColumns && upload.reference != nil ? try state.relate(upload) : state.save(upload, inColumns: inColumns)
             if case .saved = answer {
                 for (property, name): (String, String) in names where state.blobs[name] == nil { Issue.record("The file \(name) of \(property) was never sent.") }
                 state.saves += 1
@@ -362,7 +362,7 @@ extension TestServer.State {
 
     /// Changes the column of the source, whose version is then the relationship's.
     fileprivate mutating func relate(_ upload: Database.Upload) throws -> Database.Upload.Answer {
-        let relationship: Database.Relationship = try #require(upload.relationship)
+        let relationship: Database.Reference = try #require(upload.reference)
         // A source deleted by another device takes its columns with it.
         guard let source: TestServer.Record = records[relationship.source] else {
             Issue.record("\(relationship.source) is not saved yet.")
